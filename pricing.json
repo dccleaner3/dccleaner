@@ -1,6 +1,6 @@
 {
-  "baseUnitPrice": 0.4,
-  "minimumPrice": 1000,
+  "baseUnitPrice": 0.3,
+  "minimumPrice": 3000,
   "deletionsPerSecond": 2.5,
   "kakaoOpenChatUrl": "https://open.kakao.com/o/srjxdlWi",
   "tiers": [
