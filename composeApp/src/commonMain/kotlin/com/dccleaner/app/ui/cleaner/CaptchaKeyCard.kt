@@ -17,10 +17,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -48,27 +48,6 @@ import kotlinx.coroutines.launch
 import com.dccleaner.app.ui.theme.BusyIndicator
 
 @Composable
-fun CaptchaAutomationCard(uiColors: UiColors, isTwocaptchaValid: Boolean?, onClick: () -> Unit) {
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = uiColors.card),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Key, contentDescription = null, tint = uiColors.primary, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("캡챠 자동 해결", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(if (isTwocaptchaValid == true) "2Captcha 연결됨" else "캡챠를 자동으로 풀어요",
-                    style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
-            }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "알아보기", tint = uiColors.textSecondary, modifier = Modifier.size(20.dp))
-        }
-    }
-}
-
-@Composable
 fun TwoCaptchaSetupDialog(
     uiColors: UiColors,
     twocaptchaKey: String,
@@ -86,9 +65,10 @@ fun TwoCaptchaSetupDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = uiColors.background) {
             Column {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "비교로 돌아가기") }
-                    Text("2Captcha 설정", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                // 다른 전체 화면(진행·캡챠)처럼 제목 왼쪽, 닫기 X 오른쪽.
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("2Captcha 설정", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "닫기") }
                 }
                 HorizontalDivider(color = uiColors.outline)
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),

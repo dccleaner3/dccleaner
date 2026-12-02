@@ -1,5 +1,7 @@
 package com.dccleaner.app.ui.userposts
 
+import com.dccleaner.app.ui.dialog.SubpageWork
+import com.dccleaner.app.ui.shared.DescriptionWithHelp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +66,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.UiColors
+import com.dccleaner.app.platform.PlatformFamily
+import com.dccleaner.app.platform.currentPlatform
 import com.dccleaner.app.ranking.GalleryRankingCrawler
 import com.dccleaner.app.ranking.KST
 import com.dccleaner.app.ranking.RankingGallery
@@ -84,11 +88,25 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal expect fun rememberPostOpener(): (RankingGallery, Long) -> Unit
 
+/** 갤러리에 글을 쓰러 간다. 안드로이드는 디시 앱의 그 갤(없으면 모바일 글쓰기), PC는 글쓰기 페이지. */
+@Composable
+internal expect fun rememberGalleryWriteOpener(): (RankingGallery) -> Unit
+
 private const val DEFAULT_NICKNAME = "ㅇㅇ"
 /** 찾은 글을 한 번에 그리는 개수. */
 private const val POSTS_PER_SCREEN = 200
 
 actual fun clearUserPostSearch() = UserPostSearchRunner.clear()
+
+actual fun userPostSearchWork(): SubpageWork = when (val s = UserPostSearchRunner.state.value) {
+    is UserPostSearchState.Starting -> SubpageWork.RUNNING
+    is UserPostSearchState.Active -> when {
+        s.loading -> SubpageWork.RUNNING
+        s.posts.isNotEmpty() -> SubpageWork.RESULT
+        else -> SubpageWork.NONE
+    }
+    else -> SubpageWork.NONE
+}
 
 @Composable
 actual fun userPostSearchBadge(): String? {
@@ -164,6 +182,7 @@ actual fun UserPostSearchContent(uiColors: UiColors, modifier: Modifier) {
             UserPostSearchState.Idle -> Unit
         }
 
+        if (state == UserPostSearchState.Idle) DescriptionWithHelp("식별코드·IP로 한 사람이 갤러리에 쓴 글을 모아요", "user-posts", uiColors)
         SectionLabel("갤러리", uiColors)
         SearchCard(uiColors) {
             OutlinedTextField(
@@ -253,11 +272,15 @@ private fun SearchField(
     )
 }
 
-/** 결과를 믿기 전에 알아야 할 한계 하나만 늘 보인다. */
+/** 찾기가 언제 멈추는지와 결과를 믿기 전에 알아야 할 한계를 늘 보인다. */
 @Composable
 private fun SearchNotes(uiColors: UiColors) {
-    Text("닉네임을 바꾸기 전에 쓴 글은 찾지 못해요", Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-        style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+    // 찾기는 이 기기에서 돈다. 안드로이드는 앱을 내려도 이어 찾지만 시스템이 멈출 수 있고(돌아오면 한 번 이어 찾는다), PC는 창을 내려도 계속된다.
+    val stopsWhen = if (currentPlatform.family == PlatformFamily.Android) "앱을 내리면 멈출 수 있어요" else "앱을 끄면 멈춰요"
+    for (note in listOf(stopsWhen, "닉네임을 바꾸기 전에 쓴 글은 찾지 못해요")) {
+        Text(note, Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+    }
 }
 
 /** 유동 IP는 앞 두 자리만 보여서 같은 대역의 다른 사람 글도 걸린다. 결과를 믿기 전에 꼭 보게 한다. */
@@ -296,7 +319,7 @@ private fun StartingCard(uiColors: UiColors, request: UserPostSearchRequest) {
             onClick = UserPostSearchRunner::stop,
             modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(12.dp)
-        ) { Text("취소") }
+        ) { Text("찾기 중단") }
     }
 }
 
@@ -399,7 +422,7 @@ private fun ResultFooter(uiColors: UiColors, state: UserPostSearchState.Active) 
                 Text(if (state.untilEnd) "처음 글까지 찾는 중…" else "찾는 중…", style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f))
                 OutlinedButton(onClick = UserPostSearchRunner::stop, shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)) { Text("중지", maxLines = 1) }
+                    modifier = Modifier.heightIn(min = 44.dp)) { Text("찾기 중단", maxLines = 1) }
             }
             state.error != null -> {
                 Text(state.error, style = MaterialTheme.typography.bodyMedium, color = uiColors.danger)

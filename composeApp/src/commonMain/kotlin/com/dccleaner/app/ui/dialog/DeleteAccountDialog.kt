@@ -50,7 +50,7 @@ fun DeleteAccountDialog(
         text = {
             Column {
                 Text(
-                    "저장된 계정 목록에서 이 계정을 제거하시겠습니까?",
+                    "저장된 계정 목록에서 이 계정을 제거할까요?",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(8.dp))

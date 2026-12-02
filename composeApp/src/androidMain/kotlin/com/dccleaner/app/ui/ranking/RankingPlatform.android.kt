@@ -11,7 +11,6 @@ import android.provider.MediaStore
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -21,10 +20,13 @@ import androidx.core.content.ContextCompat
 import com.dccleaner.app.ranking.GalleryRankingService
 import com.dccleaner.app.ranking.clearEdgeBackground
 import com.dccleaner.app.ranking.rankingFontBytes
+import com.dccleaner.app.ranking.writeFileSafely
+import com.dccleaner.app.ui.screen.KeyValueStore
+import com.dccleaner.app.ui.screen.androidRankingOptionsStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 
 @Composable
 internal actual fun rememberRankingPlatform(): RankingPlatform {
@@ -39,8 +41,7 @@ private class AndroidRankingPlatform(private val context: Context) : RankingPlat
         ContextCompat.startForegroundService(context, Intent(context, GalleryRankingService::class.java))
     }
 
-    override fun encodePng(image: ImageBitmap): ByteArray =
-        ByteArrayOutputStream().also { image.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    override val options: KeyValueStore by lazy { androidRankingOptionsStorage(context) }
 
     // 안드로이드 Font는 파일에서만 읽어서 리소스를 캐시 폴더에 한 번 풀어 둔다.
     override val rankingFont: FontFamily by lazy {
@@ -61,34 +62,34 @@ private class AndroidRankingPlatform(private val context: Context) : RankingPlat
         return Bitmap.createBitmap(pixels, bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).asImageBitmap()
     }
 
-    override suspend fun saveImages(images: Sequence<Pair<String, ByteArray>>): String = withContext(Dispatchers.IO) {
+    override fun decodeImage(bytes: ByteArray): ImageBitmap? =
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+
+    override suspend fun saveImage(name: String, write: (OutputStream) -> Unit): String = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
-            // 사진 앱은 찍은 시각으로 늘어놓는데, 같은 초에 저장한 장들은 순서가 뒤섞인다. 1초씩 벌려 저장한 순서를 지킨다.
-            val start = System.currentTimeMillis()
-            val count = images.onEachIndexed { i, (name, bytes) ->
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                    put(MediaStore.Images.Media.DATE_TAKEN, start + i * 1_000L)
-                }
-                val uri = requireNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
-                // 다 쓰기 전에는 갤러리에 안 보이게 두고, 실패하면 반쯤 쓴 사진을 지운다.
-                runCatching { requireNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) } }
-                    .onFailure { resolver.delete(uri, null, null); throw it }
-                resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-            }.count()
-            "사진 앱의 '$ALBUM' 앨범에 ${count}장 저장했어요"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+                put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
+            }
+            val uri = requireNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
+            // 다 쓰기 전에는 갤러리에 안 보이게 두고, 실패하면 반쯤 쓴 사진을 지운다.
+            try {
+                requireNotNull(resolver.openOutputStream(uri)).buffered().use { write(it) }
+            } catch (e: Throwable) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+            resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            "사진 앱의 '$ALBUM' 앨범에 저장했어요"
         } else {
             // Android 9 이하는 권한 없이 쓸 수 있는 앱 전용 사진 폴더에 둔다.
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), ALBUM).apply { mkdirs() }
-            val start = System.currentTimeMillis()
-            val count = images.onEachIndexed { i, (name, bytes) ->
-                File(dir, name).apply { writeBytes(bytes) }.setLastModified(start + i * 1_000L)
-            }.count()
-            "${dir.absolutePath}에 ${count}장 저장했어요"
+            writeFileSafely(File(dir, name), write)
+            "${dir.absolutePath}에 저장했어요"
         }
     }
 

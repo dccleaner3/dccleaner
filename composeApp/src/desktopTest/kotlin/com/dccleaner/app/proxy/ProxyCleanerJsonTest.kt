@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import com.dccleaner.app.model.ProxyFollowUp
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -35,6 +36,22 @@ class ProxyCleanerJsonTest {
         assertEquals(3, json["min_recommend_to_keep"]?.jsonPrimitive?.content?.toInt())
         assertEquals("/광고/i", json["post_content_regex"]?.jsonPrimitive?.content)
         assertEquals(30, json["min_post_age_days"]?.jsonPrimitive?.content?.toInt())
+        // 끈 작업은 키를 보내지 않는다(예전 서버가 모르는 키로 거절하지 않게).
+        assertEquals(null, json["date_recent_only"])
+        assertEquals("true", sampleConfig().copy(dateRecentOnly = true).toJson()["date_recent_only"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun negateIsSentOnlyWhenOnAndItsFilterIsOn() {
+        assertEquals(false, "post_content_regex_negate" in sampleConfig().toJson())
+        assertEquals(false, "comment_content_regex_negate" in sampleConfig().toJson())
+        val on = sampleConfig().copy(postContentRegexNegate = true).toJson()
+        assertEquals(true, on["post_content_regex_negate"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(false, "comment_content_regex_negate" in on)
+        // 정규식 조건이 꺼져 있으면 켜 둔 값이 남아 있어도 보내지 않는다(예전 서버가 모르는 키로 거절하지 않게).
+        assertEquals(false, "comment_content_regex_negate" in sampleConfig().copy(commentContentRegexNegate = true).toJson())
+        val comment = sampleConfig().copy(commentContentFilterEnabled = true, commentContentRegex = "ㅋ+", commentContentRegexNegate = true).toJson()
+        assertEquals(true, comment["comment_content_regex_negate"]?.jsonPrimitive?.booleanOrNull)
     }
 
     @Test
@@ -57,6 +74,13 @@ class ProxyCleanerJsonTest {
         assertEquals("삭제 중", job.statusMessage)
         assertNull(job.error)
         assertEquals(4_879L, job.returnedCount)
+        // 예전 서버 행에는 failed_count가 없어 0이다.
+        assertEquals(0, job.failedCount)
+        assertEquals(2, Json.parseToJsonElement(
+            """{"id":"j1","status":"running","reserved_count":10,"skipped_count":3,"failed_count":2}"""
+        ).jsonObject.toProxyJob().failedCount)
+        assertEquals(true, "failed_count" in JOB_COLUMNS.split(','))
+        assertEquals(false, "failed_count" in JOB_COLUMNS_WITHOUT_FAILED.split(','))
     }
 
     @Test
@@ -87,6 +111,16 @@ class ProxyCleanerJsonTest {
     }
 
     @Test
+    fun readsPurchaseExpiryWhenGiven() {
+        fun expiry(extra: String) = Json.parseToJsonElement(
+            """{"id":"p","requested_count":10,"credited_count":10,"amount_won":5000,"pricing_version":"v"$extra}"""
+        ).jsonObject.toCreditPurchase().expiresAtMillis
+        assertEquals(1_794_980_800_000L, expiry(""","expires_at":"2026-11-18T05:46:40.000000+00:00""""))
+        assertEquals(null, expiry(""))
+        assertEquals(null, expiry(""","expires_at":"bad""""))
+    }
+
+    @Test
     fun rejectsLegacyMoneyAndFractionalCountResponses() {
         listOf("""{"reserved":5000,"charged":36.3}""", """{"reserved_count":0.3}""").forEach {
             assertFailsWith<ProxyCleanerException> { Json.parseToJsonElement(it).jsonObject.toProxyJob() }
@@ -110,10 +144,30 @@ class ProxyCleanerJsonTest {
     fun followUpIsSentOnlyForPhasedJobs() {
         assertEquals(false, "follow_up" in sampleConfig().toJson().keys)
         val json = sampleConfig().copy(
-            followUp = ProxyFollowUp(deleteType = "posting", galleries = listOf("gall_c"), dateFilterEnabled = false, minPostAgeDays = 5)
+            followUp = ProxyFollowUp(
+                deleteType = "posting", galleries = listOf("gall_c"), dateFilterEnabled = true, minPostAgeDays = 7, dateRecentOnly = true
+            )
         ).toJson()
         val followUp = json["follow_up"] as JsonObject
-        assertEquals(setOf("delete_type", "galleries", "delete_newest_first", "date_filter_enabled", "min_post_age_days"), followUp.keys)
+        assertEquals(
+            setOf("delete_type", "galleries", "delete_newest_first", "date_filter_enabled", "min_post_age_days", "date_recent_only"),
+            followUp.keys
+        )
+        // 단계마다 따로: 첫 단계는 "지난 것만"(키 없음), 이어 지울 단계는 "최근 7일 안"
+        assertEquals(null, json["date_recent_only"])
+        assertEquals("true", followUp["date_recent_only"]?.jsonPrimitive?.content)
+        // 첫 단계만 켜면 2단계가 물려받지 않게 false를 분명히 보낸다.
+        val firstOnly = sampleConfig().copy(
+            dateRecentOnly = true,
+            followUp = ProxyFollowUp(deleteType = "posting", galleries = listOf("gall_c"), dateFilterEnabled = true, minPostAgeDays = 7)
+        ).toJson()
+        assertEquals("false", (firstOnly["follow_up"] as JsonObject)["date_recent_only"]?.jsonPrimitive?.content)
+        // 둘 다 끄면 2단계에도 키가 없다.
+        val none = sampleConfig().copy(
+            followUp = ProxyFollowUp(deleteType = "posting", galleries = listOf("gall_c"), dateFilterEnabled = true, minPostAgeDays = 7)
+        ).toJson()
+        assertEquals(false, "date_recent_only" in (none["follow_up"] as JsonObject).keys)
+        assertEquals(7, followUp["min_post_age_days"]?.jsonPrimitive?.content?.toInt())
         assertEquals("posting", followUp["delete_type"]?.jsonPrimitive?.content)
         assertEquals(listOf("gall_c"), (followUp["galleries"] as JsonArray).map { it.jsonPrimitive.content })
         assertEquals("false", followUp["delete_newest_first"]?.jsonPrimitive?.content)

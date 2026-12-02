@@ -31,6 +31,7 @@ class DeletePhaseChainTest {
                 "restore2CaptchaKey", "resetCaptchaState" -> Unit
                 "getPageCount" -> 1
                 "getPostAgeDays" -> ages[args[0] as String]
+                "getPostUrl" -> null
                 "getPostList" -> if (args.isNullOrEmpty()) queue.toList() else {
                     val gno = args[0] as String
                     val type = args[1] as String
@@ -203,14 +204,16 @@ class DeletePhaseChainTest {
     // 다음 단계 저장 중에 들어온 중단이 다음 단계 기록을 남기거나 삭제 중 표시를 켠 채로 두면 안 된다.
     @Test fun stopDuringPhaseSwitchDiscardsWholeChain() = runBlocking {
         val stopper = java.util.concurrent.atomic.AtomicReference<Thread?>()
+        val stopped = java.util.concurrent.CountDownLatch(1)
         withEngine(Fake(), wrap = { store, engine ->
             object : DeleteTaskStorePort by store {
                 override fun save(task: DeleteTaskProgress): Boolean {
                     val saved = store.save(task)
                     if (task.deleteType == "posting" &&
-                        stopper.compareAndSet(null, Thread { engine().stopDeletion() })) {
+                        stopper.compareAndSet(null, Thread { engine().stopDeletion(); stopped.countDown() })) {
                         stopper.get()!!.start()
-                        Thread.sleep(100)
+                        // 다음 단계 저장 도중에 중단이 실제로 들어가게 기다린다(시간을 정해 두면 느린 기계에서 중단이 늦어 그냥 끝나 버린다).
+                        stopped.await(5, java.util.concurrent.TimeUnit.SECONDS)
                     }
                     return saved
                 }
@@ -219,8 +222,10 @@ class DeletePhaseChainTest {
             engine.startCommentsThenPosts()
             withTimeout(5_000) { while (stopper.get() == null) delay(5) }
             stopper.get()!!.join(5_000)
-            // 중단 직후 잠깐 꺼졌다가 다음 단계가 다시 켜는 경우를 잡으려고 조금 기다린 뒤 본다.
-            delay(200)
+            // 느린 기계에서는 멈추는 데 더 걸리므로 꺼질 때까지 기다린 뒤(못 꺼지면 5초 뒤 실패),
+            // 잠깐 꺼졌다가 다음 단계가 다시 켜는 경우를 잡으려고 조금 더 지켜본다.
+            withTimeout(5_000) { while (engine.isDeleting.value) delay(10) }
+            delay(300)
             awaitIdle(engine)
 
             assertFalse(engine.isDeleting.value)
@@ -253,6 +258,60 @@ class DeletePhaseChainTest {
             awaitIdle(engine)
             assertTrue(store.getAll().isEmpty())
             assertEquals(listOf(3 to 2), fake.guestbook)
+        }
+    }
+
+    @Test fun dateDirectionPicksOldOrRecentItems() = runBlocking {
+        for ((recentOnly, expected) in listOf(false to listOf("c1", "c3"), true to listOf("c2"))) {
+            withEngine(Fake()) { engine, _, fake ->
+                engine.startDeletion(
+                    selectedGalleries = listOf("cg"), deleteType = "comment", galleryMap = mapOf("cg" to "CommentGallery"),
+                    dateFilterEnabled = true, minPostAgeDaysToDelete = 5, dateRecentOnly = recentOnly
+                )
+                awaitIdle(engine)
+                assertEquals(expected, fake.deleted.map { it.first }, "recentOnly=$recentOnly")
+            }
+        }
+    }
+
+    @Test fun dateConditionBoundaries() {
+        assertTrue(matchesDateCondition(5, 5, recentOnly = false))
+        assertFalse(matchesDateCondition(5, 5, recentOnly = true))
+        assertTrue(matchesDateCondition(0, 1, recentOnly = true))
+        assertFalse(matchesDateCondition(null, 5, recentOnly = false))
+        assertFalse(matchesDateCondition(null, 5, recentOnly = true))
+    }
+
+    // "최근 N일 안" 방향은 저장된 기록(파일)에서 이어 할 때도, 다음 단계(최근부터 삭제 경로)에서도 그대로여야 한다.
+    @Test fun resumeKeepsRecentOnlyDirectionInBothPhases() = runBlocking {
+        withEngine(Fake()) { engine, store, fake ->
+            val entered = CompletableDeferred<Unit>()
+            engine.setCleaner(object : CleanerPort by fake.cleaner {
+                override suspend fun deletePost(postNo: String, postType: String,
+                    solveCaptcha: Boolean, deleteQuestionPosts: Boolean): DeleteResult {
+                    entered.complete(Unit)
+                    awaitCancellation()
+                }
+            })
+            engine.startDeletion(
+                selectedGalleries = listOf("cg"), deleteType = "comment", galleryMap = mapOf("cg" to "CommentGallery"),
+                dateFilterEnabled = true, minPostAgeDaysToDelete = 5, dateRecentOnly = true,
+                followUp = postPhase.copy(dateFilterEnabled = true, minPostAgeDaysToDelete = 5, dateRecentOnly = true)
+            )
+            withTimeout(5_000) { entered.await() }
+            engine.pauseDeletion(DeleteTaskState.INTERRUPTED, "앱 종료", notify = false)
+            awaitIdle(engine)
+
+            val saved = store.getAll().single()
+            assertTrue(saved.dateRecentOnly)
+            assertEquals(true, saved.followUp?.dateRecentOnly)
+
+            engine.setCleaner(fake.cleaner)
+            engine.resumeDeletion(saved)
+            withTimeout(5_000) { while (!engine.isCompleted.value) delay(5) }
+            awaitIdle(engine)
+            assertEquals(listOf("c2"), fake.deleted.filter { it.second == "comment" }.map { it.first })
+            assertEquals(setOf("p1", "p2", "p3"), fake.deleted.filter { it.second == "posting" }.map { it.first }.toSet())
         }
     }
 

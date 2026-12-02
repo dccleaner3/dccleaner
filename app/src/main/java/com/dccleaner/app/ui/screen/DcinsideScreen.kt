@@ -1,5 +1,20 @@
 package com.dccleaner.app.ui.screen
 
+import com.dccleaner.app.ui.cleaner.twoCaptchaKeyAfterCheck
+import com.dccleaner.app.ui.cleaner.twoCaptchaKeyForTask
+import com.dccleaner.app.ui.cleaner.twoCaptchaRecheckDue
+import com.dccleaner.app.ranking.GalleryRankingRunner
+import com.dccleaner.app.ranking.GalleryRankingState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.dccleaner.app.update.AppUpdateController
+import com.dccleaner.app.update.InstallOutcome
+import com.dccleaner.app.update.UpdatePlatform
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.LaunchedEffect
+import com.dccleaner.app.model.DeleteConditions
+import com.dccleaner.app.model.conditionLines
 import com.dccleaner.app.util.openLink
 import androidx.activity.compose.BackHandler
 import com.dccleaner.app.MainActivity
@@ -9,11 +24,16 @@ import com.dccleaner.app.model.dccleanerUiColors
 import com.dccleaner.app.network.Cleaner
 import com.dccleaner.app.network.CleanerLogSink
 import com.dccleaner.app.network.GuestbookUserListFetcher
+import com.dccleaner.app.ranking.GalleryRankingService
+import com.dccleaner.app.service.ChargeReminder
 import com.dccleaner.app.service.ChargeWatchService
+import com.dccleaner.app.service.DcCleanerNotifier
 import com.dccleaner.app.service.ProxyJobWatcher
 import com.dccleaner.app.service.ServiceManager
 import com.dccleaner.app.storage.addSavedAccount
 import com.dccleaner.app.storage.getSavedAccounts
+import com.dccleaner.app.storage.getSavedDeleteConditions
+import com.dccleaner.app.storage.saveDeleteConditions
 import com.dccleaner.app.storage.getSavedTwoCaptchaKey
 import com.dccleaner.app.storage.removeSavedAccount
 import com.dccleaner.app.storage.removeSavedTwoCaptchaKey
@@ -31,10 +51,15 @@ import com.dccleaner.app.storage.saveDeleteTargets
 import com.dccleaner.app.storage.getSavedDeveloperMode
 import com.dccleaner.app.storage.saveDeveloperMode
 import com.dccleaner.app.storage.saveRecordGuestbookLog
+import com.dccleaner.app.storage.getSavedTwoCaptchaOff
+import com.dccleaner.app.storage.saveTwoCaptchaOff
 import com.dccleaner.app.util.LogManager
 import com.dccleaner.app.update.ReleaseVersionChecker
 import com.dccleaner.app.ui.card.*
 import com.dccleaner.app.ui.cleaner.DcCleanerTabContent
+import com.dccleaner.app.ui.cleaner.GalleryListReload
+import com.dccleaner.app.runtime.CommentCleanerLog
+import com.dccleaner.app.ui.cleaner.LocalGalleryListReload
 import com.dccleaner.app.ui.dialog.*
 import com.dccleaner.app.ui.guestbook.GuestbookTabContent
 import com.dccleaner.app.ui.ranking.clearGalleryRanking
@@ -72,17 +97,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
-import com.dccleaner.app.runtime.toDeletionRegex
+import com.dccleaner.app.runtime.validateDeletionRegex
+import com.dccleaner.app.runtime.KeptPosts
+import com.dccleaner.app.model.retryTask
+import com.dccleaner.app.model.RETRY_FAILED_GALLERY
+import com.dccleaner.app.runtime.NoticeScreen
+import com.dccleaner.app.runtime.ScreenInView
+import com.dccleaner.app.runtime.publishScreensInView
 import android.app.Activity
 import android.content.Intent
 import android.webkit.CookieManager
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.DisposableEffect
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +126,20 @@ fun DcinsideScreen(
     onResumeTaskConsumed: () -> Unit = {},
     openGalleryRanking: Boolean = false,
     onOpenGalleryRankingConsumed: () -> Unit = {},
+    /** 삭제 완료 알림으로 들어오면 클리너 탭을 연다(다른 탭에 있었으면 "삭제 끝남" 바가 거기 있다). */
+    openCleaner: Boolean = false,
+    onOpenCleanerConsumed: () -> Unit = {},
+    /** "지우지 못하고 있어요" 알림으로 들어오면 댓글 자동 정리 화면을 연다. */
+    openCommentCleaner: Boolean = false,
+    onOpenCommentCleanerConsumed: () -> Unit = {},
+    /** 충전 신청서 알림으로 들어오면 충전 탭을 연다. */
+    openCharge: Boolean = false,
+    onOpenChargeConsumed: () -> Unit = {},
+    /** 캡챠 알림으로 들어오면 클리너 탭과 닫아 둔 캡챠 화면을 연다. */
+    openCaptcha: Boolean = false,
+    onOpenCaptchaConsumed: () -> Unit = {},
+    /** 삭제·초고속 삭제·방명록·댓글 자동 정리·갤창랭킹·충전 확인이 시작될 때(권한을 처음 한 번 묻는다). */
+    onWorkStarted: () -> Unit = {},
     isDarkTheme: Boolean = false,
     onDarkThemeChange: (Boolean) -> Unit = {}
 ) {
@@ -149,6 +192,7 @@ fun DcinsideScreen(
     // 로그아웃을 시작하면 성공해 화면을 떠날 때까지 댓글 자동 정리를 다시 켜지 않는다(실패하면 다시 푼다).
     var logoutStarted by remember { mutableStateOf(false) }
     var isLoggingIn by remember { mutableStateOf(false) } // 로그인 중 상태
+    var galleryListLoading by remember { mutableStateOf(false) }
     var sessionExpired by remember { mutableStateOf(false) }
 
 
@@ -156,12 +200,17 @@ fun DcinsideScreen(
     var commentGallList by session.commentGalleries
     var selectedGallList by session.selectedGalleries
     var userDataRefreshRequest by remember { mutableIntStateOf(0) }
+    var lastUserDataRefreshAt by remember { mutableStateOf(Long.MIN_VALUE / 2) }
     var sessionCheckRequest by remember { mutableIntStateOf(0) }
 
 
     var twocaptchaKey by remember { mutableStateOf("") }
     var isTwocaptchaValid by remember { mutableStateOf<Boolean?>(null) }
     var isCheckingTwocaptcha by remember { mutableStateOf(false) }
+    // "어떻게 지울까요"에서 일반을 골라 2Captcha 키를 두고 쓰지 않는다.
+    var twoCaptchaOff by remember(appContext) { mutableStateOf(getSavedTwoCaptchaOff(appContext)) }
+    /** 삭제 작업에 넘길 2Captcha 키. 클리너 탭 표시와 같은 기준(확인 성공 + 쓰지 않음 아님), 아니면 빈 키(캡챠를 직접 푼다). */
+    fun activeTwoCaptchaKey() = twoCaptchaKeyForTask(twocaptchaKey, isTwocaptchaValid, twoCaptchaOff)
 
     // 마지막에 고른 지울 대상. 처음이면 아무것도 안 고른 상태로 시작한다.
     val savedDeleteTargets = remember(appContext) { getSavedDeleteTargets(appContext) }
@@ -169,32 +218,59 @@ fun DcinsideScreen(
     var deleteLog by remember { mutableStateOf<List<String>>(emptyList()) }
 
     // 삭제 조건 설정
-    var minRecommendToKeep by rememberSaveable { mutableStateOf("1") }
-    var minCommentToKeep by rememberSaveable { mutableStateOf("1") }
-    var minViewToKeep by rememberSaveable { mutableStateOf("1") }
-    var recommendFilterEnabled by rememberSaveable { mutableStateOf(false) }
-    var commentFilterEnabled by rememberSaveable { mutableStateOf(false) }
-    var viewFilterEnabled by rememberSaveable { mutableStateOf(false) }
-    var postContentFilterEnabled by rememberSaveable { mutableStateOf(false) }
-    var postContentRegex by rememberSaveable { mutableStateOf("") }
-    var myPostFilterEnabled by rememberSaveable { mutableStateOf(false) }
-    var dcconOnlyFilterEnabled by rememberSaveable { mutableStateOf(false) }
-    var commentContentFilterEnabled by rememberSaveable { mutableStateOf(false) }
-    var commentContentRegex by rememberSaveable { mutableStateOf("") }
-    var dateFilterEnabled by rememberSaveable { mutableStateOf(false) }
-    var deleteNewestFirst by rememberSaveable { mutableStateOf(false) }
+    // 삭제 조건은 앱을 다시 켜도 남긴다(계정 구분 없이 하나).
+    val savedConditions = remember { getSavedDeleteConditions(appContext).editing(deleteType) }
+    var minRecommendToKeep by rememberSaveable { mutableStateOf(savedConditions.minRecommendToKeep) }
+    var minCommentToKeep by rememberSaveable { mutableStateOf(savedConditions.minCommentToKeep) }
+    var minViewToKeep by rememberSaveable { mutableStateOf(savedConditions.minViewToKeep) }
+    var recommendFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.recommendFilterEnabled) }
+    var commentFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.commentFilterEnabled) }
+    var viewFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.viewFilterEnabled) }
+    var postContentFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.postContentFilterEnabled) }
+    var postContentRegex by rememberSaveable { mutableStateOf(savedConditions.postContentRegex) }
+    var postContentRegexNegate by rememberSaveable { mutableStateOf(savedConditions.postContentRegexNegate) }
+    var myPostFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.myPostFilterEnabled) }
+    var dcconOnlyFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.dcconOnlyFilterEnabled) }
+    var commentContentFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.commentContentFilterEnabled) }
+    var commentContentRegex by rememberSaveable { mutableStateOf(savedConditions.commentContentRegex) }
+    var commentContentRegexNegate by rememberSaveable { mutableStateOf(savedConditions.commentContentRegexNegate) }
+    var dateFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.dateFilterEnabled) }
+    var deleteNewestFirst by rememberSaveable { mutableStateOf(savedConditions.deleteNewestFirst) }
     var deleteQuestionPosts by rememberSaveable { mutableStateOf(false) }
-    var minPostAgeDaysToDelete by rememberSaveable { mutableStateOf("5") }
+    var minPostAgeDaysToDelete by rememberSaveable { mutableStateOf(savedConditions.minPostAgeDaysToDelete) }
+    var dateRecentOnly by rememberSaveable { mutableStateOf(savedConditions.dateRecentOnly) }
+    fun applyDeleteConditions(c: DeleteConditions) {
+        minRecommendToKeep = c.minRecommendToKeep
+        minCommentToKeep = c.minCommentToKeep
+        minViewToKeep = c.minViewToKeep
+        recommendFilterEnabled = c.recommendFilterEnabled
+        commentFilterEnabled = c.commentFilterEnabled
+        viewFilterEnabled = c.viewFilterEnabled
+        postContentFilterEnabled = c.postContentFilterEnabled
+        postContentRegex = c.postContentRegex
+        postContentRegexNegate = c.postContentRegexNegate
+        myPostFilterEnabled = c.myPostFilterEnabled
+        dcconOnlyFilterEnabled = c.dcconOnlyFilterEnabled
+        commentContentFilterEnabled = c.commentContentFilterEnabled
+        commentContentRegex = c.commentContentRegex
+        commentContentRegexNegate = c.commentContentRegexNegate
+        dateFilterEnabled = c.dateFilterEnabled
+        deleteNewestFirst = c.deleteNewestFirst
+        minPostAgeDaysToDelete = c.minPostAgeDaysToDelete
+        dateRecentOnly = c.dateRecentOnly
+    }
     // 글+댓글 함께 지우기. 위 날짜 조건·최근부터 삭제·선택 갤러리는 '지금 설정 중인 종류' 값이고, 다른 종류 값은 아래에 맡겨 둔다.
     var deleteBoth by rememberSaveable { mutableStateOf(savedDeleteTargets.size == 2) }
     var noDeleteTarget by rememberSaveable { mutableStateOf(savedDeleteTargets.isEmpty()) }
     var commentFirst by rememberSaveable { mutableStateOf(getSavedDeleteCommentFirst(appContext)) }
     var runningPhases by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var otherSelectedGallList by session.otherSelectedGalleries
-    var otherTrioStashed by rememberSaveable { mutableStateOf(false) } // false면 다른 종류도 지금 값을 그대로 따른다
-    var otherDateFilterEnabled by rememberSaveable { mutableStateOf(false) }
-    var otherDeleteNewestFirst by rememberSaveable { mutableStateOf(false) }
-    var otherMinPostAgeDaysToDelete by rememberSaveable { mutableStateOf("5") }
+    var selectionBeforeEmpty by session.selectionBeforeEmpty
+    var otherTrioStashed by rememberSaveable { mutableStateOf(true) } // false면 다른 종류도 지금 값을 그대로 따른다. 처음엔 저장해 둔 값을 쓴다
+    var otherDateFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.otherDateFilterEnabled) }
+    var otherDeleteNewestFirst by rememberSaveable { mutableStateOf(savedConditions.otherDeleteNewestFirst) }
+    var otherMinPostAgeDaysToDelete by rememberSaveable { mutableStateOf(savedConditions.otherMinPostAgeDaysToDelete) }
+    var otherDateRecentOnly by rememberSaveable { mutableStateOf(savedConditions.otherDateRecentOnly) }
 
     fun gallListOf(type: String) = if (type == "posting") postingGallList else commentGallList
     fun otherTypeOf(type: String) = if (type == "posting") "comment" else "posting"
@@ -202,6 +278,19 @@ fun DcinsideScreen(
     fun otherDateFilter() = if (otherTrioStashed) otherDateFilterEnabled else dateFilterEnabled
     fun otherNewestFirst() = if (otherTrioStashed) otherDeleteNewestFirst else deleteNewestFirst
     fun otherMinAge() = if (otherTrioStashed) otherMinPostAgeDaysToDelete else minPostAgeDaysToDelete
+    fun otherRecentOnly() = if (otherTrioStashed) otherDateRecentOnly else dateRecentOnly
+    val deleteConditions = DeleteConditions(
+        minRecommendToKeep, minCommentToKeep, minViewToKeep, recommendFilterEnabled, commentFilterEnabled, viewFilterEnabled,
+        postContentFilterEnabled, postContentRegex, myPostFilterEnabled, dcconOnlyFilterEnabled, commentContentFilterEnabled, commentContentRegex,
+        dateFilterEnabled, deleteNewestFirst, minPostAgeDaysToDelete,
+        otherDateFilterEnabled = otherDateFilter(), otherDeleteNewestFirst = otherNewestFirst(), otherMinPostAgeDaysToDelete = otherMinAge(),
+        editedType = deleteType, dateRecentOnly = dateRecentOnly, otherDateRecentOnly = otherRecentOnly(),
+        postContentRegexNegate = postContentRegexNegate, commentContentRegexNegate = commentContentRegexNegate
+    )
+    LaunchedEffect(deleteConditions) {
+        delay(300)
+        saveDeleteConditions(appContext, deleteConditions)
+    }
 
     // 설정 중인 종류를 바꾸면 지금 값과 맡겨 둔 다른 종류 값을 맞바꾼다.
     fun switchEditedType(newType: String) {
@@ -210,15 +299,18 @@ fun DcinsideScreen(
         val date = otherDateFilter()
         val newest = otherNewestFirst()
         val minAge = otherMinAge()
+        val recent = otherRecentOnly()
         otherSelectedGallList = selectedGallList
         otherDateFilterEnabled = dateFilterEnabled
         otherDeleteNewestFirst = deleteNewestFirst
         otherMinPostAgeDaysToDelete = minPostAgeDaysToDelete
+        otherDateRecentOnly = dateRecentOnly
         otherTrioStashed = true
         selectedGallList = selection
         dateFilterEnabled = date
         deleteNewestFirst = newest
         minPostAgeDaysToDelete = minAge
+        dateRecentOnly = recent
         deleteType = newType
     }
 
@@ -233,7 +325,8 @@ fun DcinsideScreen(
             galleryMap = DeleteTaskStartValidator.selectedGalleryMap(selection, gallListOf(type)),
             dateFilterEnabled = date,
             deleteNewestFirst = if (edited) deleteNewestFirst else otherNewestFirst(),
-            minPostAgeDaysToDelete = if (date) (if (edited) minPostAgeDaysToDelete else otherMinAge()).toIntOrNull() ?: 5 else -1
+            minPostAgeDaysToDelete = if (date) (if (edited) minPostAgeDaysToDelete else otherMinAge()).toIntOrNull() ?: 5 else -1,
+            dateRecentOnly = date && (if (edited) dateRecentOnly else otherRecentOnly())
         )
     }
 
@@ -251,6 +344,8 @@ fun DcinsideScreen(
     var isCheckingDeletionSession by remember { mutableStateOf(false) }
     var deletionSessionCheckJob by remember { mutableStateOf<Job?>(null) }
     var showDeleteProgressDialog by remember { mutableStateOf(false) }
+    // 이어하기로 연 삭제 시작 창의 작업. 창에서 일반·2Captcha로 시작하면 저장된 진행에서 이어 간다.
+    var resumeTaskPending by remember { mutableStateOf<DeleteTaskProgress?>(null) }
     var showStopDeleteDialog by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
     var isCompleted by remember { mutableStateOf(false) }
@@ -289,12 +384,16 @@ fun DcinsideScreen(
 
     val profileImage = rememberUserProfileImage(loginInfo?.userId.orEmpty())
     val itemCounts by serviceManager.itemCounts.collectAsStateWithLifecycle()
+    val runResult by serviceManager.runResult.collectAsStateWithLifecycle()
+    val stopReason by serviceManager.stopReason.collectAsStateWithLifecycle()
     val isServiceDeleting by serviceManager.isDeleting.collectAsStateWithLifecycle()
     val isServiceConnected by serviceManager.isServiceConnected.collectAsStateWithLifecycle()
     val serviceProgress by serviceManager.progress.collectAsStateWithLifecycle()
     val serviceCurrentGallery by serviceManager.currentGallery.collectAsStateWithLifecycle()
     val serviceCurrentGalleryEstimatedTimeLeft by serviceManager.currentGalleryEstimatedTimeLeft.collectAsStateWithLifecycle()
     val serviceCurrentDeletionSpeedPerHour by serviceManager.currentDeletionSpeedPerHour.collectAsStateWithLifecycle()
+    val serviceSpeedSampleCount by serviceManager.speedSampleCount.collectAsStateWithLifecycle()
+    val serviceMethodSpeedPerHour by serviceManager.methodSpeedPerHour.collectAsStateWithLifecycle()
     val serviceNextCaptchaEstimatedTimeLeft by serviceManager.nextCaptchaEstimatedTimeLeft.collectAsStateWithLifecycle()
     val serviceIsTwoCaptchaConfigured by serviceManager.isTwoCaptchaConfigured.collectAsStateWithLifecycle()
     val serviceTaskLoginId by serviceManager.currentTaskLoginId.collectAsStateWithLifecycle()
@@ -305,15 +404,13 @@ fun DcinsideScreen(
     val serviceIsCompleted by serviceManager.isCompleted.collectAsStateWithLifecycle()
     val serviceErrorMessage by serviceManager.errorMessage.collectAsStateWithLifecycle()
     val serviceShowCaptchaDialog by serviceManager.showCaptchaDialog.collectAsStateWithLifecycle()
+    val serviceCaptchaEpisode by serviceManager.captchaEpisode.collectAsStateWithLifecycle()
     val serviceCaptchaFlag by serviceManager.captchaFlag.collectAsStateWithLifecycle()
+    val restrictedPending by serviceManager.restrictedPending.collectAsStateWithLifecycle()
 
     val serviceGuestbookIsSending by serviceManager.isGuestbookSending.collectAsStateWithLifecycle()
     val commentCleanerRunning by serviceManager.isCommentCleanerRunning.collectAsStateWithLifecycle()
 
-    // 댓글 자동 정리·방명록 등은 더보기 안의 화면이라 뒤로 가기를 누르면 더보기로 돌아간다.
-    BackHandler(enabled = loginInfo != null && selectedTab in MORE_SUBPAGES) {
-        selectedTab = MORE_TAB
-    }
 
     LaunchedEffect(loginInfo != null, commentCleanerRunning, logoutStarted) {
         // 로그아웃 중에 서비스가 멈추면 지울 세션으로 다시 켜지는 것을 막는다.
@@ -339,7 +436,6 @@ fun DcinsideScreen(
     var guestbookUserListText by session.guestbookUsers
     var guestbookMessageText by session.guestbookMessage
     var guestbookShowConfirmDialog by remember { mutableStateOf(false) }
-    var guestbookShowResultDialog by remember { mutableStateOf(false) }
     var showGuestbookProgressDialog by remember { mutableStateOf(false) }
     var guestbookCachedUserCount by remember { mutableIntStateOf(0) }
 
@@ -376,12 +472,12 @@ fun DcinsideScreen(
         postingGallList = emptyMap()
         commentGallList = emptyMap()
         selectedGallList = emptyList()
+        selectionBeforeEmpty = emptyMap()
         // 갤러리는 계정마다 달라 비우지만, 날짜 조건·최근부터 삭제는 지금 종류처럼 다른 종류 것도 그대로 둔다.
         otherSelectedGallList = null
         interruptedTasks = emptyList()
         deleteLog = emptyList()
         showDeleteProgressDialog = false
-        isTwocaptchaValid = null
         isLoggingIn = false
     }
 
@@ -389,13 +485,21 @@ fun DcinsideScreen(
         if (sessionCheckRequest == 0 || loginInfo == null || isServiceDeleting) return@LaunchedEffect
         when (cleaner.checkLoginSession()) {
             false -> handleExpiredGallListSession()
-            true -> sessionExpired = false
+            true -> {
+                sessionExpired = false
+                // 앱 밖에서 글·댓글을 썼을 수 있어 돌아오면 다시 불러온다. 요청이 셋이라 1분에 한 번만,
+                // 삭제 중(끝나면 어차피 불러온다)·시작 확인 중·이어하기 준비 중에는 숫자와 선택을 흔들지 않게 건너뛴다.
+                if (!isServiceDeleting && !isDeleting && !showDeleteConfirmDialog && restoringTaskId == null &&
+                    SystemClock.elapsedRealtime() - lastUserDataRefreshAt >= 60_000
+                ) requestUserDataRefresh()
+            }
             null -> Unit
         }
     }
 
     LaunchedEffect(userDataRefreshRequest) {
         if (userDataRefreshRequest == 0) return@LaunchedEffect
+        lastUserDataRefreshAt = SystemClock.elapsedRealtime()
 
         val uiLoginId = cleaner.getUserId()
         if (uiLoginId.isBlank()) {
@@ -404,10 +508,13 @@ fun DcinsideScreen(
             postingGallList = emptyMap()
             commentGallList = emptyMap()
             selectedGallList = emptyList()
+            selectionBeforeEmpty = emptyMap()
             otherSelectedGallList = null
         } else {
             try {
-                loginInfo = cleaner.getUserInfo()
+                galleryListLoading = true
+                val wasEmpty = mapOf("posting" to postingGallList.isEmpty(), "comment" to commentGallList.isEmpty())
+                loginInfo = cleaner.refreshUserInfo(loginInfo)
 
                 val postingGallResult = cleaner.getGallList("posting")
                 when (postingGallResult) {
@@ -429,17 +536,29 @@ fun DcinsideScreen(
                     GallListResult.Blocked -> Unit
                 }
 
-                selectedGallList = DeleteTaskStartValidator.retainAvailableSelection(
-                    selectedGallList,
-                    gallListOf(deleteType)
+                // 오류로 빈 목록이 오면 선택을 기억해 두고, 목록이 돌아오면 그 선택을 되살린다(전체로 넓히지 않는다).
+                fun refreshed(type: String, selected: List<String>) = DeleteTaskStartValidator.refreshSelection(
+                    selected, selectionBeforeEmpty[type], wasEmpty.getValue(type), gallListOf(type)
                 )
-                otherSelectedGallList = otherSelectedGallList?.let {
-                    DeleteTaskStartValidator.retainAvailableSelection(it, gallListOf(otherTypeOf(deleteType)))
+                val remembered = mutableMapOf<String, List<String>>()
+                refreshed(deleteType, selectedGallList).let {
+                    selectedGallList = it.selection
+                    it.remembered?.let { r -> remembered[deleteType] = r }
                 }
+                val otherType = otherTypeOf(deleteType)
+                otherSelectedGallList = otherSelectedGallList?.let { selected ->
+                    refreshed(otherType, selected).let {
+                        it.remembered?.let { r -> remembered[otherType] = r }
+                        it.selection
+                    }
+                }
+                selectionBeforeEmpty = remembered
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e("DcinsideScreen", "사용자 데이터 새로고침 오류", e)
+            } finally {
+                galleryListLoading = false
             }
         }
 
@@ -455,13 +574,12 @@ fun DcinsideScreen(
         deleteTaskWasRunning = isServiceDeleting
     }
 
-    // 초고속 삭제가 도는 동안 백그라운드 확인을 걸어 두고, 앱이 먼저 끝난 걸 보면 화면에 없을 때만 알린다.
+    // 초고속 삭제가 도는 동안 백그라운드 확인을 걸어 두고, 앱이 먼저 끝난 걸 보면 초고속 삭제 화면을 보고 있지 않을 때만 알린다.
     val proxyJob = proxyCleaner.job
-    val proxyLifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(proxyJob?.id, proxyJob?.status, proxyJob?.needsSettlement) {
         val job = proxyJob ?: return@LaunchedEffect
         if (job.isActive || job.needsSettlement) ProxyJobWatcher.watch(appContext, job.id, proxyCleaner.accountId)
-        else ProxyJobWatcher.finished(appContext, job, notify = !proxyLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        else ProxyJobWatcher.finished(appContext, job, notify = true)
     }
 
     LaunchedEffect(serviceGuestbookIsSending) {
@@ -477,17 +595,42 @@ fun DcinsideScreen(
         guestbookTaskWasRunning = serviceGuestbookIsSending
     }
 
+    // 저장된 키를 연결 문제로 확인하지 못했으면 그 키와 마지막 확인 시각. 앱으로 돌아올 때 다시 확인한다.
+    var unverifiedTwoCaptchaKey by remember { mutableStateOf<String?>(null) }
+    var twoCaptchaCheckedAt by remember { mutableStateOf(0L) }
+    /**
+     * 저장된 키를 확인하고, 맞으면 도는 삭제(확인이 끝나기 전에 시작·이어 한 것 포함)에도 넣는다. 쓰지 않음이면 확인만 하고 넣지 않는다.
+     * 연결 문제로 못 확인하면 클리너 탭에 "키 확인"가 뜨고 앱으로 돌아올 때 다시 확인한다.
+     */
+    suspend fun checkSavedTwoCaptchaKey(key: String) {
+        isCheckingTwocaptcha = true
+        try {
+            val valid = cleaner.check2CaptchaKey(key)
+            twoCaptchaCheckedAt = System.currentTimeMillis()
+            unverifiedTwoCaptchaKey = key.takeIf { valid == null }
+            // 확인하는 사이 키를 고쳤으면 결과를 버린다(새 키는 설정 창에서 확인한다).
+            if (twocaptchaKey != key) return
+            isTwocaptchaValid = valid
+            twoCaptchaKeyAfterCheck(key, twocaptchaKey, valid, twoCaptchaOff)?.let {
+                cleaner.restore2CaptchaKey(it)
+                serviceManager.useTwoCaptchaKey(it)
+            }
+        } finally {
+            isCheckingTwocaptcha = false
+        }
+    }
     LaunchedEffect(Unit) {
         val savedKey = withContext(session.storageDispatcher) { getSavedTwoCaptchaKey(appContext) }
         if (savedKey.isNotBlank()) {
             twocaptchaKey = savedKey
             isTwocaptchaValid = null
-            isCheckingTwocaptcha = true
-            try {
-                isTwocaptchaValid = cleaner.set2CaptchaKey(savedKey)
-            } finally {
-                isCheckingTwocaptcha = false
-            }
+            checkSavedTwoCaptchaKey(savedKey)
+        }
+    }
+    LaunchedEffect(Unit) {
+        ScreenInView.foregroundFlow.collect { foreground ->
+            if (foreground && twoCaptchaRecheckDue(twocaptchaKey, unverifiedTwoCaptchaKey, isTwocaptchaValid,
+                    isCheckingTwocaptcha, System.currentTimeMillis() - twoCaptchaCheckedAt)) checkSavedTwoCaptchaKey(twocaptchaKey)
         }
     }
 
@@ -502,6 +645,8 @@ fun DcinsideScreen(
     DisposableEffect(lifecycleOwner, serviceManager) {
         val lifecycle = lifecycleOwner.lifecycle
         val observer = LifecycleEventObserver { _, event ->
+            // 앱이 맨 앞일 때만 화면을 보고 있다(알림을 줄일 때 쓴다). 화면을 다시 그리지 않아도 바로 바뀌게 여기서 쓴다.
+            ScreenInView.foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     serviceManager.setUiObservationEnabled(true)
@@ -512,6 +657,7 @@ fun DcinsideScreen(
             }
         }
         lifecycle.addObserver(observer)
+        ScreenInView.foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         serviceManager.setUiObservationEnabled(
             lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         )
@@ -521,6 +667,7 @@ fun DcinsideScreen(
         serviceManager.bindService()
         onDispose {
             lifecycle.removeObserver(observer)
+            ScreenInView.foreground = false
             serviceManager.unbindService()
         }
     }
@@ -528,7 +675,7 @@ fun DcinsideScreen(
     LaunchedEffect(Unit) {
         val loadedAccounts = withContext(session.storageDispatcher) { getSavedAccounts(appContext) }
         if (loadedAccounts == null) {
-            errorMessage = "저장된 계정을 읽지 못했습니다. 기존 데이터는 보존되어 있으며 앱을 다시 열어 재시도할 수 있습니다."
+            errorMessage = "저장된 계정을 읽지 못했어요. 기존 데이터는 그대로 있으니 앱을 다시 열어 시도해 주세요."
             showErrorDialog = true
         } else {
             savedAccounts = loadedAccounts
@@ -542,11 +689,41 @@ fun DcinsideScreen(
     // 갤창랭킹 알림을 누르고 들어오면 진행 상황·결과가 있는 갤창랭킹 화면을 연다(로그인 전이면 로그인 뒤 그 화면이 보인다).
     LaunchedEffect(openGalleryRanking) {
         if (openGalleryRanking) {
-            // 삭제 중에는 탭이 숨어 있으니 그때는 탭을 그대로 둔다.
-            if (!isServiceDeleting && !isDeleting) selectedTab = RANKING_TAB
+            selectedTab = RANKING_TAB
             onOpenGalleryRankingConsumed()
         }
     }
+    LaunchedEffect(openCleaner) {
+        if (openCleaner) {
+            selectedTab = 0
+            onOpenCleanerConsumed()
+        }
+    }
+    var captchaOpenRequest by remember { mutableIntStateOf(0) }
+    LaunchedEffect(openCaptcha) {
+        if (openCaptcha) {
+            selectedTab = 0
+            captchaOpenRequest++
+            onOpenCaptchaConsumed()
+        }
+    }
+    LaunchedEffect(openCharge) {
+        if (openCharge) {
+            selectedTab = 3
+            onOpenChargeConsumed()
+        }
+    }
+    LaunchedEffect(openCommentCleaner) {
+        if (openCommentCleaner) {
+            selectedTab = COMMENT_CLEANER_TAB
+            onOpenCommentCleanerConsumed()
+        }
+    }
+    val rankingRunning = com.dccleaner.app.ranking.GalleryRankingRunner.state.collectAsStateWithLifecycle().value is
+        com.dccleaner.app.ranking.GalleryRankingState.Running
+    val working = isServiceDeleting || serviceGuestbookIsSending || commentCleanerRunning ||
+        proxyCleaner.job?.isActive == true || rankingRunning
+    LaunchedEffect(working) { if (working) onWorkStarted() }
 
     LaunchedEffect(resumeTaskId) {
         // 이어하기 상자는 클리너 탭에만 있으니, 알림에서 이어하기로 들어오면 클리너 탭을 연다.
@@ -555,6 +732,26 @@ fun DcinsideScreen(
             id = task.loginId
             pw = ""
         }
+    }
+
+    // 앱 안 업데이트. 안드로이드는 새 APK를 브라우저로 받게 넘긴다(설치 권한 없이). 삭제·방명록·갤창랭킹 수집 중에는
+    // 설치가 앱을 끄므로 막는다.
+    val appUpdater = remember {
+        AppUpdateController(
+            platform = UpdatePlatform.ANDROID,
+            currentVersion = BuildConfig.VERSION_NAME,
+            workDir = java.io.File(context.cacheDir, "updates"),
+            blockedReason = {
+                if (serviceManager.isDeleting.value || isDeleting || serviceManager.isGuestbookSending.value) {
+                    "삭제나 방명록 작업이 끝난 뒤에 업데이트해 주세요."
+                } else if (GalleryRankingRunner.state.value is GalleryRankingState.Running) {
+                    "갤창랭킹을 다 만든 뒤에 업데이트해 주세요."
+                } else null
+            },
+            install = { InstallOutcome.Failed("이 기기에서는 앱 안에서 설치하지 않아요.") },
+            openReleasePage = { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(RELEASE_PAGE_URL))) },
+            openDownload = { asset -> context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(asset.url))) }
+        )
     }
 
     // GitHub Releases에서 최신 버전 가져오기
@@ -617,7 +814,8 @@ fun DcinsideScreen(
             restoringTaskId = null
             activeResumeTaskId = null
             onResumeTaskConsumed()
-            showDeleteProgressDialog = true
+            // 클리너 탭에 있을 때만 결과 창을 띄운다. 다른 탭이면 완료 알림과 클리너 탭 "삭제 끝남" 바로 알린다(사용자 2026-11-23).
+            if (selectedTab == 0) showDeleteProgressDialog = true
         }
     }
 
@@ -677,115 +875,221 @@ fun DcinsideScreen(
     val displayedTotalCount = if (isServiceDeleting) serviceTotalCount else totalPosts
     val displayedDeleteLog = if (isServiceDeleting) serviceDeleteLog else deleteLog
 
-    fun activeFiltersOf(type: String, date: Boolean, newest: Boolean, minAge: String) = buildList {
-        if (type == "posting" && recommendFilterEnabled) add("추천 ${minRecommendToKeep.ifBlank { "1" }}개 이상 보존")
-        if (type == "posting" && commentFilterEnabled) add("댓글 ${minCommentToKeep.ifBlank { "1" }}개 이상 보존")
-        if (type == "posting" && viewFilterEnabled) add("조회 ${minViewToKeep.ifBlank { "1" }}회 이상 보존")
-        if (type == "posting" && postContentFilterEnabled) add("제목 정규식")
-        if (newest) {
-            add(if (type == "posting") "최근 글부터 삭제" else "최근 댓글부터 삭제")
+    /** 못 지운 번호만 다시 지우는 작업을 시작하거나 이어 간다. */
+    fun resumeRetryTask(task: DeleteTaskProgress) {
+        runningPhases = task.followUp?.let { listOf(task.deleteType, it.deleteType) } ?: emptyList()
+        restoringTaskId = null
+        isDeleting = true
+        isCompleted = false
+        showDeleteProgressDialog = true
+        deleteLog = emptyList()
+        currentProgress = 0f
+        deletedPosts = 0
+        totalPosts = 0
+        if (!serviceManager.resumeDeletion(cleaner, task)) {
+            isDeleting = false
+            showDeleteProgressDialog = false
         }
-        if (type == "posting" && deleteQuestionPosts) add("질문글도 삭제")
-        if (type == "comment" && myPostFilterEnabled) add("내 글에 단 댓글만")
-        if (type == "comment" && dcconOnlyFilterEnabled) add("디시콘 댓글만")
-        if (type == "comment" && commentContentFilterEnabled) add("댓글 정규식")
-        if (date) add("작성 후 ${minAge.ifBlank { "5" }}일 이상")
-        if (twocaptchaKey.isNotBlank()) add("2Captcha 자동 해결")
     }
 
+    val screenState = DccleanerScreenState(
+        uiColors = uiColors,
+        isDarkTheme = isDarkTheme,
+        id = id,
+        pw = pw,
+        loginInfo = loginInfo,
+        saveLogin = saveLogin,
+        savedAccounts = savedAccounts,
+        isLoggingIn = isLoggingIn,
+        sessionExpired = sessionExpired,
+        deleteUiActive = deleteUiActive,
+        runningLoginId = serviceTaskLoginId,
+        displayedGallery = displayedGallery,
+        displayedProgress = displayedProgress,
+        displayedDeletedCount = displayedDeletedCount,
+        itemCounts = itemCounts,
+        runResult = runResult,
+        stopReason = stopReason,
+        profileImage = profileImage,
+        displayedTotalCount = displayedTotalCount,
+        displayedDeleteLog = displayedDeleteLog,
+        interruptedTasks = interruptedTasks,
+        resumeEnabled = !isServiceDeleting && !isDeleting && restoringTaskId == null,
+        restoringTaskId = restoringTaskId,
+        focusedTaskId = resumeTaskId,
+        restoringMessage = restoringMessage,
+        selectedTab = selectedTab,
+        developerMode = developerMode,
+        commentCleanerRunning = commentCleanerRunning,
+        postingGallList = postingGallList,
+        commentGallList = commentGallList,
+        deleteType = deleteType,
+        selectedGallList = selectedGallList,
+        twocaptchaKey = twocaptchaKey,
+        isTwocaptchaValid = isTwocaptchaValid,
+        isCheckingTwocaptcha = isCheckingTwocaptcha,
+        twoCaptchaOff = twoCaptchaOff,
+        minRecommendToKeep = minRecommendToKeep,
+        minCommentToKeep = minCommentToKeep,
+        minViewToKeep = minViewToKeep,
+        recommendFilterEnabled = recommendFilterEnabled,
+        commentFilterEnabled = commentFilterEnabled,
+        viewFilterEnabled = viewFilterEnabled,
+        postContentFilterEnabled = postContentFilterEnabled,
+        postContentRegex = postContentRegex,
+        postContentRegexNegate = postContentRegexNegate,
+        myPostFilterEnabled = myPostFilterEnabled,
+        dcconOnlyFilterEnabled = dcconOnlyFilterEnabled,
+        commentContentFilterEnabled = commentContentFilterEnabled,
+        commentContentRegex = commentContentRegex,
+        commentContentRegexNegate = commentContentRegexNegate,
+        dateFilterEnabled = dateFilterEnabled,
+        deleteNewestFirst = deleteNewestFirst,
+        deleteQuestionPosts = deleteQuestionPosts,
+        minPostAgeDaysToDelete = minPostAgeDaysToDelete,
+        dateRecentOnly = dateRecentOnly,
+        recordGuestbookLog = recordGuestbookLog,
+        latestVersion = latestVersion,
+        currentVersion = BuildConfig.VERSION_NAME,
+        isCheckingVersion = isCheckingVersion,
+        appUpdate = appUpdater.state,
+        showErrorDialog = showErrorDialog,
+        errorMessage = errorMessage,
+        deleteTaskToRemove = deleteTaskToRemove,
+        isCheckingDeletionSession = isCheckingDeletionSession,
+        showDeleteConfirmDialog = showDeleteConfirmDialog,
+        resumingInStartDialog = resumeTaskPending != null,
+        activeFilters = deleteConditions.conditionLines(deleteType, deleteQuestionPosts),
+        deleteBoth = deleteBoth,
+        noDeleteTarget = noDeleteTarget,
+        commentFirst = commentFirst,
+        otherSelectedGallList = otherSelection(),
+        otherPhase = phaseOf(otherTypeOf(deleteType)),
+        otherActiveFilters = deleteConditions.conditionLines(otherTypeOf(deleteType), deleteQuestionPosts),
+        runningPhases = runningPhases,
+        showDeleteProgressDialog = showDeleteProgressDialog,
+        progressDeleteType = deleteType,
+        isCompleted = isCompleted,
+        isDeleting = deleteUiActive,
+        estimatedTimeLeft = estimatedTimeLeft,
+        currentDeletionSpeedPerHour = serviceCurrentDeletionSpeedPerHour,
+        speedSampleCount = serviceSpeedSampleCount,
+        methodSpeedPerHour = serviceMethodSpeedPerHour,
+        nextCaptchaEstimatedTimeLeft = serviceNextCaptchaEstimatedTimeLeft,
+        isTwoCaptchaConfigured = serviceIsTwoCaptchaConfigured,
+        showStopDeleteDialog = showStopDeleteDialog,
+        showCaptchaDialog = serviceShowCaptchaDialog,
+        captchaEpisode = serviceCaptchaEpisode,
+        captchaOpenRequest = captchaOpenRequest,
+        accountToDelete = accountToDelete,
+        showDeleteAccountDialog = showDeleteAccountDialog,
+        guestbookUserListText = guestbookUserListText,
+        guestbookMessageText = guestbookMessageText,
+        guestbookShowConfirmDialog = guestbookShowConfirmDialog,
+        showGuestbookProgressDialog = showGuestbookProgressDialog,
+        guestbookIsSending = serviceGuestbookIsSending,
+        guestbookProgressDone = serviceGuestbookProgressDone,
+        guestbookProgressTotal = serviceGuestbookProgressTotal,
+        guestbookSuccessCount = serviceGuestbookSuccessCount,
+        guestbookFailCount = serviceGuestbookFailCount,
+        guestbookFailedIds = serviceGuestbookProgress.failedIds,
+        guestbookFailReasons = serviceGuestbookProgress.failReasons,
+        guestbookAutoStopReason = serviceGuestbookProgress.autoStopReason,
+        guestbookCacheEnabled = true,
+        guestbookCachedUserCount = guestbookCachedUserCount,
+        restrictedPending = restrictedPending
+    )
+    // 지금 보고 있는 화면을 알림 쪽에 알린다. 앱이 맨 앞인지는 아래 생명주기 관찰이 바로 바꾼다.
+    val proxyProgressShown = proxyCleaner.showProgress && proxyCleaner.job != null
+    SideEffect { screenState.publishScreensInView(proxyProgressShown) }
+    // 그 화면을 열면 이미 와 있던 알림을 지운다(결과가 화면에 있다).
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+    val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    LaunchedEffect(resumed, selectedTab) {
+        if (!resumed) return@LaunchedEffect
+        when (selectedTab) {
+            RANKING_TAB -> GalleryRankingService.cancelResultNotification(appContext)
+            3 -> DcCleanerNotifier(appContext).cancelChargeNotification()
+            COMMENT_CLEANER_TAB -> DcCleanerNotifier(appContext).cancelCommentCleanerFailingNotification()
+        }
+    }
+
+    // 갤러리 목록을 못 받았을 때 클리너 탭의 "다시 불러오기"가 쓴다.
+    // 댓글 자동 정리·방명록 등은 더보기 안의 화면이라 뒤로 가기를 누르면 더보기로 돌아간다.
+    // 다른 계정의 삭제가 돌아 "삭제 작업" 화면만 보일 때는 뒤의 탭을 바꾸지 않는다(PC와 같다).
+    val deleteBlocksScreen = deleteUiActive && (loginInfo == null ||
+        (serviceTaskLoginId.isNotBlank() && !serviceTaskLoginId.equals(loginInfo?.userId, ignoreCase = true)))
+    BackHandler(enabled = loginInfo != null && !deleteBlocksScreen && selectedTab in MORE_SUBPAGES) {
+        selectedTab = MORE_TAB
+    }
+
+    /** 삭제 시작 창을 연다(검사·세션 확인 포함). [resume]이면 이어하기로 연 창이다. */
+    fun openStartDeletionDialog(resume: DeleteTaskProgress? = null) {
+        resumeTaskPending = resume
+        if (noDeleteTarget) {
+            errorMessage = "지울 것(게시글·댓글)을 먼저 골라 주세요."
+            showErrorDialog = true
+            return
+        }
+        val types = if (deleteBoth) listOf("comment", "posting") else listOf(deleteType)
+        for (type in types) {
+            val selection = if (type == deleteType) selectedGallList else otherSelection()
+            if (selection.isEmpty()) {
+                errorMessage = when {
+                    !deleteBoth -> "삭제할 갤러리를 먼저 골라 주세요."
+                    type == "posting" -> "게시글을 지울 갤러리를 먼저 골라 주세요."
+                    else -> "댓글을 지울 갤러리를 먼저 골라 주세요."
+                }
+                showErrorDialog = true
+                return
+            }
+        }
+        // 이어하기로 연 창은 작업에 저장된 갤러리 정보도 본다(이미 다 지워 목록에서 빠진 갤러리가 있어도 저장된 진행에서 이어 간다).
+        val complete = types.all { type ->
+            val selection = if (type == deleteType) selectedGallList else otherSelection()
+            DeleteTaskStartValidator.hasCompleteGalleryMap(selection, resume?.resumeGalleryMap(type, gallListOf(type)) ?: gallListOf(type))
+        }
+        if (!complete) {
+            errorMessage = "갤러리 목록을 불러온 뒤 다시 시도해 주세요."
+            showErrorDialog = true
+            return
+        }
+        try {
+            postContentRegex.validateDeletionRegex("posting" in types && postContentFilterEnabled, "글 제목")
+            commentContentRegex.validateDeletionRegex("comment" in types && commentContentFilterEnabled, "댓글 내용")
+        } catch (e: IllegalArgumentException) {
+            errorMessage = e.message ?: "삭제 조건을 확인해 주세요."
+            showErrorDialog = true
+            return
+        }
+        showDeleteConfirmDialog = true
+        isCheckingDeletionSession = true
+        deletionSessionCheckJob = coroutine.launch {
+            when (cleaner.checkLoginSession()) {
+                false -> {
+                    showDeleteConfirmDialog = false
+                    isCheckingDeletionSession = false
+                    handleExpiredGallListSession()
+                }
+                null -> {
+                    showDeleteConfirmDialog = false
+                    isCheckingDeletionSession = false
+                    errorMessage = "로그인 상태를 확인하지 못했어요.\n잠시 후 다시 시도해 주세요."
+                    showErrorDialog = true
+                }
+                true -> isCheckingDeletionSession = false
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalGalleryListReload provides GalleryListReload(
+        postCount = loginInfo?.article_num?.filter(Char::isDigit)?.toIntOrNull() ?: 0,
+        commentCount = loginInfo?.comment_num?.filter(Char::isDigit)?.toIntOrNull() ?: 0,
+        loading = galleryListLoading || isLoggingIn,
+        reload = { requestUserDataRefresh() }
+    )) {
     DccleanerScreenContent(
-        state = DccleanerScreenState(
-            uiColors = uiColors,
-            isDarkTheme = isDarkTheme,
-            id = id,
-            pw = pw,
-            loginInfo = loginInfo,
-            saveLogin = saveLogin,
-            savedAccounts = savedAccounts,
-            isLoggingIn = isLoggingIn,
-            sessionExpired = sessionExpired,
-            deleteUiActive = deleteUiActive,
-            runningLoginId = serviceTaskLoginId,
-            displayedGallery = displayedGallery,
-            displayedProgress = displayedProgress,
-            displayedDeletedCount = displayedDeletedCount,
-            itemCounts = itemCounts,
-            profileImage = profileImage,
-            displayedTotalCount = displayedTotalCount,
-            displayedDeleteLog = displayedDeleteLog,
-            interruptedTasks = interruptedTasks,
-            resumeEnabled = !isServiceDeleting && !isDeleting && restoringTaskId == null,
-            restoringTaskId = restoringTaskId,
-            focusedTaskId = resumeTaskId,
-            restoringMessage = restoringMessage,
-            selectedTab = selectedTab,
-            developerMode = developerMode,
-            commentCleanerRunning = commentCleanerRunning,
-            postingGallList = postingGallList,
-            commentGallList = commentGallList,
-            deleteType = deleteType,
-            selectedGallList = selectedGallList,
-            twocaptchaKey = twocaptchaKey,
-            isTwocaptchaValid = isTwocaptchaValid,
-            isCheckingTwocaptcha = isCheckingTwocaptcha,
-            minRecommendToKeep = minRecommendToKeep,
-            minCommentToKeep = minCommentToKeep,
-            minViewToKeep = minViewToKeep,
-            recommendFilterEnabled = recommendFilterEnabled,
-            commentFilterEnabled = commentFilterEnabled,
-            viewFilterEnabled = viewFilterEnabled,
-            postContentFilterEnabled = postContentFilterEnabled,
-            postContentRegex = postContentRegex,
-            myPostFilterEnabled = myPostFilterEnabled,
-            dcconOnlyFilterEnabled = dcconOnlyFilterEnabled,
-            commentContentFilterEnabled = commentContentFilterEnabled,
-            commentContentRegex = commentContentRegex,
-            dateFilterEnabled = dateFilterEnabled,
-            deleteNewestFirst = deleteNewestFirst,
-            deleteQuestionPosts = deleteQuestionPosts,
-            minPostAgeDaysToDelete = minPostAgeDaysToDelete,
-            recordGuestbookLog = recordGuestbookLog,
-            latestVersion = latestVersion,
-            currentVersion = BuildConfig.VERSION_NAME,
-            isCheckingVersion = isCheckingVersion,
-            showErrorDialog = showErrorDialog,
-            errorMessage = errorMessage,
-            deleteTaskToRemove = deleteTaskToRemove,
-            isCheckingDeletionSession = isCheckingDeletionSession,
-            showDeleteConfirmDialog = showDeleteConfirmDialog,
-            activeFilters = activeFiltersOf(deleteType, dateFilterEnabled, deleteNewestFirst, minPostAgeDaysToDelete),
-            deleteBoth = deleteBoth,
-            noDeleteTarget = noDeleteTarget,
-            commentFirst = commentFirst,
-            otherSelectedGallList = otherSelection(),
-            otherPhase = phaseOf(otherTypeOf(deleteType)),
-            otherActiveFilters = activeFiltersOf(otherTypeOf(deleteType), otherDateFilter(), otherNewestFirst(), otherMinAge()),
-            runningPhases = runningPhases,
-            showDeleteProgressDialog = showDeleteProgressDialog,
-            progressDeleteType = deleteType,
-            isCompleted = isCompleted,
-            isDeleting = deleteUiActive,
-            estimatedTimeLeft = estimatedTimeLeft,
-            currentDeletionSpeedPerHour = serviceCurrentDeletionSpeedPerHour,
-            nextCaptchaEstimatedTimeLeft = serviceNextCaptchaEstimatedTimeLeft,
-            isTwoCaptchaConfigured = serviceIsTwoCaptchaConfigured,
-            showStopDeleteDialog = showStopDeleteDialog,
-            showCaptchaDialog = serviceShowCaptchaDialog,
-            accountToDelete = accountToDelete,
-            showDeleteAccountDialog = showDeleteAccountDialog,
-            guestbookUserListText = guestbookUserListText,
-            guestbookMessageText = guestbookMessageText,
-            guestbookShowConfirmDialog = guestbookShowConfirmDialog,
-            guestbookShowResultDialog = guestbookShowResultDialog,
-            showGuestbookProgressDialog = showGuestbookProgressDialog,
-            guestbookIsSending = serviceGuestbookIsSending,
-            guestbookProgressDone = serviceGuestbookProgressDone,
-            guestbookProgressTotal = serviceGuestbookProgressTotal,
-            guestbookSuccessCount = serviceGuestbookSuccessCount,
-            guestbookFailCount = serviceGuestbookFailCount,
-            guestbookCacheEnabled = true,
-            guestbookCachedUserCount = guestbookCachedUserCount
-        ),
+        state = screenState,
         actions = DccleanerScreenActions(
             onDarkThemeChange = onDarkThemeChange,
             onIdChange = { id = it },
@@ -803,27 +1107,29 @@ fun DcinsideScreen(
                 coroutine.launch {
                     id = id.trim()
                     isLoggingIn = true
-                    val success = cleaner.login(id, pw)
+                    val success = cleaner.login(id, pw, mobile = developerMode)
                     if (!success) {
                         Log.w("DcinsideScreen", "로그인 실패 감지")
-                        errorMessage = "로그인에 실패했습니다.\n아이디와 비밀번호를 확인해 주세요.\n디시인사이드 2단계 인증이 켜져 있으면 끄고 다시 시도해 주세요."
+                        errorMessage = "로그인에 실패했어요.\n아이디와 비밀번호를 확인해 주세요.\n디시인사이드 2단계 인증이 켜져 있으면 끄고 다시 시도해 주세요."
                         showErrorDialog = true
                         isLoggingIn = false
                         return@launch
                     }
+                    // 내 정보는 한 번만 읽어 화면과 저장할 계정 이름에 같이 쓴다.
+                    val userInfo = cleaner.refreshUserInfo(loginInfo)
                     if (saveLogin && id.isNotBlank() && pw.isNotBlank()) {
-                        val userInfo = cleaner.getUserInfo()
                         val updatedAccounts = withContext(session.storageDispatcher) {
                             addSavedAccount(appContext, SavedAccount(id, pw, userInfo.nickname))
                         }
                         if (updatedAccounts != null) {
                             savedAccounts = updatedAccounts
                         } else {
-                            snackbarHostState.showSnackbar("로그인 정보를 저장하지 못했습니다.")
+                            snackbarHostState.showSnackbar("로그인 정보를 저장하지 못했어요.")
                         }
                     }
-                    loginInfo = cleaner.getUserInfo()
+                    loginInfo = userInfo
                     sessionExpired = false
+                    CommentCleanerLog.useAccount(cleaner.getUserId())
                     interruptedTasks = withContext(session.storageDispatcher) { deleteTaskStore.getForLogin(cleaner.getUserId()) }
                     val posting = cleaner.getGallList("posting")
                     if (posting is GallListResult.SessionExpired) {
@@ -838,6 +1144,7 @@ fun DcinsideScreen(
                     postingGallList = (posting as? GallListResult.Success)?.galleries ?: emptyMap()
                     commentGallList = (comment as? GallListResult.Success)?.galleries ?: emptyMap()
                     selectedGallList = gallListOf(deleteType).keys.toList()
+                    selectionBeforeEmpty = emptyMap()
                     otherSelectedGallList = null
                     isLoggingIn = false
                 }
@@ -856,6 +1163,7 @@ fun DcinsideScreen(
                         // 로그아웃에 성공했을 때만 만들던 갤창랭킹·찾던 글과 결과를 지운다(실패하면 그대로 둔다).
                         clearGalleryRanking()
                         clearUserPostSearch()
+                        CommentCleanerLog.useAccount(null)
                         val activity = context as Activity
                         activity.startActivity(Intent(activity, MainActivity::class.java))
                         activity.finish()
@@ -863,7 +1171,7 @@ fun DcinsideScreen(
                         throw error
                     } catch (error: Exception) {
                         logoutStarted = false
-                        errorMessage = error.message ?: "로그아웃하지 못했습니다. 다시 시도해 주세요."
+                        errorMessage = error.message ?: "로그아웃하지 못했어요. 다시 시도해 주세요."
                         showErrorDialog = true
                     } finally {
                         isLoggingOut = false
@@ -873,8 +1181,14 @@ fun DcinsideScreen(
             onStopRunningClick = { showStopDeleteDialog = true },
             onResumeTask = resume@{ task ->
                 if (restoringTaskId != null) return@resume
+                // 못 지운 것 다시 시도 작업은 갤러리 선택·조건이 없어 화면 설정을 바꾸지 않고 이어 간다.
+                if (RETRY_FAILED_GALLERY in task.selectedGalleries) {
+                    onResumeTaskConsumed()
+                    resumeRetryTask(task.copy(twoCaptchaApiKey = activeTwoCaptchaKey()))
+                    return@resume
+                }
                 if (!DeleteTaskStartValidator.hasCompleteGalleryMap(task.selectedGalleries, task.galleryMap)) {
-                    errorMessage = "저장된 작업의 갤러리 정보를 복원하지 못했습니다."
+                    errorMessage = "저장된 작업의 갤러리 정보를 복원하지 못했어요."
                     showErrorDialog = true
                     return@resume
                 }
@@ -884,6 +1198,8 @@ fun DcinsideScreen(
                 selectedTab = 0
                 isCompleted = false
                 selectedGallList = task.selectedGalleries
+                // 이어 하는 작업의 선택이 기억해 둔 선택보다 앞선다.
+                selectionBeforeEmpty = emptyMap()
                 val followUp = task.followUp
                 deleteBoth = followUp != null
                 noDeleteTarget = false
@@ -894,17 +1210,26 @@ fun DcinsideScreen(
                     otherDateFilterEnabled = followUp.dateFilterEnabled
                     otherDeleteNewestFirst = followUp.deleteNewestFirst
                     otherMinPostAgeDaysToDelete = followUp.minPostAgeDaysToDelete.takeIf { it >= 0 }?.toString() ?: "5"
+                    otherDateRecentOnly = followUp.dateRecentOnly
                     otherTrioStashed = true
                 }
+                // 조건으로 고르는 작업은 저장된 조건을 화면에 넣고 삭제 시작 창을 연다(방식 고르기·시작 전 검사가 그대로 돈다).
+                // 번호만 지우는 작업(삭제 제한 말머리 저장분)은 창에 보일 조건이 없어 바로 이어 간다.
+                if (!task.resumesWithoutStartDialog()) {
+                    applyDeleteConditions(deleteConditions.withSavedTask(task))
+                    task.savedDeleteQuestionPosts()?.let { deleteQuestionPosts = it }
+                    openStartDeletionDialog(resume = task)
+                    return@resume
+                }
                 restoringTaskId = task.id
-                restoringMessage = "저장된 설정으로 이어서 삭제를 시작합니다"
+                restoringMessage = "저장된 설정으로 이어서 삭제를 시작해요"
                 coroutine.launch {
                     kotlinx.coroutines.delay(300)
                     restoringTaskId = null
                     isDeleting = true
                     showDeleteProgressDialog = true
                     // PC처럼 지금 등록된 키로 이어 한다(작업에 저장된 옛 키나 빈 키로 덮어쓰지 않게).
-                    if (!serviceManager.resumeDeletion(cleaner, task.copy(twoCaptchaApiKey = twocaptchaKey))) {
+                    if (!serviceManager.resumeDeletion(cleaner, task.copy(twoCaptchaApiKey = activeTwoCaptchaKey()))) {
                         isDeleting = false
                         showDeleteProgressDialog = false
                         activeResumeTaskId = null
@@ -926,7 +1251,7 @@ fun DcinsideScreen(
                             onResumeTaskConsumed()
                         }
                         if (failedIds.isNotEmpty()) {
-                            errorMessage = "작업 기록 ${failedIds.size}개를 삭제하지 못했습니다."
+                            errorMessage = "작업 기록 ${failedIds.size}개를 삭제하지 못했어요."
                             showErrorDialog = true
                         }
                     }
@@ -939,10 +1264,20 @@ fun DcinsideScreen(
             },
             onRemoteDeletionFinished = ::requestUserDataRefresh,
             // 백그라운드에서는 화면이 얼어 확인하지 못하므로 포그라운드 서비스가 확인하고 알린다.
+            // 메시지를 확인받은 뒤 신청 창을 닫으면 멈추지 않는다(PC처럼 닫은 뒤에도 "충전됐어요"를 알린다). 서비스는 충전되거나 제한 시간이 지나면 스스로 끝난다.
             onChargeWaiting = { purchase ->
-                if (purchase == null) ChargeWatchService.stop(appContext)
-                else ChargeWatchService.start(appContext, purchase.id, purchase.amountWon, purchase.creditedCount)
+                if (purchase != null) {
+                    ChargeReminder.cancel(appContext)
+                    ChargeWatchService.start(appContext, purchase.id, purchase.amountWon, purchase.creditedCount, purchase.code)
+                    onWorkStarted()
+                }
             },
+            // 메시지를 보내기 전에 닫았으면 확인을 멈추고("코드를 보내 주세요" 상시 알림도 내린다) 15분 뒤 알림 한 번으로 넘긴다.
+            onChargeClosedUnsent = {
+                ChargeWatchService.stop(it.id)
+                ChargeReminder.schedule(appContext, it)
+            },
+            onChargeDialogShown = { ScreenInView.chargeDialogShown = it },
             onStopForProxyHandOff = {
                 serviceManager.stopForHandOff().also { stopped ->
                     if (stopped) {
@@ -957,7 +1292,10 @@ fun DcinsideScreen(
                 }
             },
             onStartCommentCleaner = { keywords, intervalSeconds, monitorMinutes ->
-                serviceManager.startCommentCleaner(cleaner, keywords, intervalSeconds, monitorMinutes)
+                // 로그아웃·세션 만료로 화면이 닫히며 고친 것을 넘길 때 다시 켜지 않는다.
+                if (loginInfo != null && !logoutStarted) {
+                    serviceManager.startCommentCleaner(cleaner, keywords, intervalSeconds, monitorMinutes)
+                }
             },
             onStopCommentCleaner = serviceManager::stopCommentCleaner,
             onDeleteTypeChange = { newDeleteType ->
@@ -985,57 +1323,14 @@ fun DcinsideScreen(
             },
             onTwocaptchaValidChange = { isTwocaptchaValid = it },
             onIsCheckingTwocaptchaChange = { isCheckingTwocaptcha = it },
-            onShowDeleteDialog = showDeleteDialog@{
-                if (noDeleteTarget) {
-                    errorMessage = "지울 것(게시글·댓글)을 먼저 골라 주세요."
-                    showErrorDialog = true
-                    return@showDeleteDialog
-                }
-                val types = if (deleteBoth) listOf("comment", "posting") else listOf(deleteType)
-                for (type in types) {
-                    val selection = if (type == deleteType) selectedGallList else otherSelection()
-                    if (selection.isEmpty()) {
-                        errorMessage = when {
-                            !deleteBoth -> "삭제할 갤러리를 먼저 골라 주세요."
-                            type == "posting" -> "게시글을 지울 갤러리를 먼저 골라 주세요."
-                            else -> "댓글을 지울 갤러리를 먼저 골라 주세요."
-                        }
-                        showErrorDialog = true
-                        return@showDeleteDialog
-                    }
-                }
-                if (!types.all(::phaseHasCompleteMap)) {
-                    errorMessage = "갤러리 목록을 불러온 뒤 다시 시도해 주세요."
-                    showErrorDialog = true
-                    return@showDeleteDialog
-                }
-                try {
-                    postContentRegex.toDeletionRegex("posting" in types && postContentFilterEnabled, "글 제목")
-                    commentContentRegex.toDeletionRegex("comment" in types && commentContentFilterEnabled, "댓글 내용")
-                } catch (e: IllegalArgumentException) {
-                    errorMessage = e.message ?: "삭제 조건을 확인해 주세요."
-                    showErrorDialog = true
-                    return@showDeleteDialog
-                }
-                showDeleteConfirmDialog = true
-                isCheckingDeletionSession = true
-                deletionSessionCheckJob = coroutine.launch {
-                    when (cleaner.checkLoginSession()) {
-                        false -> {
-                            showDeleteConfirmDialog = false
-                            isCheckingDeletionSession = false
-                            handleExpiredGallListSession()
-                        }
-                        null -> {
-                            showDeleteConfirmDialog = false
-                            isCheckingDeletionSession = false
-                            errorMessage = "로그인 상태를 확인하지 못했습니다.\n잠시 후 다시 시도해 주세요."
-                            showErrorDialog = true
-                        }
-                        true -> isCheckingDeletionSession = false
-                    }
-                }
+            onTwoCaptchaOffChange = { off ->
+                twoCaptchaOff = off
+                saveTwoCaptchaOff(appContext, off)
+                // 도는 삭제(캡챠를 기다리는 중 포함)에도 바로 적용한다. 키를 쓰면 기다리던 캡챠를 바로 푼다.
+                cleaner.restore2CaptchaKey(activeTwoCaptchaKey())
+                serviceManager.useTwoCaptchaKey(activeTwoCaptchaKey())
             },
+            onShowDeleteDialog = { openStartDeletionDialog() },
             onSelectedGallListChange = { selectedGallList = it },
             onMinRecommendToKeepChange = { minRecommendToKeep = it },
             onMinCommentToKeepChange = { minCommentToKeep = it },
@@ -1045,14 +1340,24 @@ fun DcinsideScreen(
             onViewFilterEnabledChange = { viewFilterEnabled = it },
             onPostContentFilterEnabledChange = { postContentFilterEnabled = it },
             onPostContentRegexChange = { postContentRegex = it },
+            onPostContentRegexNegateChange = { postContentRegexNegate = it },
             onMyPostFilterEnabledChange = { myPostFilterEnabled = it },
             onDcconOnlyFilterEnabledChange = { dcconOnlyFilterEnabled = it },
             onCommentContentFilterEnabledChange = { commentContentFilterEnabled = it },
             onCommentContentRegexChange = { commentContentRegex = it },
+            onCommentContentRegexNegateChange = { commentContentRegexNegate = it },
             onDateFilterEnabledChange = { dateFilterEnabled = it },
             onDeleteNewestFirstChange = { deleteNewestFirst = it },
             onDeleteQuestionPostsChange = { deleteQuestionPosts = it },
+            onResetConditions = { type ->
+                applyDeleteConditions(deleteConditions.resetFor(type))
+                if (type == "posting") deleteQuestionPosts = false
+                // 조건으로 남긴 글 기억도 지워 다음 삭제에서 다시 확인한다.
+                val owner = cleaner.getUserId()
+                if (owner.isNotBlank()) coroutine.launch(Dispatchers.IO) { KeptPosts.forget(owner, type) }
+            },
             onMinPostAgeDaysToDeleteChange = { minPostAgeDaysToDelete = it },
+            onDateRecentOnlyChange = { dateRecentOnly = it },
             onRecordGuestbookLogChange = { enabled ->
                 recordGuestbookLog = enabled
                 saveRecordGuestbookLog(appContext, enabled)
@@ -1061,13 +1366,21 @@ fun DcinsideScreen(
             onDeleteOptionsSectionPosition = { deleteOptionsSectionScrollY = it },
             onFilterOptionsSectionPosition = { filterOptionsSectionScrollY = it },
             onValidateTwocaptchaKey = { key ->
-                cleaner.set2CaptchaKey(key).also { valid ->
-                    if (valid) serviceManager.useTwoCaptchaKey(key)
+                (cleaner.check2CaptchaKey(key) == true).also { valid ->
+                    if (valid) {
+                        // 키를 새로 확인했으면 쓰려는 것이다(쓰지 않음을 푼다).
+                        if (twoCaptchaOff) { twoCaptchaOff = false; saveTwoCaptchaOff(appContext, false) }
+                        twoCaptchaKeyAfterCheck(key, twocaptchaKey, true, twoCaptchaOff)?.let {
+                            cleaner.restore2CaptchaKey(it)
+                            serviceManager.useTwoCaptchaKey(it)
+                        }
+                    }
                 }
             },
-            onOpenUpdate = {
-                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/dccleaner3/dccleaner/releases/latest")))
-            },
+            onOpenUpdate = { appUpdater.start(coroutine) },
+            onDismissAppUpdate = appUpdater::dismiss,
+            onCancelAppUpdate = appUpdater::cancel,
+            onOpenReleasePage = { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(RELEASE_PAGE_URL))) },
             onDismissError = { showErrorDialog = false },
             onConfirmDeleteTaskRecord = {
                 val task = deleteTaskToRemove
@@ -1077,7 +1390,7 @@ fun DcinsideScreen(
                         interruptedTasks = withContext(session.storageDispatcher) { deleteTaskStore.getForLogin(cleaner.getUserId()) }
                         if (resumeTaskId == task.id) onResumeTaskConsumed()
                     } else {
-                        errorMessage = "저장된 삭제 작업 기록을 삭제하지 못했습니다."
+                        errorMessage = "저장된 삭제 작업 기록을 삭제하지 못했어요."
                         showErrorDialog = true
                     }
                 }
@@ -1085,12 +1398,31 @@ fun DcinsideScreen(
             onDismissDeleteTaskRecord = { deleteTaskToRemove = null },
             onConfirmStartDeletion = {
                 showDeleteConfirmDialog = false
+                val resume = resumeTaskPending
+                resumeTaskPending = null
                 coroutine.launch startDeletion@{
                     deletionSessionCheckJob = null
                     isCheckingDeletionSession = false
                     val firstType = if (!deleteBoth) deleteType else if (commentFirst) "comment" else "posting"
                     val secondType = otherTypeOf(firstType).takeIf { deleteBoth }
-                    if (!listOfNotNull(firstType, secondType).all(::phaseHasCompleteMap)) {
+                    // 이어하기로 연 창이고 창에 보인 조건·갤러리가 그 작업 그대로면 저장된 진행에서 이어 간다.
+                    // 갤러리 정보는 작업에 저장돼 있어 지금 목록에서 빠진 갤러리(이미 다 지움)가 있어도 된다.
+                    val types = listOfNotNull(firstType, secondType)
+                    if (resume != null && resume.resumableFrom(deleteConditions, deleteQuestionPosts,
+                            types.associateWith { phaseOf(it).selectedGalleries }, types.associateWith { gallListOf(it).keys })) {
+                        restoringTaskId = null
+                        isDeleting = true
+                        isCompleted = false
+                        showDeleteProgressDialog = true
+                        // PC처럼 지금 등록된 키로 이어 한다(작업에 저장된 옛 키나 빈 키로 덮어쓰지 않게).
+                        if (!serviceManager.resumeDeletion(cleaner, resume.copy(twoCaptchaApiKey = activeTwoCaptchaKey()))) {
+                            isDeleting = false
+                            showDeleteProgressDialog = false
+                            activeResumeTaskId = null
+                        }
+                        return@startDeletion
+                    }
+                    if (!types.all(::phaseHasCompleteMap)) {
                         errorMessage = "갤러리 목록을 불러온 뒤 다시 시도해 주세요."
                         showErrorDialog = true
                         return@startDeletion
@@ -1113,7 +1445,7 @@ fun DcinsideScreen(
                         selectedGalleries = first.selectedGalleries,
                         deleteType = first.deleteType,
                         galleryMap = first.galleryMap,
-                        twoCaptchaApiKey = twocaptchaKey,
+                        twoCaptchaApiKey = activeTwoCaptchaKey(),
                         recommendFilterEnabled = recommendFilterEnabled,
                         commentFilterEnabled = commentFilterEnabled,
                         viewFilterEnabled = viewFilterEnabled,
@@ -1129,9 +1461,12 @@ fun DcinsideScreen(
                         dcconOnlyFilterEnabled = dcconOnlyFilterEnabled,
                         postContentRegex = if (postContentFilterEnabled) postContentRegex else "",
                         commentRegexFilter = if (commentContentFilterEnabled) commentContentRegex else "",
+                        postContentRegexNegate = postContentFilterEnabled && postContentRegexNegate,
+                        commentContentRegexNegate = commentContentFilterEnabled && commentContentRegexNegate,
                         minPostAgeDaysToDelete = first.minPostAgeDaysToDelete,
                         recordGuestbookLog = recordGuestbookLog,
-                        followUp = followUp
+                        followUp = followUp,
+                        dateRecentOnly = first.dateRecentOnly
                     )
                     if (!started) {
                         isDeleting = false
@@ -1145,9 +1480,13 @@ fun DcinsideScreen(
                 deletionSessionCheckJob = null
                 isCheckingDeletionSession = false
                 showDeleteConfirmDialog = false
+                resumeTaskPending = null
             },
-            onCloseDeleteProgress = {
+            onOpenDeleteProgress = { showDeleteProgressDialog = true },
+            onCloseDeleteProgress = close@{
                 showDeleteProgressDialog = false
+                // 삭제 중에 닫으면 창만 숨긴다. 진행 값과 이어하기 기록은 서비스가 끝날 때 정리한다.
+                if (deleteUiActive) return@close
                 restoringTaskId = null
                 activeResumeTaskId = null
                 onResumeTaskConsumed()
@@ -1181,7 +1520,41 @@ fun DcinsideScreen(
                 val userId = serviceTaskLoginId.ifBlank { serviceManager.getCurrentTaskLoginId() }.ifBlank { cleaner.getUserId() }
                 if (userId.isNotEmpty()) context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://gallog.dcinside.com/$userId")))
             },
-            onResolveCaptcha = { serviceManager.resolveCaptcha() },
+            onRetryFailed = retry@{
+                val task = runResult?.takeIf { it.loginId == cleaner.getUserId() }?.retryTask(activeTwoCaptchaKey()) ?: return@retry
+                if (!serviceManager.isDeleting.value) resumeRetryTask(task)
+            },
+            onAnswerRestricted = { gallery, delete ->
+                // 작업이 끝난 뒤의 삭제는 저장해 둔 글 번호만 지우는 새 작업으로 처리한다.
+                val targets = restrictedPending.filter { gallery == RESTRICTED_ALL_GALLERIES || it.key == gallery }
+                serviceManager.answerRestricted(gallery, delete)
+                if (delete && !serviceManager.isDeleting.value && targets.isNotEmpty()) {
+                    runningPhases = emptyList()
+                    restoringTaskId = null
+                    isDeleting = true
+                    isCompleted = false
+                    showDeleteProgressDialog = true
+                    deleteLog = emptyList()
+                    currentProgress = 0f
+                    deletedPosts = 0
+                    totalPosts = 0
+                    val started = serviceManager.startDeletion(
+                        cleaner = cleaner,
+                        selectedGalleries = targets.map { it.key },
+                        deleteType = "posting",
+                        galleryMap = targets.associate { it.key to it.name },
+                        twoCaptchaApiKey = activeTwoCaptchaKey(),
+                        deleteQuestionPosts = true,
+                        // 저장분만 다시 지우는 작업이라 방명록은 원래 작업에서 이미 남겼다.
+                        recordGuestbookLog = false,
+                        restrictedPostNumbers = targets.flatMap { it.postNumbers }
+                    )
+                    if (!started) {
+                        isDeleting = false
+                        showDeleteProgressDialog = false
+                    }
+                }
+            },
             onOpenAutoCaptchaGuide = {
                 openLink(context, "https://dccleaner3.github.io/dccleaner/help#captcha-auto", isDarkTheme)
             },
@@ -1193,7 +1566,7 @@ fun DcinsideScreen(
                     val updatedAccounts = withContext(session.storageDispatcher) { removeSavedAccount(appContext, account.id) }
                     if (updatedAccounts != null) savedAccounts = updatedAccounts
                     else {
-                        errorMessage = "저장된 계정을 삭제하지 못했습니다. 기존 데이터는 보존합니다."
+                        errorMessage = "저장된 계정을 삭제하지 못했어요. 기존 데이터는 그대로 있어요."
                         showErrorDialog = true
                     }
                 }
@@ -1205,8 +1578,9 @@ fun DcinsideScreen(
             onGuestbookUserListTextChange = { guestbookUserListText = it },
             onGuestbookMessageTextChange = { guestbookMessageText = it },
             onGuestbookShowConfirmDialogChange = { guestbookShowConfirmDialog = it },
-            onGuestbookShowResultDialogChange = { guestbookShowResultDialog = it },
             onCloseGuestbookProgress = { showGuestbookProgressDialog = false },
+            onOpenGuestbookProgress = { showGuestbookProgressDialog = true },
+            onStopGuestbookSend = serviceManager::stopGuestbook,
             onGuestbookIsSendingChange = { },
             onGuestbookProgressDoneChange = { },
             onGuestbookProgressTotalChange = { },
@@ -1240,11 +1614,12 @@ fun DcinsideScreen(
         applySystemBarsPadding = true,
         proxyCleaner = proxyCleaner
     )
+    }
     if (isLoggingOut) {
         AlertDialog(
             onDismissRequest = {},
             title = { Text("로그아웃 중") },
-            text = { Text("진행 중인 요청을 중단하고 작업 기록을 보존하고 있습니다.") },
+            text = { Text("진행 중인 요청을 중단하고 작업 기록을 저장하고 있어요.") },
             confirmButton = {},
             properties = androidx.compose.ui.window.DialogProperties(
                 dismissOnBackPress = false, dismissOnClickOutside = false
@@ -1253,3 +1628,5 @@ fun DcinsideScreen(
     }
 
 }
+
+private const val RELEASE_PAGE_URL = "https://github.com/dccleaner3/dccleaner/releases/latest"

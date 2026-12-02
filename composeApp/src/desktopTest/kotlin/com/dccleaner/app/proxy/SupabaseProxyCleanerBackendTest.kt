@@ -81,6 +81,106 @@ class SupabaseProxyCleanerBackendTest {
     }
 
     @Test
+    fun fastReviewSummaryIsPublicAndDropsMalformedRows(): Unit = runBlocking {
+        val storage = MemoryStorage()
+        val backend = backend(storage) {
+            200 to """{"average":4.6,"count":38,"recent":[""" +
+                """{"rating":5,"body":"빨랐어요","deleted_floor":30000,"day":"2026-11-28"},""" +
+                """{"rating":9,"body":"x","deleted_floor":1,"day":"2026-11-28"},{"rating":4,"body":"  ","deleted_floor":1,"day":"2026-11-28"},""" +
+                """{"rating":4,"body":"ok","deleted_floor":-1,"day":"2026-11-28"},{"rating":4,"body":"ok","deleted_floor":1,"day":"어제"}]}"""
+        }
+
+        val summary = backend.fetchFastReviewSummary()!!
+
+        assertEquals(4.6, summary.average)
+        assertEquals(38, summary.count)
+        // 서버는 3개까지만 주고, 앞 3개 중 별점·글이 잘못된 줄은 버린다.
+        assertEquals(listOf("빨랐어요"), summary.recent.map { it.body })
+        assertEquals(30_000L, summary.recent.single().deletedFloor)
+        val request = requests.single()
+        assertEquals("/rest/v1/rpc/fast_review_summary", request.url.encodedPath)
+        assertEquals("Bearer anon", request.header("Authorization"))
+        assertEquals(null, storage.token)
+        // 평균이 없는(후기 0개) 응답과 함수가 없는 이전 서버.
+        assertEquals(0.0, backend(storage) { 200 to """{"average":null,"count":0,"recent":[]}""" }.fetchFastReviewSummary()!!.average)
+        assertEquals(null, backend(storage) { 404 to "{}" }.fetchFastReviewSummary())
+    }
+
+    @Test
+    fun fastReviewSubmitSendsOneLineAndReadsStatus(): Unit = runBlocking {
+        val job = "11111111-2222-3333-4444-555555555555"
+        var status = "saved"
+        val backend = backend(MemoryStorage(token = "r0")) { request ->
+            when (request.url.encodedPath) {
+                "/auth/v1/token" -> 200 to session("r1")
+                "/rest/v1/rpc/submit_fast_review" -> 200 to """{"status":"$status"}"""
+                else -> 404 to "{}"
+            }
+        }
+
+        assertTrue(backend.submitFastReview(job, 5, "  빨랐어요\n좋아요 " + "가".repeat(80)))
+        val sent = Json.parseToJsonElement(Buffer().also { requests.last().body!!.writeTo(it) }.readUtf8()).jsonObject
+        assertEquals(job, sent["p_job"]!!.jsonPrimitive.content)
+        assertEquals("5", sent["p_rating"]!!.jsonPrimitive.content)
+        val body = sent["p_body"]!!.jsonPrimitive.content
+        assertTrue(body.startsWith("빨랐어요 좋아요 가") && body.length == 60, body)
+        assertEquals("Bearer access-r1", requests.last().header("Authorization"))
+        // 이미 남겼으면 false(다시 안 묻기), 모르는 응답은 오류.
+        status = "already_reviewed"
+        assertEquals(false, backend.submitFastReview(job, 3, ""))
+        status = "x"
+        assertEquals("invalid_server_response", assertFailsWith<ProxyCleanerException> { backend.submitFastReview(job, 3, "") }.code)
+        assertFailsWith<IllegalArgumentException> { backend.submitFastReview(job, 0, "") }
+    }
+
+    @Test
+    fun fastReviewBodyIsAddedAsOneLine(): Unit = runBlocking {
+        var status = "saved"
+        val backend = backend(MemoryStorage(token = "r0")) { request ->
+            when (request.url.encodedPath) {
+                "/auth/v1/token" -> 200 to session("r1")
+                "/rest/v1/rpc/add_fast_review_body" -> 200 to """{"status":"$status"}"""
+                else -> 404 to "{}"
+            }
+        }
+
+        assertTrue(backend.addFastReviewBody("  빨랐어요\n좋아요 " + "가".repeat(80)))
+        val sent = Json.parseToJsonElement(Buffer().also { requests.last().body!!.writeTo(it) }.readUtf8()).jsonObject
+        assertEquals(setOf("p_body"), sent.keys)
+        val body = sent["p_body"]!!.jsonPrimitive.content
+        assertTrue(body.startsWith("빨랐어요 좋아요 가") && body.length == 60, body)
+        assertEquals("Bearer access-r1", requests.last().header("Authorization"))
+        // 빈 글·이미 글 있음·숨긴 후기는 안 붙임(false), 모르는 응답은 오류.
+        for (s in listOf("empty", "already_has_body", "hidden")) { status = s; assertEquals(false, backend.addFastReviewBody("x")) }
+        status = "x"
+        assertEquals("invalid_server_response", assertFailsWith<ProxyCleanerException> { backend.addFastReviewBody("x") }.code)
+        // 함수가 없는 이전 서버.
+        val old = backend(MemoryStorage(token = "r0")) { request ->
+            if (request.url.encodedPath == "/auth/v1/token") 200 to session("r1") else 404 to "{}"
+        }
+        assertEquals("server_upgrade_required", assertFailsWith<ProxyCleanerException> { old.addFastReviewBody("x") }.code)
+    }
+
+    @Test
+    fun fastReviewLabels() {
+        assertEquals("3만 개", com.dccleaner.app.ui.proxy.fastReviewCountLabel(30_000))
+        assertEquals("15만 개", com.dccleaner.app.ui.proxy.fastReviewCountLabel(150_000))
+        assertEquals("3천 개", com.dccleaner.app.ui.proxy.fastReviewCountLabel(3_000))
+        assertEquals("30개", com.dccleaner.app.ui.proxy.fastReviewCountLabel(30))
+        assertEquals("11월 8일", com.dccleaner.app.ui.proxy.fastReviewDayLabel("2026-11-08"))
+        assertEquals("", com.dccleaner.app.ui.proxy.fastReviewDayLabel("어제"))
+        assertEquals("4.6", com.dccleaner.app.ui.proxy.fastReviewAverageLabel(4.56))
+        assertEquals("5.0", com.dccleaner.app.ui.proxy.fastReviewAverageLabel(5.0))
+        val one = com.dccleaner.app.platform.FastReview(5, "좋아요", 30_000, "2026-11-28")
+        val summary = com.dccleaner.app.platform.FastReviewSummary(4.6, 5, listOf(one))
+        assertTrue(com.dccleaner.app.ui.proxy.shouldShowFastReviews(summary))
+        // 4개 이하이거나 글 있는 후기가 없으면 숨긴다.
+        assertEquals(false, com.dccleaner.app.ui.proxy.shouldShowFastReviews(summary.copy(count = 4)))
+        assertEquals(false, com.dccleaner.app.ui.proxy.shouldShowFastReviews(summary.copy(recent = emptyList())))
+        assertEquals(false, com.dccleaner.app.ui.proxy.shouldShowFastReviews(null))
+    }
+
+    @Test
     fun chargeRequestSignsUpOnceAndKeepsRefreshToken(): Unit = runBlocking {
         val storage = MemoryStorage()
         val backend = backend(storage) { request ->
@@ -100,6 +200,34 @@ class SupabaseProxyCleanerBackendTest {
         val rpc = requests.last()
         assertEquals("anon", rpc.header("apikey"))
         assertEquals("Bearer access-r1", rpc.header("Authorization"))
+    }
+
+    @Test
+    fun jobReadFallsBackOnceWhenServerHasNoFailedCountColumn(): Unit = runBlocking {
+        val row = """[{"id":"j","status":"running","delete_type":"posting","reserved_count":10,"deleted_count":1,"skipped_count":3%s}]"""
+        val backend = backend(MemoryStorage(token = "r0")) { request ->
+            val select = request.url.queryParameter("select").orEmpty()
+            when {
+                request.url.encodedPath == "/auth/v1/token" -> 200 to session("r1")
+                "failed_count" in select -> 400 to """{"code":"42703","message":"column jobs.failed_count does not exist"}"""
+                else -> 200 to row.format("")
+            }
+        }
+
+        assertEquals(0, backend.latestJob(null)!!.failedCount)
+        assertEquals(0, backend.latestJob(null)!!.failedCount)
+        val reads = requests.filter { it.url.encodedPath == "/rest/v1/jobs" }
+        // 열 오류는 처음 한 번뿐이고, 그 뒤로는 예전 열만 고른다.
+        assertEquals(listOf(true, false, false), reads.map { "failed_count" in it.url.queryParameter("select").orEmpty() })
+        val migrated = backend(MemoryStorage(token = "r0")) { request ->
+            if (request.url.encodedPath == "/auth/v1/token") 200 to session("r1") else 200 to row.format(""","failed_count":2""")
+        }
+        assertEquals(2, migrated.latestJob(null)!!.failedCount)
+        // 다른 오류는 그대로 알린다.
+        val broken = backend(MemoryStorage(token = "r0")) { request ->
+            if (request.url.encodedPath == "/auth/v1/token") 200 to session("r1") else 500 to """{"message":"boom"}"""
+        }
+        assertEquals("boom", assertFailsWith<ProxyCleanerException> { broken.latestJob(null) }.code)
     }
 
     @Test
@@ -151,17 +279,10 @@ class SupabaseProxyCleanerBackendTest {
     }
 
     @Test
-    fun localOnlyOptionsAreRejectedBeforeContactingServer(): Unit = runBlocking {
+    fun newestFirstIsRejectedBeforeContactingServer(): Unit = runBlocking {
         val backend = backend(MemoryStorage(token = "r0")) { 200 to session("r1") }
 
         for (type in listOf("posting", "comment")) {
-            for (pattern in listOf("test", "[")) {
-                val options = if (type == "posting") config().copy(postContentFilterEnabled = true, postContentRegex = pattern)
-                    else config().copy(commentContentFilterEnabled = true, commentContentRegex = pattern)
-                assertEquals("unsupported_regex_filter", assertFailsWith<ProxyCleanerException> {
-                    backend.startJob(type, options, "a", "b")
-                }.code)
-            }
             assertEquals("unsupported_newest_first", assertFailsWith<ProxyCleanerException> {
                 backend.startJob(type, config().copy(deleteNewestFirst = true), "a", "b")
             }.code)
@@ -170,13 +291,25 @@ class SupabaseProxyCleanerBackendTest {
     }
 
     @Test
-    fun phasedJobsRejectSecondPhaseRegexAndBadTypeBeforeContactingServer(): Unit = runBlocking {
+    fun regexIsSentToServerAndItsRejectionIsShownInKorean(): Unit = runBlocking {
+        val backend = backend(MemoryStorage(token = "r0")) { request ->
+            if (request.url.encodedPath == "/auth/v1/token") 200 to session("r1")
+            else 400 to """{"code":"P0001","message":"invalid_regex_filter"}"""
+        }
+        val next = com.dccleaner.app.model.ProxyFollowUp("posting", emptyList(), false, 5)
+        val error = assertFailsWith<ProxyCleanerException> {
+            backend.startJob("comment", config().copy(postContentFilterEnabled = true, postContentRegex = "광고", followUp = next), "a", "b")
+        }
+        assertEquals("invalid_regex_filter", error.code)
+        assertTrue("200자" in com.dccleaner.app.model.proxyCleanerErrorMessage(error.code))
+        val sent = Json.parseToJsonElement(Buffer().also { requests.last().body!!.writeTo(it) }.readUtf8()).jsonObject
+        assertEquals("광고", sent["p_config"]!!.jsonObject["post_content_regex"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun phasedJobsRejectBadTypeBeforeContactingServer(): Unit = runBlocking {
         val backend = backend(MemoryStorage(token = "r0")) { 200 to session("r1") }
         val next = com.dccleaner.app.model.ProxyFollowUp("posting", emptyList(), false, 5)
-        // 두 번째 단계(게시글)의 정규식도 초고속에서는 못 쓴다.
-        assertEquals("unsupported_regex_filter", assertFailsWith<ProxyCleanerException> {
-            backend.startJob("comment", config().copy(postContentFilterEnabled = true, postContentRegex = "x", followUp = next), "a", "b")
-        }.code)
         // 두 단계가 같은 종류면 잘못된 설정이다.
         assertEquals("invalid_config", assertFailsWith<ProxyCleanerException> {
             backend.startJob("posting", config().copy(followUp = next), "a", "b")
@@ -228,6 +361,34 @@ class SupabaseProxyCleanerBackendTest {
             }
             assertEquals("invalid_server_response", assertFailsWith<ProxyCleanerException> { malformed.createPurchase(1000, "id") }.code)
         }
+    }
+
+    @Test
+    fun pendingPurchaseExpiryFollowsServerClock(): Unit = runBlocking {
+        // 서버 시계가 기기보다 2시간 빠르다(= 기기 시계가 2시간 느리다). 만료는 서버 기준 30분 뒤.
+        val skew = 2 * 3_600_000L
+        val httpDate = java.time.format.DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US)
+            .withZone(java.time.ZoneOffset.UTC)
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request
+            val serverNow = System.currentTimeMillis() + skew
+            val body = if (request.url.encodedPath == "/auth/v1/token") session("r1") else
+                """[{"id":"p","requested_count":100,"credited_count":10000,"amount_won":1000,"pricing_version":"v1",""" +
+                    """"code":"K7Q3","request_seen_at":null,"expires_at":"${java.time.Instant.ofEpochMilli(serverNow + 30 * 60_000L)}"}]"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("x")
+                .header("Date", httpDate.format(java.time.Instant.ofEpochMilli(serverNow))).body(body.toResponseBody()).build()
+        }.build()
+        val backend = SupabaseProxyCleanerBackend(MemoryStorage(token = "r0"), baseUrl = "https://example.test", anonKey = "anon", client = client)
+
+        backend.pendingPurchase(null, 0L) // 앱에서는 잔고 등 먼저 받은 응답으로 시계 차이를 안다.
+        val (purchase, _) = backend.pendingPurchase(null, 0L)!!
+        // 기기 시계로 약 30분 뒤(초 단위 Date 헤더라 1초쯤 어긋난다).
+        val left = purchase.expiresAtMillis!! - System.currentTimeMillis()
+        assertTrue(left in 28 * 60_000L..31 * 60_000L, "left=$left")
+        // 거르는 기준도 서버 시계다(기기 시계로 거르면 2시간 전 시각을 보내 이미 지난 신청까지 고른다).
+        val sent = java.time.Instant.parse(requests.last().url.queryParameter("expires_at")!!.removePrefix("gt.")).toEpochMilli()
+        assertTrue(sent - System.currentTimeMillis() in skew - 5_000L..skew + 5_000L, "sent=$sent")
     }
 
     private fun config() = ProxyJobConfig(

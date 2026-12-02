@@ -206,7 +206,7 @@ fun VersionInfoCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "업데이트 다운로드",
+                        "업데이트",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
                     )

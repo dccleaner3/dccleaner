@@ -23,6 +23,16 @@ class ExecutionSafetyTest {
         val successfulDeletes = CopyOnWriteArrayList<String>()
         val automaticAttempts = CopyOnWriteArrayList<String>()
         var configuredKey = ""
+        val onceAttempts = CopyOnWriteArrayList<String>()
+        private fun delete(postNo: String, solveCaptcha: Boolean): DeleteResult {
+            deleted.add(postNo)
+            if (solveCaptcha) automaticAttempts.add(postNo)
+            val result = if (postNo == post.postNo) {
+                if (autoSolve && solveCaptcha && configuredKey.isNotBlank()) DeleteResult.Success(emptyMap()) else outcome
+            } else DeleteResult.Success(emptyMap())
+            if (result is DeleteResult.Success) successfulDeletes.add(postNo)
+            return result
+        }
         val cleaner = Proxy.newProxyInstance(CleanerPort::class.java.classLoader,
             arrayOf(CleanerPort::class.java)) { _, method, args ->
             when (method.name) {
@@ -50,16 +60,9 @@ class ExecutionSafetyTest {
                 "getPostListSize" -> queue.size
                 "getFirstPost" -> queue.firstOrNull()
                 "removeFirstPost" -> { queue.removeFirst(); Unit }
-                "deletePost" -> {
-                    val postNo = args[0] as String
-                    deleted.add(postNo)
-                    if (args[2] == true) automaticAttempts.add(postNo)
-                    val result = if (postNo == post.postNo) {
-                        if (autoSolve && args[2] == true && configuredKey.isNotBlank()) DeleteResult.Success(emptyMap()) else outcome
-                    } else DeleteResult.Success(emptyMap())
-                    if (result is DeleteResult.Success) successfulDeletes.add(postNo)
-                    result
-                }
+                "deletePost" -> delete(args[0] as String, solveCaptcha = args[2] == true)
+                // 캡챠 대기 중 자동 확인(재시도 없는 한 번 시도).
+                "deletePostOnce" -> { onceAttempts.add(args[0] as String); delete(args[0] as String, solveCaptcha = false) }
                 else -> error("Unexpected call: ${method.name}")
             }
         } as CleanerPort
@@ -85,8 +88,8 @@ class ExecutionSafetyTest {
                     assertTrue(store.getAll().isEmpty())
                     assertEquals(listOf("post-1", "post-2"), fake.deleted)
                     assertEquals(listOf("post-2"), fake.successfulDeletes)
-                    assertEquals(DeleteItemCounts(1, 1), engine.itemCounts.value)
-                    assertTrue(engine.deleteLog.value.any { "삭제 완료 (총 1개, 캡챠 해제 0개, 1개 제외)" in it })
+                    assertEquals(DeleteItemCounts(1, 1, failed = 1), engine.itemCounts.value)
+                    assertTrue(engine.deleteLog.value.any { "삭제 완료 (삭제 1개 · 못 지움 1개)" in it }, "${engine.deleteLog.value}")
                 }
             }
         }
@@ -126,7 +129,8 @@ class ExecutionSafetyTest {
                 engine.resumeDeletion(task(newest).copy(selectedGalleries = listOf("one", "two"),
                     galleryMap = mapOf("one" to "One", "two" to "Two")))
                 awaitIdle(engine)
-                assertEquals(DeleteItemCounts(1, 2), engine.itemCounts.value)
+                // 가짜는 두 갤러리에 같은 번호를 보여 준다. 두 번 못 지운 같은 번호는 한 번만 센다.
+                assertEquals(DeleteItemCounts(1, 1, failed = 1), engine.itemCounts.value)
             }
             withEngine(Fake(outcome = DeleteResult.Failed, posts = twoPosts)) { engine, store, _ ->
                 val checkpoint = task(newest).copy(selectedGalleries = listOf("done", "chosen"),
@@ -134,7 +138,9 @@ class ExecutionSafetyTest {
                 assertTrue(store.save(checkpoint))
                 engine.resumeDeletion(store.getAll().single())
                 awaitIdle(engine)
-                assertEquals(DeleteItemCounts(11, 5), engine.itemCounts.value)
+                // 예전 기록의 건너뜀 4개는 이유를 몰라 조건으로 남김으로 본다. 새로 못 지운 1개만 못 지움.
+                // 이번 실행에서 지운 것은 1개뿐이다(이어 하기 전 10개는 로그인 정보의 글 수에 이미 빠져 있어 남은 개수에서 또 빼면 안 된다).
+                assertEquals(DeleteItemCounts(11, 5, failed = 1, deletedThisRun = 1), engine.itemCounts.value)
             }
         }
     }
@@ -187,7 +193,8 @@ class ExecutionSafetyTest {
                     assertTrue(engine.isCompleted.value)
                     assertTrue(store.getAll().isEmpty())
                     assertEquals(listOf("post-2"), fake.deleted)
-                    assertTrue(engine.deleteLog.value.any { "삭제 완료 (총 1개, 캡챠 해제 0개, 1개 제외)" in it })
+                    assertTrue(engine.deleteLog.value.any { "삭제 완료 (삭제 1개 · 남김 1개)" in it }, "${engine.deleteLog.value}")
+                    assertEquals(DeleteItemCounts(1, 1, failed = 0), engine.itemCounts.value)
                 }
             }
         }
@@ -207,6 +214,105 @@ class ExecutionSafetyTest {
             assertTrue(engine.isCompleted.value)
             assertTrue(store.getAll().isEmpty())
         }
+    }
+
+    @Test fun captchaRetriesTheSameItemWhenTheUserComesBackAndClosesItself() = runBlocking {
+        ScreenInView.foreground = false
+        try {
+            withEngine(Fake(outcome = DeleteResult.Error("captcha required"))) { engine, store, fake ->
+                engine.resumeDeletion(task())
+                withTimeout(5_000) {
+                    while (store.getAll().singleOrNull()?.state != DeleteTaskState.CAPTCHA_REQUIRED) delay(5)
+                }
+                // 돌아왔지만 아직 안 풀었다: 같은 대상을 한 번 다시 지워 보고 캡챠 화면은 그대로.
+                val before = fake.deleted.size
+                ScreenInView.foreground = true
+                withTimeout(5_000) { while (fake.deleted.size == before) delay(5) }
+                delay(50)
+                assertEquals(listOf("post-1"), fake.deleted.drop(before).distinct())
+                assertTrue(engine.showCaptchaDialog.value)
+                assertEquals(DeleteTaskState.CAPTCHA_REQUIRED, store.getAll().single().state)
+                // 갤로그에서 풀고 다시 돌아오면 캡챠 없이 지워져 화면을 닫고 끝까지 이어 간다(재개 버튼 없이).
+                fake.outcome = DeleteResult.Success(emptyMap())
+                ScreenInView.foreground = false
+                delay(50)
+                ScreenInView.foreground = true
+                awaitIdle(engine)
+                assertFalse(engine.showCaptchaDialog.value)
+                assertTrue(engine.isCompleted.value)
+                assertEquals(listOf("post-1"), fake.successfulDeletes.toList())
+                assertTrue(store.getAll().isEmpty())
+            }
+        } finally { ScreenInView.foreground = false }
+    }
+
+    @Test fun captchaRecheckKeepsWaitingOnNonCaptchaFailureAndResumesOnLaterSuccess() = runBlocking {
+        ScreenInView.foreground = false
+        try {
+            withEngine(Fake(outcome = DeleteResult.Error("captcha required"), posts = twoPosts)) { engine, store, fake ->
+                engine.resumeDeletion(task())
+                withTimeout(5_000) {
+                    while (store.getAll().singleOrNull()?.state != DeleteTaskState.CAPTCHA_REQUIRED) delay(5)
+                }
+                // 돌아와 다시 지워 봤는데 네트워크 끊김·빈 응답·다른 오류: 못 지움으로 넘기지 않고 같은 대상에서 계속 기다린다.
+                for (failure in listOf(DeleteResult.Failed, DeleteResult.Excluded("삭제 응답이 비어 있음"), DeleteResult.Error("login"))) {
+                    fake.outcome = failure
+                    val before = fake.deleted.size
+                    ScreenInView.foreground = true
+                    withTimeout(5_000) { while (fake.deleted.size == before) delay(5) }
+                    delay(50)
+                    ScreenInView.foreground = false
+                    delay(50)
+                    assertEquals(listOf("post-1"), fake.deleted.drop(before).distinct())
+                    assertTrue(engine.showCaptchaDialog.value)
+                    assertEquals(DeleteTaskState.CAPTCHA_REQUIRED, store.getAll().single().state)
+                    assertEquals(0, engine.itemCounts.value.failed)
+                    assertEquals(0, engine.itemCounts.value.skipped)
+                }
+                // 다음 확인에서 지워지면 창을 닫고 다음 대상까지 이어 간다.
+                fake.outcome = DeleteResult.Success(emptyMap())
+                ScreenInView.foreground = true
+                awaitIdle(engine)
+                assertFalse(engine.showCaptchaDialog.value)
+                assertTrue(engine.isCompleted.value)
+                assertEquals(listOf("post-1", "post-2"), fake.successfulDeletes.toList())
+                assertEquals(0, engine.itemCounts.value.failed)
+                assertEquals(0, engine.itemCounts.value.skipped)
+            }
+        } finally { ScreenInView.foreground = false }
+    }
+
+    @Test fun captchaRecheckTriesOnceAndHandsADefiniteRefusalToTheNormalFlow() = runBlocking {
+        ScreenInView.foreground = false
+        try {
+            withEngine(Fake(outcome = DeleteResult.Error("captcha required"), posts = twoPosts)) { engine, store, fake ->
+                engine.resumeDeletion(task())
+                withTimeout(5_000) {
+                    while (store.getAll().singleOrNull()?.state != DeleteTaskState.CAPTCHA_REQUIRED) delay(5)
+                }
+                // 로그인이 풀렸다는 실패 응답은 캡챠를 통과했는지 몰라 계속 기다린다.
+                fake.outcome = DeleteResult.Error("""{"result":"fail","msg":"로그인 후 이용해 주세요."}""")
+                var before = fake.deleted.size
+                ScreenInView.foreground = true
+                withTimeout(5_000) { while (fake.deleted.size == before) delay(5) }
+                delay(50)
+                ScreenInView.foreground = false
+                assertTrue(engine.showCaptchaDialog.value)
+                // 디시가 이 대상을 거절했다(캡챠 통과): 창을 닫고 평소처럼 못 지움으로 넘긴 뒤 다음 대상을 지운다.
+                fake.outcome = DeleteResult.Error("""{"result":"fail","msg":"삭제할 수 없는 글입니다."}""")
+                before = fake.deleted.size
+                delay(50)
+                ScreenInView.foreground = true
+                awaitIdle(engine)
+                assertFalse(engine.showCaptchaDialog.value)
+                assertTrue(engine.isCompleted.value)
+                assertEquals(listOf("post-2"), fake.successfulDeletes.toList())
+                assertEquals(1, engine.itemCounts.value.failed)
+                // 자동 확인은 늘 재시도 없는 한 번 시도이고, 거절된 대상을 또 지우지 않는다.
+                assertEquals(listOf("post-1", "post-1"), fake.onceAttempts.toList())
+                assertEquals(listOf("post-1", "post-1", "post-1", "post-2"), fake.deleted.toList())
+            }
+        } finally { ScreenInView.foreground = false }
     }
 
     @Test fun keyConfiguredDuringCaptchaEnablesAutomaticRetryForCurrentTask() = runBlocking {

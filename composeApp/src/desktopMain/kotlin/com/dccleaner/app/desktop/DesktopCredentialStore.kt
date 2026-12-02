@@ -59,7 +59,7 @@ internal fun credentialStorageSupported(): Boolean {
 private fun platformCredentialBackend(): CredentialBackend = when {
     System.getProperty("os.name").lowercase().contains("mac") -> MacKeychainBackend()
     System.getProperty("os.name").lowercase().contains("win") -> WindowsCredentialBackend()
-    else -> error("이 운영체제에서는 보안 저장소를 지원하지 않습니다.")
+    else -> error("이 운영체제에서는 보안 저장소를 지원하지 않아요.")
 }
 
 private interface SecurityFramework : com.sun.jna.Library {
@@ -197,7 +197,7 @@ internal class WindowsCredentialBackend : CredentialBackend {
 
     override fun write(name: String, value: String) {
         val bytes = value.toByteArray(StandardCharsets.UTF_8)
-        require(bytes.size <= 2560) { "저장할 계정 정보가 Windows 보안 저장소의 크기 제한을 초과했습니다." }
+        require(bytes.size <= 2560) { "저장할 계정 정보가 Windows 보안 저장소의 크기 제한을 초과했어요." }
         val blob = Memory(bytes.size.coerceAtLeast(1).toLong())
         try {
             blob.write(0, bytes, 0, bytes.size)

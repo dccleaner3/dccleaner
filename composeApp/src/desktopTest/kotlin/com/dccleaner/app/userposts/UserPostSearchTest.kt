@@ -44,6 +44,17 @@ class UserPostSearchTest {
     }
 
     @Test
+    fun marksRealtimeBestPostsAsConcept() {
+        // 실베·실베라이트로 가면 data-type에서 recom이 사라진다.
+        val html = page(listOf(
+            row(3, "a", uid = "a1", type = "icon_btimebest"),
+            row(2, "a", uid = "a1", type = "icon_lbtimebest"),
+            row(1, "a", uid = "a1", type = "icon_txt")
+        ), window = "", current = 1, last = 1, next = null)
+        assertEquals(listOf(true, true, false), UserPostSearchCrawler.parseSearchPage(html).posts.map { it.recommended })
+    }
+
+    @Test
     fun parsesSearchRowsAndPaging() {
         val html = page(listOf(
             row(10, "공지", type = "icon_notice"),
@@ -109,7 +120,13 @@ class UserPostSearchTest {
         assertEquals("https://m.dcinside.com/board/g/5", gallery.mobilePostUrl(5))
         assertEquals("https://m.dcinside.com/mini/g/5", gallery.copy(kind = GalleryKind.MINI).mobilePostUrl(5))
         assertEquals("dcapp://m.dcinside.com/view.php?id=g&no=5", gallery.dcAppUri(5))
-        assertNull(gallery.copy(kind = GalleryKind.MINI).dcAppUri(5))
+        assertEquals("dcapp://m.dcinside.com/mini/g/5", gallery.copy(kind = GalleryKind.MINI).dcAppUri(5))
+        assertEquals("dcapp://m.dcinside.com/list.php?id=g", gallery.dcAppGalleryUri())
+        assertEquals("dcapp://gall.dcinside.com/mini/board/lists/?id=g", gallery.copy(kind = GalleryKind.MINI).dcAppGalleryUri())
+        assertEquals("https://m.dcinside.com/write/g", gallery.mobileWriteUrl())
+        assertEquals("https://m.dcinside.com/mini/g", gallery.copy(kind = GalleryKind.MINI).mobileWriteUrl())
+        assertEquals("https://gall.dcinside.com/mgallery/board/write/?id=g", gallery.copy(kind = GalleryKind.MINOR).pcWriteUrl())
+        assertEquals("https://gall.dcinside.com/board/write/?id=g", gallery.copy(kind = GalleryKind.MAJOR).pcWriteUrl())
     }
 
     /** search_pos·page마다 정해 둔 페이지를 돌려주는 가짜 디시. 키에 없으면 마지막 페이지로 돌려보낸다(실제처럼). */
@@ -230,7 +247,8 @@ class UserPostSearchTest {
         val pages = (1..7).associate { p ->
             ("" to p) to page(if (p < 7) fullPage(10_000L - (p - 1) * 20) else listOf(row(1, "fila", uid = "fila1")), "", p, 7, null)
         }
-        val dc = FakeDc(pages)
+        // 요청마다 300ms 걸리게 해서 느린 기계(윈도우 sleep 단위 ~15ms 포함)에서도 5개가 확실히 겹치게 한다.
+        val dc = FakeDc(pages, delayMillis = 300)
         val s = session(dc)
         val found = mutableListOf<FoundPost>()
         s.loadMore(100) { found += it }

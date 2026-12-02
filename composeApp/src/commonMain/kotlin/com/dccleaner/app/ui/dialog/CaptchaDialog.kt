@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.dialog
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -9,112 +10,138 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.dccleaner.app.model.UiColors
 
+/**
+ * 일반 삭제 중 캡챠 화면. 위는 한 줄 안내와 "어떻게 지울까요" 3줄([methodPicker]), 아래는 직접 푸는 방법.
+ * 갤로그에서 풀면 엔진이 같은 대상을 다시 지워 보고 화면을 닫으므로 "해결 후 재개" 버튼은 없다.
+ * X·뒤로 가기는 진행 창처럼 화면만 닫는다([onClose]). 삭제는 캡챠를 기다린 채 멈춰 있고, 풀리면 저절로 이어서 지운다.
+ */
 @Composable
 fun CaptchaDialog(
     uiColors: UiColors,
     onOpenGallog: () -> Unit,
-    onResolveCaptcha: () -> Unit,
-    onOpenProxyCleaner: () -> Unit,
-    totalItemCount: Long
+    onClose: () -> Unit,
+    onStop: () -> Unit,
+    methodPicker: @Composable () -> Unit = {}
 ) {
-    val displayItemCount = remember { totalItemCount }
-    val preferManual = displayItemCount <= 1_000
-    var showManual by remember(preferManual) { mutableStateOf(preferManual) }
-    // 직접 삭제 속도는 측정값과 상관없이 항상 시간당 1,800개로 본다.
-    val hourlyRate = TWO_CAPTCHA_DELETIONS_PER_HOUR
-    val estimatedSeconds = (displayItemCount.coerceAtLeast(0) * 3_600L + hourlyRate - 1) / hourlyRate
-    val roundedDurationSeconds = if (estimatedSeconds >= 3_600) ((estimatedSeconds + 1_800) / 3_600) * 3_600 else estimatedSeconds
-    val captchaCount = (displayItemCount.coerceAtLeast(0) + 199) / 200
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        CaptchaDialogContent(uiColors, onOpenGallog, onClose, onStop, methodPicker)
+    }
+}
 
-    Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = uiColors.background) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("캡챠 해결 필요", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-                    IconButton(onClick = onResolveCaptcha) {
-                        Icon(Icons.Default.Close, contentDescription = "닫고 재개")
-                    }
+/** 캡챠 창 안쪽(화면 캡처 테스트는 이 함수를 바로 그린다). */
+@Composable
+internal fun CaptchaDialogContent(
+    uiColors: UiColors,
+    onOpenGallog: () -> Unit,
+    onClose: () -> Unit,
+    onStop: () -> Unit,
+    methodPicker: @Composable () -> Unit
+) {
+    Surface(Modifier.fillMaxSize(), color = uiColors.background) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("캡챠 해결 필요", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = "닫기")
                 }
-                HorizontalDivider(color = uiColors.outline)
+            }
+            HorizontalDivider(color = uiColors.outline)
 
+            val scroll = rememberScrollState()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                    Modifier.fillMaxSize().verticalScroll(scroll).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Surface(color = uiColors.card, shape = RoundedCornerShape(16.dp)) {
-                            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Icon(Icons.Default.Warning, contentDescription = null, tint = uiColors.warningText)
-                                Text("삭제 작업이 일시 중지됐습니다", style = MaterialTheme.typography.bodyMedium, color = uiColors.warningText)
-                                if (displayItemCount > 0) {
-                                    Text(
-                                        "앞으로 약 ${formatApproximateDuration(roundedDurationSeconds)} 동안 캡챠를 약 ${formatNumber(captchaCount)}번 풀어야 해요.",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        "남은 글·댓글 ${formatNumber(displayItemCount)}개를 모두 직접 삭제할 때의 예상치입니다.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = uiColors.textSecondary
-                                    )
-                                }
+                        Surface(color = uiColors.warning.copy(alpha = 0.14f), shape = RoundedCornerShape(12.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Top) {
+                                Icon(Icons.Default.Warning, contentDescription = null, tint = uiColors.warningText,
+                                    modifier = Modifier.padding(top = 2.dp).size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                CaptchaWarningText(uiColors)
                             }
                         }
-                        if (showManual) {
-                            Surface(color = uiColors.card, shape = RoundedCornerShape(16.dp)) {
-                                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("직접 해결하기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                    Text("PC 버전 갤로그에서 글·댓글 하나를 삭제한 뒤 돌아와 재개하세요.")
-                                    Text("모바일 버전 갤로그에서는 해결할 수 없습니다.", color = uiColors.warningText, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
+                        methodPicker()
                     }
                 }
+                // 창이 낮아 3줄이 아래 고정 영역에 걸리면 그 위를 흐리게 해 아래로 더 있다는 걸 보인다.
+                if (scroll.canScrollForward) Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(32.dp)
+                        .background(Brush.verticalGradient(listOf(uiColors.background.copy(alpha = 0f), uiColors.background)))
+                )
+            }
 
-                HorizontalDivider(color = uiColors.outline)
-                Column(
-                    Modifier.fillMaxWidth().padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (showManual) {
-                            Button(onClick = onOpenGallog, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
-                                Text("갤로그 열기")
-                            }
-                            OutlinedButton(onClick = onResolveCaptcha, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
-                                Text("해결 후 재개")
-                            }
-                            TextButton(onClick = { showManual = false }, modifier = Modifier.fillMaxWidth()) {
-                                Text("돌아가기")
-                            }
-                        } else {
-                            Button(onClick = onOpenProxyCleaner, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
-                                Text("자동 해결 설정하기")
-                            }
-                            TextButton(onClick = { showManual = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("직접 해결하기")
-                            }
-                        }
+            HorizontalDivider(color = uiColors.outline)
+            Column(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    // 마지막 낱말만 홀로 넘어가지 않게 두 줄로 나눠 둔다.
+                    Text("PC 버전 갤로그에서 글·댓글 하나를 지우면".keepWords() + "\n" + "자동으로 이어서 지워요".keepWords(),
+                        style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center)
+                    Text("모바일 갤로그에서는 안 돼요", style = MaterialTheme.typography.bodySmall, color = uiColors.warningText,
+                        textAlign = TextAlign.Center)
+                    Button(onClick = onOpenGallog, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
+                        Text("갤로그 열기")
+                    }
+                    // 진행 창과 같은 중단 확인 창을 거친다. 큰 버튼은 갤로그 열기 하나만 둔다.
+                    TextButton(onClick = onStop, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
+                        Text("삭제 중단", color = uiColors.danger)
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * 위 경고 줄. 한 줄에 들어가면 "캡챠를 풀면 이어서 지워요 · 5분마다 다시 떠요", 모자라면 "·" 없이 두 줄
+ * (첫 줄 굵게, 둘째 줄 같은 색 보통). 줄 중간에서 꺾여 "·"가 줄 끝에 남지 않게 한다.
+ */
+@Composable
+private fun CaptchaWarningText(uiColors: UiColors) {
+    val style = MaterialTheme.typography.bodyMedium
+    val first = "캡챠를 풀면 이어서 지워요"
+    val second = "${CAPTCHA_INTERVAL_MINUTES}분마다 다시 떠요"
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints {
+        val oneLine = buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(first) }
+            append(" · ")
+            append(second)
+        }
+        val fits = remember(maxWidth, style) {
+            measurer.measure(oneLine, style, maxLines = 1, constraints = Constraints(maxWidth = constraints.maxWidth)).let { !it.hasVisualOverflow }
+        }
+        Text(
+            if (fits) oneLine else buildAnnotatedString {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(first.keepWords()) }
+                append("\n")
+                append(second.keepWords())
+            },
+            style = style, color = uiColors.warningText
+        )
     }
 }

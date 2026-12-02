@@ -1,6 +1,5 @@
 package com.dccleaner.app.service
 
-import android.app.ActivityManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -16,6 +15,8 @@ import com.dccleaner.app.MainActivity
 import com.dccleaner.app.R
 import com.dccleaner.app.model.formatWon
 import com.dccleaner.app.proxy.SupabaseProxyCleanerBackend
+import com.dccleaner.app.runtime.NoticeScreen
+import com.dccleaner.app.runtime.ScreenInView
 import com.dccleaner.app.storage.AndroidProxyCleanerStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,28 +30,40 @@ import java.util.Locale
 
 /**
  * 충전 신청 뒤 사용자는 카카오톡에 가 있어 앱이 백그라운드에서 얼어 버린다. 확인을 기다리는 동안만 포그라운드로 돌며
- * 신청서가 확인되면 송금하라고, 충전되면 끝났다고 알린다. 상시 알림이 지금 단계를 보여 준다.
- * 충전·[MAX_WATCH_MILLIS] 초과·[stop](신청 창 닫기) 중 하나면 끝난다.
+ * 메시지가 확인되면 송금하라고, 충전되면 끝났다고 알린다. 상시 알림이 지금 단계를 보여 준다.
+ * 충전·[MAX_WATCH_MILLIS] 초과 중 하나면 끝난다. 운영자가 메시지를 확인한 뒤에 신청 창을 닫으면 계속 본다(닫은 뒤 카톡에서 송금해도 알림이 오게).
+ * 메시지를 보내기 전에 닫으면 [stop]으로 멈춘다(15분 뒤 [ChargeReminder]가 한 번 알린다. "코드를 보내 주세요" 상시 알림을 30분 띄워 두지 않고,
+ * 하루 실행 한도를 삭제 서비스에 남긴다). 같은 신청 창을 다시 열면 이어서 보고, 새 신청이면 그 신청으로 바꿔 본다.
+ * ponytail: 신청은 24시간 유효하지만 30분만 본다(dataSync 하루 실행 한도를 삭제 서비스와 같이 쓴다). 그 뒤 충전은 앱을 열면 화면이 알린다.
  */
 class ChargeWatchService : Service() {
     companion object {
         private const val EXTRA_PURCHASE = "purchase_id"
         private const val EXTRA_AMOUNT = "amount_won"
         private const val EXTRA_COUNT = "credited_count"
+        private const val EXTRA_CODE = "charge_code"
         private const val NOTIFICATION_ID = 5
         private const val POLL_MILLIS = 3_000L
         private const val MAX_WATCH_MILLIS = 30 * 60_000L
 
         /** 신청 창이 열릴 때(앱이 화면에 있을 때) 부른다. 같은 신청이면 이어서 본다. */
-        fun start(context: Context, purchaseId: String, amountWon: Int, creditedCount: Long) {
+        fun start(context: Context, purchaseId: String, amountWon: Int, creditedCount: Long, code: String?) {
             val intent = Intent(context, ChargeWatchService::class.java)
                 .putExtra(EXTRA_PURCHASE, purchaseId).putExtra(EXTRA_AMOUNT, amountWon).putExtra(EXTRA_COUNT, creditedCount)
+                .putExtra(EXTRA_CODE, code)
+            stoppedId = null
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
-        fun stop(context: Context) {
-            context.stopService(Intent(context, ChargeWatchService::class.java))
+        /** 메시지를 보내기 전에 신청 창을 닫았다. [purchaseId]를 보고 있으면 멈춘다(아직 시작 전이면 시작하자마자 멈춘다). 메인 스레드에서 부른다. */
+        fun stop(purchaseId: String) {
+            stoppedId = purchaseId
+            running?.takeIf { it.purchaseId == purchaseId }?.stopNow()
         }
+
+        // 시작 요청과 실제 시작(onStartCommand) 사이에 닫아도 멈추게 기억한다. start·stop·onStartCommand 모두 메인 스레드라 순서가 지켜진다.
+        private var stoppedId: String? = null
+        private var running: ChargeWatchService? = null
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -64,18 +77,23 @@ class ChargeWatchService : Service() {
         val id = intent?.getStringExtra(EXTRA_PURCHASE)
         val amount = intent?.getIntExtra(EXTRA_AMOUNT, 0) ?: 0
         val count = intent?.getLongExtra(EXTRA_COUNT, 0L) ?: 0L
+        val code = intent?.getStringExtra(EXTRA_CODE)
         DcCleanerNotifier(this).createNotificationChannel()
         // startForegroundService 뒤에는 곧바로 포그라운드로 올라와야 한다.
         // dataSync 하루 실행 한도(삭제 서비스와 같이 씀)를 다 썼으면 거절되므로 앱이 죽지 않게 그냥 끝낸다.
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID,
-                ongoing("충전 확인 중", "오픈채팅에 신청서를 보내 주세요. 확인되면 알려 드려요."),
+                // 카카오톡에 가 있는 동안 보이는 제목. 이용자가 할 일(코드 보내기)을 말한다("충전 확인 중"이면 기다리면 되는 줄 안다).
+                ongoing(code?.let { "카톡으로 코드를 보내 주세요 · $it" } ?: "카톡에 충전 메시지를 보내 주세요", "보내면 1분 안에 송금 안내가 와요"),
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         } catch (_: Exception) {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (id == null || amount <= 0) {
+        running = this
+        if (id == null || amount <= 0 || id == stoppedId) {
+            purchaseId = null
+            watching?.cancel()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -99,12 +117,12 @@ class ChargeWatchService : Service() {
                 val (status, requestSeen) = try { backend.purchaseProgress(id) }
                     catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: continue
                 if (status == "credited") {
-                    alert("충전됐어요 · ${String.format(Locale.US, "%,d", count)}개 삭제할 수 있어요")
+                    alert("충전됐어요 · ${String.format(Locale.US, "%,d", count)}개 지울 수 있어요")
                     return
                 }
                 if (requestSeen && !seen) {
                     seen = true
-                    val message = "신청서를 확인했어요. 오픈채팅에서 ${formatWon(amount.toDouble())}을 송금해 주세요."
+                    val message = "메시지를 확인했어요. 오픈채팅에서 ${formatWon(amount.toDouble())}을 송금해 주세요."
                     notify(ongoing("${formatWon(amount.toDouble())}을 송금해 주세요", message))
                     alert(message)
                 }
@@ -115,12 +133,9 @@ class ChargeWatchService : Service() {
         }
     }
 
-    /** 앱을 보고 있으면 화면이 단계를 보여 주므로 알리지 않는다. */
+    /** 충전 탭이나 신청 창을 보고 있으면 화면이 단계를 보여 주므로 알리지 않는다. */
     private fun alert(message: String) {
-        val state = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
-        if (state.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
-            DcCleanerNotifier(this).showChargeNotification(message)
-        }
+        if (!ScreenInView.showing(NoticeScreen.CHARGE)) DcCleanerNotifier(this).showChargeNotification(message)
     }
 
     private fun notify(notification: android.app.Notification) {
@@ -128,7 +143,7 @@ class ChargeWatchService : Service() {
     }
 
     private fun ongoing(title: String, text: String) = NotificationCompat.Builder(this, DcCleanerService.CHANNEL_ID)
-        .setSmallIcon(R.mipmap.ic_launcher)
+        .setSmallIcon(R.drawable.ic_stat_notify)
         .setContentTitle(title)
         .setContentText(text)
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -144,7 +159,14 @@ class ChargeWatchService : Service() {
         stopSelf()
     }
 
+    private fun stopNow() {
+        purchaseId = null
+        watching?.cancel()
+        stopSelf()
+    }
+
     override fun onDestroy() {
+        if (running === this) running = null
         scope.cancel()
         super.onDestroy()
     }

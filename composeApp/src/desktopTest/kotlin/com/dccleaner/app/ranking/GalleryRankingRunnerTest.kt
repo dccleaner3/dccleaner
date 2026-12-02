@@ -1,0 +1,156 @@
+package com.dccleaner.app.ranking
+
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+/** 디시 서버만 가짜로 두고 갤창랭킹을 처음부터 끝까지 만든다. 글 2개(각 댓글 3개), 댓글은 [commentGate]가 열릴 때까지 답하지 않는다. */
+class GalleryRankingRunnerTest {
+    private val day = LocalDate.of(2026, 10, 17)
+    private val request = GalleryRankingRequest("https://gall.dcinside.com/mgallery/board/lists/?id=test", RankingPeriod.DAY, day..day)
+    private var commentGate = CountDownLatch(0)
+    /** 켜면 디시가 모든 요청에 503으로 답한다. */
+    @Volatile private var down = false
+
+    /** 2번 글은 개념글(조회 500), 1번 글은 일반 글(조회 100). 둘 다 댓글 3개. */
+    private fun row(no: Long, nick: String, uid: String, time: String) = """
+        <tr class="ub-content us-post" data-type="${if (no == 2L) "icon_recomtxt" else "icon_txt"}"><td class="gall_num">$no</td>
+          <td class="gall_tit"><a href="/view?no=$no">갤창 순위 $no</a><a class="reply_numbox"><span class="reply_num">[3]</span></a></td>
+          <td class="gall_writer ub-writer" data-nick="$nick" data-uid="$uid" data-ip=""></td>
+          <td class="gall_date" title="2026-10-17 $time">$time</td><td class="gall_count">${if (no == 2L) 500 else 100}</td></tr>"""
+
+    private val client = OkHttpClient.Builder().addInterceptor { chain ->
+        if (down) return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(503)
+            .message("Service Unavailable").body("".toResponseBody()).build()
+        val url = chain.request().url
+        val body = when {
+            url.encodedPath == "/board/comment/" -> {
+                commentGate.await(10, TimeUnit.SECONDS)
+                val no = (chain.request().body as FormBody).let { form -> (0 until form.size).first { form.name(it) == "no" }.let(form::value) }
+                """{"comments":[""" + (0 until 3).joinToString(",") {
+                    // 글마다 첫 댓글은 디시콘, 마지막 댓글은 답글.
+                    val memo = if (it == 0) "<img class='written_dccon' src='https://dcimg5.dcinside.com/dccon.php?no=1'>" else "$no-$it"
+                    """{"name":"댓글러","user_id":"commenter","ip":"","reg_date":"2026.10.17 11:0$it:00","memo":"$memo","del_yn":"N","nicktype":"00","gallog_icon":"","depth":${if (it == 2) 1 else 0}}"""
+                } + "]}"
+            }
+            "/write/" in url.encodedPath -> "<html></html>"
+            url.queryParameter("page") == "1" -> "<html><head><title>테스트 갤러리 - 마이너 갤러리</title></head><body>" +
+                """<table class="gall_list"><tbody class="listwrap2">""" +
+                row(2, "글쓴이", "writer", "10:30:00") + row(1, "글쓴이", "writer", "10:00:00") + "</tbody></table></body></html>"
+            else -> "<html><title>테스트 갤러리 - 마이너 갤러리</title></html>" // 마지막 페이지 너머: 글 없음
+        }
+        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body.toResponseBody()).build()
+    }.build()
+
+    private val original = GalleryRankingRunner.crawler
+
+    init {
+        GalleryRankingRunner.cancel()
+        GalleryRankingRunner.crawler = GalleryRankingCrawler(client)
+    }
+
+    @AfterTest fun restore() {
+        commentGate.countDown()
+        GalleryRankingRunner.cancel()
+        GalleryRankingRunner.crawler = original
+    }
+
+    private fun awaitState(predicate: (GalleryRankingState) -> Boolean) = runBlocking {
+        withTimeout(15_000) { GalleryRankingRunner.state.first(predicate) }
+    }
+
+    private fun awaitCommentStage() = awaitState {
+        it is GalleryRankingState.Running && it.progress.stage == CrawlProgress.Stage.COMMENTS
+    }
+
+    @Test fun collectsPostsAndComments() {
+        assertTrue(GalleryRankingRunner.start(request))
+        val done = assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running }).result
+        assertFalse(done.commentsSkipped)
+        assertEquals(2, done.postCount)
+        assertEquals(6, done.commentCount)
+        assertEquals(listOf("댓글러(commenter)"), done.byComment.map { it.displayName })
+        // 목록과 댓글 응답에서 읽은 새 지표가 끝까지 이어진다.
+        val writer = done.byPost.single()
+        assertEquals(3, writer.received)   // 개념글(2번, 댓글 3)은 빼고 센다
+        assertEquals(1, writer.concepts)
+        assertEquals(100L, writer.views)   // 개념글(2번, 조회 500)은 빼고 센다
+        val commenter = done.byComment.single()
+        assertEquals(2, commenter.dccons)
+        assertEquals(4, commenter.realComments)
+        // 글쓴이 글에 남(댓글러)이 단 댓글 6개, 글쓴이가 단 답글은 없다.
+        assertEquals(6, writer.commentsFromOthers)
+        assertEquals(0, writer.answered)
+        assertEquals(GallerySummary(participants = 2, posters = 1, commenters = 1, top10Share = 100.0, concepts = 1), done.summary)
+        assertEquals(listOf("갤창 순위 2", "갤창 순위 1"), done.popular.all.map { it.title })
+        assertEquals(listOf("갤창 순위 1"), done.popular.noConcept.map { it.title })
+        assertEquals(listOf("갤창" to 2, "순위" to 2), done.keywords)
+        assertTrue("[부문별 1위]" in done.toText(extras = RankingExtra.entries))
+    }
+
+    @Test fun skippingCommentsBuildsAPostOnlyResult() {
+        commentGate = CountDownLatch(1)
+        assertTrue(GalleryRankingRunner.start(request))
+        awaitCommentStage()
+        GalleryRankingRunner.skipComments()
+        // 결과가 나오기 전에도 건너뛰는 중으로 보여야 한다(화면을 다시 열어도).
+        assertTrue((GalleryRankingRunner.state.value as GalleryRankingState.Running).progress.skipping)
+        commentGate.countDown() // 멈춘 뒤 도착한 댓글은 버려져야 한다
+        val done = assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running }).result
+        assertTrue(done.commentsSkipped)
+        assertEquals(2, done.postCount)
+        assertEquals(0, done.commentCount)
+        assertTrue(done.byComment.isEmpty())
+        assertEquals(listOf("글쓴이(writer)"), done.byPost.map { it.displayName }) // 댓글만 쓴 사람은 순위에 없다
+        assertEquals(RankingSort.entries.filterNot { it.needsComments }, done.availableSorts)
+        // 인기글·키워드는 글만으로 세서 남는다(원래 집계에서 빌려 온다). 가짜 서버 목록엔 대문이 없다.
+        assertEquals(RankingExtra.entries - RankingExtra.COVER, done.availableExtras)
+        assertEquals(listOf("갤창" to 2, "순위" to 2), done.keywords)
+        assertEquals(2, done.popular.all.size)
+        // 글 목록에서 센 받은 댓글은 남고, 모으다 만 댓글로 센 디시콘·실댓은 없다.
+        assertEquals(3, done.byPost.single().received)
+        // 삭제된 글은 글 번호로만 세서 건너뛰어도 남는다.
+        assertTrue("삭제된 글" in done.toText(extras = RankingExtra.entries))
+        val text = done.toText(extras = RankingExtra.entries)
+        assertFalse("[댓글 순위]" in text || "디시콘" in text || "실댓" in text || "댓글 단 사람" in text)
+    }
+
+    @Test fun cancellingDuringCommentsLeavesNoResult() {
+        commentGate = CountDownLatch(1)
+        assertTrue(GalleryRankingRunner.start(request))
+        awaitCommentStage()
+        GalleryRankingRunner.cancel()
+        commentGate.countDown()
+        Thread.sleep(300) // 늦게 끝난 일꾼이 결과로 덮어쓰지 않는지 본다
+        assertEquals(GalleryRankingState.Idle, GalleryRankingRunner.state.value)
+    }
+
+    @Test fun unreachableGalleryFailsWithMessageAndCanRetry() {
+        down = true
+        assertTrue(GalleryRankingRunner.start(request))
+        val failed = assertIs<GalleryRankingState.Failed>(awaitState { it !is GalleryRankingState.Running })
+        assertEquals("갤러리를 찾지 못했어요. 주소나 ID를 확인해 주세요", failed.message)
+        down = false // 디시가 돌아오면 같은 조건으로 다시 만들 수 있다
+        assertTrue(GalleryRankingRunner.start(request))
+        assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running })
+    }
+
+    @Test fun skipOutsideCommentStageDoesNothing() {
+        GalleryRankingRunner.skipComments()
+        assertEquals(GalleryRankingState.Idle, GalleryRankingRunner.state.value)
+    }
+}

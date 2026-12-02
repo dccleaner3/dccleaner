@@ -16,6 +16,10 @@ import com.twocaptcha.captcha.ReCaptcha
 import com.twocaptcha.TwoCaptcha
 import java.net.CookieManager
 import java.net.CookiePolicy
+import java.net.HttpCookie
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
 import okhttp3.JavaNetCookieJar
 import java.time.LocalDate
 import java.time.YearMonth
@@ -37,6 +41,9 @@ object NoOpCleanerDebugLogger : CleanerDebugLogger {
     override fun w(tag: String, message: String, throwable: Throwable?) = Unit
     override fun e(tag: String, message: String, throwable: Throwable?) = Unit
 }
+
+/** 로그 파일에 남길 아이디는 앞 두 글자만. */
+internal fun maskIdForLog(id: String): String = id.take(2) + "***"
 
 fun interface CleanerLogSink {
     suspend fun addLog(tag: String, message: String)
@@ -71,7 +78,13 @@ data class MonitoredWrittenPost(
 
 data class MonitoredPostComment(
     val id: String,
-    val content: String
+    val content: String,
+    /** 고닉·반고닉 식별코드. 유동이면 빈 칸. */
+    val userId: String = "",
+    val nick: String = "",
+    /** 유동의 IP 앞자리(예: 118.235). */
+    val ip: String = "",
+    val dccons: List<DcconRef> = emptyList()
 )
 
 internal data class MonitoredCommentPage(
@@ -85,12 +98,26 @@ fun commentCleanerPatterns(rules: List<String>): List<Regex> =
     rules.filter { it.startsWith(COMMENT_CLEANER_REGEX_PREFIX) }.map { rule ->
         val pattern = rule.removePrefix(COMMENT_CLEANER_REGEX_PREFIX).trim()
         require(pattern.isNotEmpty()) { "빈 정규식은 사용할 수 없습니다" }
-        Regex(pattern, RegexOption.IGNORE_CASE)
+        // `광고|`·`a*`처럼 빈 글자에도 맞는 패턴은 모든 댓글에 걸린다(입력하다 멈춘 순간 그대로 감시에 넘어갈 수 있다).
+        Regex(pattern, RegexOption.IGNORE_CASE).also { require(!it.containsMatchIn("")) { "모든 댓글에 맞는 정규식은 사용할 수 없습니다" } }
     }
 
 fun commentContainsBlockedKeyword(content: String, keywords: List<String>, patterns: List<Regex> = emptyList()): Boolean =
     keywords.any { it.isNotBlank() && content.contains(it, ignoreCase = true) } ||
         patterns.any { it.containsMatchIn(content) }
+
+data class DcconPackage(val idx: String, val title: String, val paths: List<String>)
+
+internal fun parseDcconPackage(text: String): DcconPackage? = runCatching {
+    val root = Json.parseToJsonElement(text).jsonObject
+    val info = root["info"]?.jsonObject ?: return@runCatching null
+    val paths = (root["detail"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.stringValue("path")?.takeIf(String::isNotEmpty) }
+    DcconPackage(info.stringValue("package_idx"), info.stringValue("title"), paths).takeIf { it.idx.isNotEmpty() && paths.isNotEmpty() }
+}.getOrNull()
+
+/** 디시콘 그림 주소(`…/dccon.php?no=값`)에서 값을 꺼낸다. */
+internal fun dcconPath(url: String): String? =
+    url.substringAfter("dccon.php?no=", "").substringBefore('&').takeIf { it.isNotEmpty() }
 
 private fun JsonObject.stringValue(key: String): String =
     this[key]?.jsonPrimitive?.content.orEmpty()
@@ -105,9 +132,17 @@ internal fun parseMonitoredCommentPage(text: String): MonitoredCommentPage? = ru
         val id = comment.stringValue("no")
         if (id.isBlank()) return@mapNotNull null
         val memo = comment.stringValue("memo")
+        val body = Jsoup.parseBodyFragment(memo.replace(Regex("(?i)<br\\s*/?>"), "\n"))
         MonitoredPostComment(
             id,
-            Jsoup.parseBodyFragment(memo.replace(Regex("(?i)<br\\s*/?>"), "\n")).text()
+            body.text(),
+            userId = comment.stringValue("user_id"),
+            nick = comment.stringValue("name"),
+            ip = comment.stringValue("ip"),
+            // 움직이는 콘은 <source>에 주소 뒤로 더 붙은 값이 있어, 콘 요소의 data-src(없으면 src)만 쓴다.
+            dccons = body.select(".written_dccon").mapNotNull { element ->
+                dcconPath(element.attr("data-src").ifBlank { element.attr("src") })?.let { DcconRef(it, element.attr("alt")) }
+            }
         )
     }
     MonitoredCommentPage(
@@ -123,7 +158,7 @@ class Cleaner private constructor(
     private val debugLogger: CleanerDebugLogger = NoOpCleanerDebugLogger,
     private val loginBoxUrl: String,
     private val loginSubmitUrl: String
-) : CleanerPort {
+) : CleanerPort, CommentMonitorPort {
     companion object {
 
         private const val USER_AGENT =
@@ -133,6 +168,8 @@ class Cleaner private constructor(
 
 
         const val POST_REQUEST_DELAY = 1000L // 글 요청 간 최소 1초 딜레이
+        /** 큰 움직이는 디시콘은 1~2MB라 넉넉히 둔다. */
+        private const val DCCON_IMAGE_MAX_BYTES = 4L * 1024 * 1024
         const val PAGE_REQUEST_DELAY = 900L
         private const val MAX_ATTEMPT = 5
         private const val TIMEOUT_SECONDS = 30L
@@ -142,6 +179,13 @@ class Cleaner private constructor(
         private const val GALL_BASE_URL = "https://gall.dcinside.com"
         private const val GALLOG_URL = "https://gallog.dcinside.com"
         private const val TWOCAPTCHA_CHECK_URL = "https://2captcha.com/in.php"
+
+        // 모바일 로그인(개발자 모드). 흐름은 dcinside.js의 mobileLogin과 같다.
+        private const val MOBILE_LOGIN_URL = "https://msign.dcinside.com/login"
+        private const val MOBILE_LOGIN_ACCESS_URL = "https://msign.dcinside.com/login/access"
+        private const val MOBILE_RETURN_URL = "https://m.dcinside.com"
+        private const val MOBILE_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 10; SM-G973N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.77 Mobile Safari/537.36"
 
         private val DC_ZONE_ID: ZoneId = ZoneId.of("Asia/Seoul")
     }
@@ -177,6 +221,7 @@ class Cleaner private constructor(
     private val postDcconMap = mutableMapOf<String, Boolean>() // postNo -> DCcon 여부
     private val postTextMap = mutableMapOf<String, String>() // postNo -> 댓글 텍스트
     private val postDateMap = mutableMapOf<String, LocalDate>() // postNo -> 목록 날짜
+    private val postGalleryNameMap = mutableMapOf<String, String>() // postNo -> 목록에 적힌 갤러리 이름
     private var twocaptchaKey: String = ""
 
 
@@ -247,6 +292,7 @@ class Cleaner private constructor(
             postDcconMap.remove(postNo)
             postTextMap.remove(postNo)
             postDateMap.remove(postNo)
+            postGalleryNameMap.remove(postNo)
         }
     }
 
@@ -256,6 +302,7 @@ class Cleaner private constructor(
         postDcconMap.clear()
         postTextMap.clear()
         postDateMap.clear()
+        postGalleryNameMap.clear()
     }
 
     override fun exportCollectedPosts(postNumbers: List<String>): List<CollectedPost> =
@@ -290,6 +337,8 @@ class Cleaner private constructor(
 
     override fun getPostText(postNo: String): String = postTextMap[postNo] ?: ""
 
+    override fun getPostGalleryName(postNo: String): String? = postGalleryNameMap[postNo]
+
     fun getPostDate(postNo: String): LocalDate? = postDateMap[postNo]
 
     override fun getUserId(): String = userId
@@ -300,8 +349,8 @@ class Cleaner private constructor(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun execute(request: Request): Response = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(request)
+    private suspend fun execute(request: Request, httpClient: OkHttpClient = client): Response = suspendCancellableCoroutine { continuation ->
+        val call = httpClient.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -346,7 +395,11 @@ class Cleaner private constructor(
     }
 
 
-    suspend fun set2CaptchaKey(key: String): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * 키를 확인만 한다(이 Cleaner의 키는 바꾸지 않는다, 넣는 건 부르는 쪽이 [restore2CaptchaKey]로).
+     * 맞으면 true, 틀리면 false, 연결 문제·2Captcha가 아닌 응답이라 결과를 모르면 null. 판단은 [twoCaptchaKeyCheckResult].
+     */
+    suspend fun check2CaptchaKey(key: String): Boolean? = withContext(Dispatchers.IO) {
         val url = "$TWOCAPTCHA_CHECK_URL?key=$key"
         val request = buildRequest(url)
 
@@ -354,22 +407,20 @@ class Cleaner private constructor(
             logSink?.addLog("Cleaner", "2Captcha 키 검증 시작")
             execute(request).use { response ->
                 val responseText = response.body.string()
-                logSink?.addLog("Cleaner", "2Captcha 응답 수신 - ${describeTwoCaptchaResponse(responseText)}")
-
-                if (responseText in listOf("ERROR_KEY_DOES_NOT_EXIST", "ERROR_WRONG_USER_KEY")) {
-                    logSink?.addLog("Cleaner", "2Captcha 키 검증 실패 - ${describeTwoCaptchaResponse(responseText)}")
-                    return@withContext false
-                }
-
-                twocaptchaKey = key
-                logSink?.addLog("Cleaner", "2Captcha 키 검증 성공")
-                return@withContext true
+                logSink?.addLog("Cleaner", "2Captcha 응답 수신 - HTTP ${response.code}, ${describeTwoCaptchaResponse(responseText)}")
+                val result = twoCaptchaKeyCheckResult(response.code, responseText)
+                logSink?.addLog("Cleaner", when (result) {
+                    true -> "2Captcha 키 검증 성공"
+                    false -> "2Captcha 키 검증 실패 - ${describeTwoCaptchaResponse(responseText)}"
+                    null -> "2Captcha 키 검증 보류 - 2Captcha 응답이 아님"
+                })
+                return@withContext result
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logSink?.addLog("Cleaner", "2Captcha 키 검증 예외: ${e.message}")
-            return@withContext false
+            return@withContext null
         }
     }
 
@@ -391,6 +442,7 @@ class Cleaner private constructor(
     }
 
     fun clearSession() {
+        GalleryKinds.stop()
         clearAuthenticationState()
         clearPostData()
         resetCaptchaState()
@@ -412,41 +464,111 @@ class Cleaner private constructor(
         }
     }
 
-    suspend fun login(userId: String, userPw: String): Boolean =
+    /**
+     * 모바일 로그인 페이지(msign)로 로그인하고 PHPSESSID만 돌려준다. 다른 쿠키는 버린다.
+     * 로그인 페이지 → 사전 확인(/login/access) → 로그인 POST 순서이고, 실패하면 null.
+     */
+    private suspend fun mobileLoginSessionId(userId: String, userPw: String): String? {
+        val jar = CookieManager().apply { setCookiePolicy(CookiePolicy.ACCEPT_ALL) }
+        val mobile = client.newBuilder().cookieJar(JavaNetCookieJar(jar)).build()
+        val pageUrl = "$MOBILE_LOGIN_URL?r_url=${URLEncoder.encode(MOBILE_RETURN_URL, Charsets.UTF_8)}"
+        val htmlHeaders = mapOf(
+            "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language" to "ko,en-US;q=0.9,en;q=0.8"
+        )
+
+        val page = Jsoup.parse(execute(buildRequest(pageUrl, htmlHeaders + ("Referer" to MOBILE_RETURN_URL),
+            userAgent = MOBILE_USER_AGENT), mobile).use { it.body.string() })
+        val csrfToken = page.selectFirst("meta[name=csrf-token]")?.attr("content").orEmpty()
+        var conKey = page.selectFirst("#conKey")?.attr("value").orEmpty()
+        val returnUrl = page.selectFirst("#r_url")?.attr("value")?.ifBlank { null } ?: MOBILE_RETURN_URL
+        val formToken = page.selectFirst("input[name=_token]")?.attr("value").orEmpty()
+        if (csrfToken.isBlank() || conKey.isBlank()) {
+            logSink?.addLog("Cleaner", "모바일 로그인 페이지에서 토큰을 찾지 못함")
+            return null
+        }
+
+        val access = FormBody.Builder()
+            .add("token_verify", "dc_login").add("conKey", conKey).add("code", userId).add("randcode", "undefined")
+            .build()
+        val accessText = execute(buildRequest(MOBILE_LOGIN_ACCESS_URL, mapOf(
+            "Accept" to "*/*",
+            "X-Requested-With" to "XMLHttpRequest",
+            "Origin" to "https://msign.dcinside.com",
+            "Referer" to pageUrl,
+            "X-CSRF-TOKEN" to csrfToken
+        ), access, MOBILE_USER_AGENT), mobile).use { it.body.string() }
+        val preflight = runCatching { Json.parseToJsonElement(accessText).jsonObject }.getOrNull()
+        if (preflight?.get("result")?.jsonPrimitive?.booleanOrNull == false) {
+            logSink?.addLog("Cleaner", "모바일 로그인 사전 확인 실패: ${preflight.stringValue("message").ifBlank { "이유 없음" }}")
+            return null
+        }
+        preflight?.stringValue("Block_key")?.takeIf(String::isNotBlank)?.let { conKey = it }
+
+        val form = FormBody.Builder()
+            .add("code", userId).add("password", userPw).add("loginCash", "on")
+            .add("conKey", conKey).add("r_url", returnUrl).add("_token", formToken.ifBlank { csrfToken })
+            .build()
+        // 성공하면 m.dcinside.com으로 넘어가며(307은 같은 본문으로 다시 보낸다) OkHttp가 따라간다. 넘어가지 않고 200이면 실패다.
+        val redirected = execute(buildRequest(MOBILE_LOGIN_URL, htmlHeaders + mapOf(
+            "Origin" to "https://msign.dcinside.com",
+            "Referer" to pageUrl,
+            "X-CSRF-TOKEN" to csrfToken
+        ), form, MOBILE_USER_AGENT), mobile).use { it.priorResponse != null }
+        if (!redirected) {
+            logSink?.addLog("Cleaner", "모바일 로그인 실패: 아이디·비밀번호 확인 필요")
+            return null
+        }
+        return jar.cookieStore.cookies.firstOrNull { it.name == "PHPSESSID" }?.value
+            .also { if (it == null) logSink?.addLog("Cleaner", "모바일 로그인 후 PHPSESSID를 받지 못함") }
+    }
+
+    suspend fun login(userId: String, userPw: String, mobile: Boolean = false): Boolean =
         loginMutex.withLock {
             withContext(Dispatchers.IO) {
                 val trimmedUserId = userId.trim()
                 val normalizedUserId = trimmedUserId.lowercase()
                 clearSession()
-                logSink?.addLog("Cleaner", "로그인 시작: $trimmedUserId")
+                logSink?.addLog("Cleaner", "로그인 시작: ${maskIdForLog(trimmedUserId)}${if (mobile) " (모바일)" else ""}")
 
                 try {
+                    if (mobile) {
+                        val sessionId = mobileLoginSessionId(trimmedUserId, userPw) ?: run {
+                            clearAuthenticationState()
+                            return@withContext false
+                        }
+                        // PC 요청(갤로그·삭제)이 같은 세션으로 나가도록 dcinside.com 전체에 심는다.
+                        cookieManager.cookieStore.add(URI(BASE_URL), HttpCookie("PHPSESSID", sessionId).apply {
+                            domain = ".dcinside.com"
+                            path = "/"
+                            version = 0
+                        })
+                    } else {
+                        val request = buildRequest(loginBoxUrl, createLoginBoxHeaders())
+                        val response = execute(request)
 
-                    val request = buildRequest(loginBoxUrl, createLoginBoxHeaders())
-                    val response = execute(request)
+                        val html = response.body.string()
+                        val doc = Jsoup.parse(html)
+                        val inputElements = doc.select("#login_process input[type=hidden]")
 
-                    val html = response.body.string()
-                    val doc = Jsoup.parse(html)
-                    val inputElements = doc.select("#login_process input[type=hidden]")
+                        val loginData = serializeForm(inputElements)
+                        loginData["user_id"] = trimmedUserId
+                        loginData["pw"] = userPw
+                        loginData["ci_t"] = cookieManager.cookieStore.cookies
+                            .find { it.name == "ci_c" }
+                            ?.value ?: ""
 
-                    val loginData = serializeForm(inputElements)
-                    loginData["user_id"] = trimmedUserId
-                    loginData["pw"] = userPw
-                    loginData["ci_t"] = cookieManager.cookieStore.cookies
-                        .find { it.name == "ci_c" }
-                        ?.value ?: ""
+                        val formBody = FormBody.Builder().apply {
+                            loginData.forEach { (k, v) -> add(k, v) }
+                        }.build()
 
-                    val formBody = FormBody.Builder().apply {
-                        loginData.forEach { (k, v) -> add(k, v) }
-                    }.build()
-
-                    val loginRequest = buildRequest(
-                        loginSubmitUrl,
-                        createLoginBoxHeaders(),
-                        formBody
-                    )
-                    execute(loginRequest).close() // 응답만 소비
-
+                        val loginRequest = buildRequest(
+                            loginSubmitUrl,
+                            createLoginBoxHeaders(),
+                            formBody
+                        )
+                        execute(loginRequest).close() // 응답만 소비
+                    }
 
                     val checkRequest = buildRequest(loginBoxUrl, createLoginBoxHeaders())
                     val checkResponse = execute(checkRequest)
@@ -470,54 +592,39 @@ class Cleaner private constructor(
             }
         }
 
-    suspend fun getUserInfo(): UserInfo = withContext(Dispatchers.IO) {
+    /** 갤로그 첫 화면에서 닉네임·글·댓글 수를 읽는다. 못 읽으면(막 깨어난 폰의 네트워크·디시 오류 페이지) null. */
+    suspend fun fetchUserInfo(): UserInfo? = withContext(Dispatchers.IO) {
         try {
-            val request = buildRequest(
-                "https://gallog.dcinside.com/$userId",
-                createLoginHeaders()
-            )
-            val response = execute(request)
-            val html = response.body.string()
-            val doc = Jsoup.parse(html)
-
-            val nickname =
-                doc.selectFirst("#top_bg > div.galler_info > strong")?.text() ?: ""
-            val articleNum = doc.selectFirst(
-                "#container > article > div > div.wrap_right > section > section:nth-child(2) > div > header > div > h2 > span"
-            )?.text() ?: ""
-            val commentNum = doc.selectFirst(
-                "#container > article > div > div.wrap_right > section > section:nth-child(3) > div > header > div > h2 > span"
-            )?.text() ?: ""
-
-            val removeBracket: (String) -> String = { text ->
-                if (text.length > 2 && text.startsWith("(") && text.endsWith(")")) {
-                    text.substring(1, text.length - 1)
-                } else text
+            execute(buildRequest("https://gallog.dcinside.com/$userId", createLoginHeaders())).use { response ->
+                if (response.isSuccessful) parseUserInfo(response.body.string(), userId) else null
             }
-
-            return@withContext UserInfo(
-                nickname = nickname,
-                article_num = removeBracket(articleNum),
-                comment_num = removeBracket(commentNum),
-                userId = userId
-            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return@withContext UserInfo(
-                nickname = "",
-                article_num = "0",
-                comment_num = "0",
-                userId = userId
-            )
+            null
         }
     }
+
+    /** 화면에 보일 내 정보를 새로 읽는다. 못 읽어도 보이던 값을 빈 값으로 덮어쓰지 않는다([pickUserInfo]). */
+    suspend fun refreshUserInfo(shown: UserInfo?): UserInfo = pickUserInfo(shown, userId) { fetchUserInfo() }
 
     override suspend fun deletePost(
         postNo: String,
         postType: String,
         solveCaptcha: Boolean,
         deleteQuestionPosts: Boolean
+    ): DeleteResult = deletePost(postNo, postType, solveCaptcha, deleteQuestionPosts, retryOnFailure = true)
+
+    override suspend fun deletePostOnce(postNo: String, postType: String, deleteQuestionPosts: Boolean): DeleteResult =
+        deletePost(postNo, postType, solveCaptcha = false, deleteQuestionPosts = deleteQuestionPosts, retryOnFailure = false)
+
+    /** [retryOnFailure]가 false면 실패(네트워크·HTTP 오류·실패 응답) 뒤 10초 재시도 없이 그 결과를 돌려준다. */
+    private suspend fun deletePost(
+        postNo: String,
+        postType: String,
+        solveCaptcha: Boolean,
+        deleteQuestionPosts: Boolean,
+        retryOnFailure: Boolean
     ): DeleteResult = withContext(Dispatchers.IO) {
         logSink?.addLog("Cleaner", "글 삭제 시작 - postNo: $postNo, type: $postType, captcha: $solveCaptcha")
         try {
@@ -622,7 +729,7 @@ class Cleaner private constructor(
                                     continue
                                 }
                                 logSink?.addLog("Cleaner", "삭제 확인이 필요한 항목 제외 - postNo: $postNo, msg: $msg")
-                                return@withContext DeleteResult.Excluded(msg.orEmpty())
+                                return@withContext DeleteResult.Excluded(msg.orEmpty(), restricted = postType == "posting", confirm = true)
                             }
 
                             if (!msg.isNullOrBlank() && isCaptchaError(msg)) {
@@ -661,6 +768,7 @@ class Cleaner private constructor(
                 }
 
 
+                if (!retryOnFailure) break
                 if (attempt < MAX_ATTEMPT - 1) {
                     debugLogger.d("Cleaner", "Retrying in 10 seconds...")
                     logSink?.addLog("Cleaner", "10초 후 재시도...")
@@ -790,6 +898,8 @@ class Cleaner private constructor(
                         postDcconMap[postNoAttr] = isDccon
                         postTextMap[postNoAttr] = text
                         postDate?.let { postDateMap[postNoAttr] = it }
+                        linkElement?.selectFirst(".gall_name")?.ownText()?.trim()?.takeIf(String::isNotEmpty)
+                            ?.let { postGalleryNameMap[postNoAttr] = it }
                     }
                     CollectedPost(
                         postNo = postNoAttr,
@@ -816,7 +926,7 @@ class Cleaner private constructor(
         }
     }
 
-    suspend fun getRecentWrittenPosts(page: Int = 1): List<MonitoredWrittenPost>? =
+    override suspend fun getRecentWrittenPosts(page: Int): List<MonitoredWrittenPost>? =
         withContext(Dispatchers.IO) {
             try {
                 val request = buildRequest("$GALLOG_URL/$userId/posting/index?p=$page")
@@ -852,7 +962,7 @@ class Cleaner private constructor(
             }
         }
 
-    suspend fun getMonitoredPostComments(post: MonitoredWrittenPost): List<MonitoredPostComment>? =
+    override suspend fun getMonitoredPostComments(post: MonitoredWrittenPost): List<MonitoredPostComment>? =
         withContext(Dispatchers.IO) {
             try {
                 val headers = mapOf(
@@ -867,6 +977,8 @@ class Cleaner private constructor(
                 var pageCount = 1
                 while (page <= pageCount) {
                     currentCoroutineContext().ensureActive()
+                    // 댓글이 많은 글(디시콘 고르기가 보는 지난 글 등)은 쪽마다 간격을 둔다.
+                    if (page > 1) delay(PAGE_REQUEST_DELAY)
                     val body = FormBody.Builder()
                         .add("id", post.galleryId)
                         .add("no", post.postNo)
@@ -904,7 +1016,39 @@ class Cleaner private constructor(
             }
         }
 
-    suspend fun deleteMonitoredPostComment(
+    /** 디시콘 [path]가 든 팩(번호·이름·팩 안 모든 콘 주소). 디시 웹의 "디시콘 보기"가 쓰는 요청이다. 못 받으면 null. */
+    suspend fun dcconPackage(path: String): DcconPackage? = withContext(Dispatchers.IO) {
+        try {
+            val ciToken = cookieManager.cookieStore.cookies.find { it.name == "ci_c" }?.value.orEmpty()
+            val body = FormBody.Builder().add("ci_t", ciToken).add("package_idx", "").add("code", path).build()
+            val headers = mapOf("Accept" to "*/*", "X-Requested-With" to "XMLHttpRequest", "Origin" to GALL_BASE_URL, "Referer" to "$GALL_BASE_URL/")
+            execute(buildRequest("$GALL_BASE_URL/dccon/package_detail", headers, body)).use { response ->
+                if (!response.isSuccessful) return@withContext null
+                parseDcconPackage(response.body.string())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debugLogger.w("Cleaner", "디시콘 팩 정보 조회 실패", e)
+            null
+        }
+    }
+
+    /** 디시콘 그림(gif·png, 움직이는 콘은 첫 장면용). 디시 주소를 Referer로 붙여야 받아진다. 너무 크거나 못 받으면 null. */
+    suspend fun dcconImage(path: String): ByteArray? = withContext(Dispatchers.IO) {
+        try {
+            execute(buildRequest("https://dcimg5.dcinside.com/dccon.php?no=$path", mapOf("Referer" to "$GALL_BASE_URL/"))).use { response ->
+                val length = response.body.contentLength()
+                if (!response.isSuccessful || length > DCCON_IMAGE_MAX_BYTES) null else response.body.bytes().takeIf { it.size <= DCCON_IMAGE_MAX_BYTES }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    override suspend fun deleteMonitoredPostComment(
         post: MonitoredWrittenPost,
         commentId: String
     ): Boolean = withContext(Dispatchers.IO) {
@@ -1104,6 +1248,7 @@ class Cleaner private constructor(
                     }
                 }
 
+                GalleryKinds.onGalleryList(userId, postType, gallList.keys) { uid, type, gno -> lookupGalleryKind(uid, type, gno) }
                 return@withContext GallListResult.Success(gallList)
             } catch (e: CancellationException) {
                 throw e
@@ -1113,9 +1258,24 @@ class Cleaner private constructor(
             }
         }
 
+    /** 계정 [uid]의 갤로그 [postType] 목록에서 갤로그 갤러리 번호 [gno]의 첫 페이지를 읽어 그 갤러리 종류를 알아낸다. */
+    private suspend fun lookupGalleryKind(uid: String, postType: String, gno: String): GalleryKindLookup =
+        withContext(Dispatchers.IO) {
+            try {
+                execute(buildRequest("$GALLOG_URL/$uid/$postType/index?cno=$gno")).use { response ->
+                    if (response.isSuccessful) parseGalleryKind(response.body.string(), gno) else GalleryKindLookup.Failed
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debugLogger.w("Cleaner", "갤러리 종류 확인 실패", e)
+                GalleryKindLookup.Failed
+            }
+        }
+
     suspend fun solveCaptchaInternal(pageUrl: String): String? =
         withContext(Dispatchers.IO) {
-            logSink?.addLog("Cleaner", "2Captcha 해결 시작 - URL: $pageUrl")
+            logSink?.addLog("Cleaner", "2Captcha 해결 시작 - ${pageUrl.substringAfterLast('/')}")  // 주소엔 아이디가 들어 있다
             try {
                 val solver = TwoCaptcha(twocaptchaKey)
                 solver.setRecaptchaTimeout(180)
@@ -1143,10 +1303,13 @@ class Cleaner private constructor(
             }
         }
 
+    /** 방명록 쓰기 주소. 테스트가 가짜 디시로 바꾼다. */
+    internal var guestbookBaseUrl: String = GALLOG_URL
+
     /**
-     * 방명록 작성
+     * 방명록 작성. HTTP 200이어도 디시가 본문으로 실패를 알려서 본문으로 판정한다([judgeGuestbookWriteResponse]).
      */
-    suspend fun writeGuestbook(targetUserId: String, content: String): Boolean =
+    suspend fun writeGuestbook(targetUserId: String, content: String): GuestbookSendResult =
         withContext(Dispatchers.IO) {
             try {
                 val phpSessId = cookieManager.cookieStore.cookies
@@ -1156,7 +1319,7 @@ class Cleaner private constructor(
                     .find { it.name == "ci_c" }
                     ?.value.orEmpty()
 
-                val url = "$GALLOG_URL/$targetUserId/ajax/guestbook_ajax/write"
+                val url = "$guestbookBaseUrl/$targetUserId/ajax/guestbook_ajax/write"
 
                 val formBodyBuilder = FormBody.Builder()
                 if (ciT.isNotBlank()) {
@@ -1169,8 +1332,8 @@ class Cleaner private constructor(
 
                 val headers = mutableMapOf(
                     "Accept" to "application/json, text/javascript, */*; q=0.01",
-                    "Origin" to GALLOG_URL,
-                    "Referer" to "$GALLOG_URL/$targetUserId/guestbook",
+                    "Origin" to guestbookBaseUrl,
+                    "Referer" to "$guestbookBaseUrl/$targetUserId/guestbook",
                     "X-Requested-With" to "XMLHttpRequest"
                 )
                 if (phpSessId.isNotEmpty()) {
@@ -1178,15 +1341,17 @@ class Cleaner private constructor(
                 }
 
                 val request = buildRequest(url, headers, formBody)
-                val response = execute(request)
-                val responseText = response.body.string()
-                debugLogger.d("Cleaner", "writeGuestbook[$targetUserId] status=${response.code}, length=${responseText.length}")
-                return@withContext response.isSuccessful
+                execute(request).use { response ->
+                    val responseText = response.body.string()
+                    val result = judgeGuestbookWriteResponse(response.code, responseText)
+                    debugLogger.d("Cleaner", "writeGuestbook[$targetUserId] status=${response.code}, length=${responseText.length}, result=$result")
+                    result
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debugLogger.e("Cleaner", "writeGuestbook[$targetUserId] error: ${e.message}")
-                return@withContext false
+                GuestbookSendResult.Unknown()
             }
         }
 
@@ -1218,7 +1383,7 @@ class Cleaner private constructor(
 
         val newLogText = formatCleanerRunLog(rows.toSortedMap())
         onProgress("📤 방명록 가동 기록 작성 요청 전송 중")
-        if (!writeGuestbook(targetUserId, newLogText)) {
+        if (writeGuestbook(targetUserId, newLogText) != GuestbookSendResult.Sent) {
             onProgress("⚠️ 방명록 가동 기록 작성 요청 실패")
             return@withContext false
         }
@@ -1405,6 +1570,25 @@ class Cleaner private constructor(
     private fun formatCount(count: Int): String = "%,d".format(Locale.KOREA, count)
 }
 
+/** 갤로그 첫 화면 HTML에서 닉네임·글·댓글 수. 닉네임 자리가 없으면(오류·점검 페이지) null. */
+internal fun parseUserInfo(html: String, userId: String): UserInfo? {
+    val doc = Jsoup.parse(html)
+    val nickname = doc.selectFirst("#top_bg > div.galler_info > strong")?.text()?.takeIf(String::isNotBlank) ?: return null
+    fun count(section: Int) = doc.selectFirst(
+        "#container > article > div > div.wrap_right > section > section:nth-child($section) > div > header > div > h2 > span"
+    )?.text().orEmpty().let { if (it.length > 2 && it.startsWith("(") && it.endsWith(")")) it.substring(1, it.length - 1) else it }
+    return UserInfo(nickname = nickname, article_num = count(2), comment_num = count(3), userId = userId)
+}
+
+/**
+ * 새로 읽은 내 정보, 못 읽었으면 보이던 값(같은 계정일 때). 보이던 값도 없으면(로그인 직후) 잠깐 뒤 한 번 더 읽고, 그래도 안 되면
+ * 빈 값. 예전에는 못 읽으면 빈 값으로 덮어써 앱에 돌아올 때 닉네임·글·댓글 수가 가끔 사라졌다(사용자 2026-11-14).
+ */
+internal suspend fun pickUserInfo(shown: UserInfo?, userId: String, retryDelayMillis: Long = 3_000L, fetch: suspend () -> UserInfo?): UserInfo =
+    fetch() ?: shown?.takeIf { it.userId == userId }
+        ?: run { delay(retryDelayMillis); fetch() }
+        ?: UserInfo(nickname = "", article_num = "0", comment_num = "0", userId = userId)
+
 internal fun gallogResponseMatchesRequestedGallery(html: String, requestedGalleryNo: String): Boolean {
     if (requestedGalleryNo.isEmpty()) return true
     return selectedGallogGalleryNo(html) == requestedGalleryNo
@@ -1425,6 +1609,17 @@ internal fun gallogRequestedGalleryUnavailable(
             options.none { it.attr("data-value") == requestedGalleryNo }
 }
 
+internal fun gallogPostGalleryId(postUrl: String): String? {
+    val encodedId = Regex("(?:[?&]|&amp;)id=([^&#]+)")
+        .find(postUrl)
+        ?.groupValues
+        ?.getOrNull(1)
+    if (encodedId.isNullOrBlank()) return null
+    return runCatching {
+        URLDecoder.decode(encodedId, Charsets.UTF_8.name())
+    }.getOrNull()?.takeIf(String::isNotBlank)
+}
+
 private data class CleanerRunLogCount(
     val postCount: Int = 0,
     val commentCount: Int = 0
@@ -1434,3 +1629,20 @@ private data class CleanerRunLogEntry(
     val headnum: String,
     val memo: String
 )
+
+/**
+ * 2Captcha 키 확인 응답 판단. 2Captcha는 200에 `OK|…` 또는 `ERROR_…` 같은 대문자 코드 한 줄로 답한다.
+ * 키 오류 코드(ERROR_KEY_DOES_NOT_EXIST·ERROR_WRONG_USER_KEY)면 false, 그 밖의 2Captcha 답이면 키는 맞다(true).
+ * 2xx가 아니거나(5xx 등) 그 모양이 아니면(와이파이 로그인 페이지 HTML·JSON 등) 2Captcha가 답한 게 아니라 null.
+ */
+internal fun twoCaptchaKeyCheckResult(httpCode: Int, body: String): Boolean? {
+    if (httpCode !in 200..299) return null
+    val text = body.trim()
+    return when {
+        text == "ERROR_KEY_DOES_NOT_EXIST" || text == "ERROR_WRONG_USER_KEY" -> false
+        text.startsWith("OK|") || TWOCAPTCHA_CODE.matches(text) -> true
+        else -> null
+    }
+}
+
+private val TWOCAPTCHA_CODE = Regex("[A-Z][A-Z0-9_]*")

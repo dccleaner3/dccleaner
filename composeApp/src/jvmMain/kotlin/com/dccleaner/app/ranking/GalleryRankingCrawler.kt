@@ -34,7 +34,8 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.sign
 
-class GalleryRankingException(message: String) : Exception(message)
+/** [badInput]이면 주소·ID가 틀린 것이라 다시 시도해도 같다. 화면은 주소 칸 아래에 빨갛게 보인다. */
+class GalleryRankingException(message: String, val badInput: Boolean = false) : Exception(message)
 
 /** 댓글을 받아야 할 글의 번호·댓글 수. 글 원본 대신 이것만 숫자 목록 두 개로 남겨 메모리를 아낀다. */
 class CommentTargets {
@@ -58,7 +59,11 @@ data class CrawlProgress(
     /** 글 목록에서 어느 날짜까지 내려왔는지. */
     val reachedDate: LocalDate? = null,
     /** 기간 끝이 있는 페이지를 찾아 건너뛰는 중. */
-    val seeking: Boolean = false
+    val seeking: Boolean = false,
+    /** 지금 단계가 끝날 때까지 남은 시간(초) 어림. 아직 어림할 수 없으면 null. */
+    val etaSeconds: Long? = null,
+    /** 댓글을 건너뛰기로 해 글로만 마무리하는 중. 화면을 다시 열어도 그대로 보이게 상태에 둔다. */
+    val skipping: Boolean = false
 ) {
     enum class Stage { RESOLVING, POSTS, COMMENTS }
 }
@@ -92,18 +97,18 @@ internal class GalleryRankingCrawler(
 ) {
     suspend fun resolve(input: String): RankingGallery = withContext(Dispatchers.IO) {
         val (id, kind) = parseGalleryInput(input)
-            ?: throw GalleryRankingException("갤러리 주소나 ID를 확인해 주세요")
+            ?: throw GalleryRankingException("갤러리 주소나 ID를 확인해 주세요", badInput = true)
         val candidates = kind?.let(::listOf) ?: listOf(GalleryKind.MAJOR, GalleryKind.MINOR, GalleryKind.MINI)
         for (candidate in candidates) {
             val html = get(listUrl(id, candidate, page = 1, listNum = 1)) ?: continue
             // 정식 주소로 마이너 갤러리를 열면 마이너 주소로 보내는 짧은 페이지가 온다.
             if (candidate == GalleryKind.MAJOR && "mgallery/board/lists" in html && "us-post" !in html) {
-                if (kind == null) return@withContext RankingGallery(id, GalleryKind.MINOR, galleryName(id, GalleryKind.MINOR))
+                if (kind == null) return@withContext minorGallery(id)
                 continue
             }
-            if ("us-post" in html) return@withContext RankingGallery(id, candidate, titleName(html) ?: id)
+            if ("us-post" in html) return@withContext RankingGallery(id, candidate, titleName(html) ?: id, coverUrl(html).orEmpty())
         }
-        throw GalleryRankingException("갤러리를 찾지 못했어요. 주소나 ID를 확인해 주세요")
+        throw GalleryRankingException("갤러리를 찾지 못했어요. 주소나 ID를 확인해 주세요", badInput = true)
     }
 
     /** 갤러리마다 정한 기본 닉(유동 기본값)도 '아무나'로 보고 순위에서 뺀다. */
@@ -189,7 +194,7 @@ internal class GalleryRankingCrawler(
                     val request = next.getAndIncrement()
                     if (request >= total) break
                     val index = pageStarts.binarySearch(request).let { if (it >= 0) it else -it - 2 }
-                    val comments = parseComments(postForm(gallery, targets.nos[index], request - pageStarts[index] + 1), now)
+                    val comments = parseComments(postForm(gallery, targets.nos[index], request - pageStarts[index] + 1), now, targets.nos[index])
                     // 받는 사이 취소됐다면 버려진 집계에 더하지 않는다.
                     ensureActive()
                     comments.forEachIndexed { i, comment -> onComment(comment, request.toLong() shl 16 or i.toLong()) }
@@ -202,8 +207,10 @@ internal class GalleryRankingCrawler(
     private fun listUrl(id: String, kind: GalleryKind, page: Int, listNum: Int) =
         "https://gall.dcinside.com/${kind.listPath}/lists/?id=$id&page=$page&list_num=$listNum"
 
-    private suspend fun galleryName(id: String, kind: GalleryKind): String =
-        get(listUrl(id, kind, 1, 1))?.let(::titleName) ?: id
+    private fun minorGallery(id: String): RankingGallery {
+        val html = get(listUrl(id, GalleryKind.MINOR, 1, 1))
+        return RankingGallery(id, GalleryKind.MINOR, html?.let(::titleName) ?: id, html?.let(::coverUrl).orEmpty())
+    }
 
     /** 막히거나 실패하면 잠깐 쉬었다가 다시 시도하고, 그래도 안 되면 멈춘다. */
     private suspend fun requireHtml(url: String): String {
@@ -366,6 +373,16 @@ internal class GalleryRankingCrawler(
             return if (guess > lo.page && guess < hi.page) guess.toInt().coerceIn(lo.page + 1, hi.page - 1) else bisect
         }
 
+        /** 갤러리 정보의 대문 이미지 주소. 마이너·미니는 소개 칸(`.mintro_imgbox`) `span.cover`의 배경, 정식은 정보 창 그림(`data-src`). 없으면 null. */
+        internal fun coverUrl(html: String): String? {
+            val doc = Jsoup.parse(html)
+            doc.select(".mintro_imgbox span.cover[style]").firstNotNullOfOrNull { COVER_STYLE.find(it.attr("style"))?.groupValues?.get(1) }
+                ?.let { return it.trim() }
+            return doc.selectFirst(".gall_info .imgbox img[data-src]")?.attr("data-src")?.trim()?.takeIf { it.startsWith("http") }
+        }
+
+        private val COVER_STYLE = Regex("""background-image\s*:\s*url\(\s*['"]?([^'")\s]+)""")
+
         internal fun titleName(html: String): String? =
             Jsoup.parse(html).title().substringBefore(" - ").trim().takeIf(String::isNotEmpty)
 
@@ -378,7 +395,13 @@ internal class GalleryRankingCrawler(
                     ?.let { runCatching { LocalDateTime.parse(it, listDate) }.getOrNull() } ?: return@mapNotNull null
                 val uid = writer.attr("data-uid").trim()
                 val icon = writer.selectFirst("a.writer_nikcon img")?.attr("src").orEmpty()
+                // 제목·조회수·개념글 표시는 반고닉 글 찾기(UserPostSearch.parseSearchPage)와 같은 칸에서 읽는다.
                 RankingPost(
+                    title = row.select(".gall_tit > a").firstOrNull { !it.hasClass("reply_numbox") }?.text()?.trim().orEmpty(),
+                    views = row.selectFirst(".gall_count")?.text()?.trim()?.replace(",", "")?.toIntOrNull() ?: 0,
+                    concept = isConceptType(row.attr("data-type")),
+                    recommendConcept = "recom" in row.attr("data-type"),
+                    recommends = row.selectFirst(".gall_recommend")?.text()?.trim()?.replace(",", "")?.toIntOrNull() ?: 0,
                     no = no,
                     nick = writer.attr("data-nick").ifBlank { writer.selectFirst("em")?.text().orEmpty() }.trim(),
                     uid = uid,
@@ -408,7 +431,7 @@ internal class GalleryRankingCrawler(
             return if (boundaryGap > gaps.average() * 10) kept.dropLast(1) else kept
         }
 
-        internal fun parseComments(text: String, now: LocalDateTime): List<RankingComment> {
+        internal fun parseComments(text: String, now: LocalDateTime, postNo: Long = 0): List<RankingComment> {
             if (text.isBlank()) return emptyList()
             val comments = runCatching { json.parseToJsonElement(text).jsonObject["comments"] as? JsonArray }
                 .getOrNull() ?: return emptyList()
@@ -426,7 +449,9 @@ internal class GalleryRankingCrawler(
                     nickType = nickType(uid, s("gallog_icon")),
                     time = time,
                     content = s("memo"),
-                    iconUrl = iconUrl(s("gallog_icon"))
+                    iconUrl = iconUrl(s("gallog_icon")),
+                    reply = (s("depth").toIntOrNull() ?: 0) > 0,
+                    postNo = postNo
                 )
             }
         }
@@ -457,3 +482,9 @@ internal class GalleryRankingCrawler(
         }
     }
 }
+
+/**
+ * 목록 글 종류(data-type)로 개념글인지 본다. 개념글은 icon_recomtxt·icon_recomimg, 실시간 베스트로 가면
+ * 아이콘이 icon_btimebest(실베)·icon_lbtimebest(실베라이트)로 바뀌어 recom이 사라지므로 함께 개념글로 센다.
+ */
+internal fun isConceptType(dataType: String) = "recom" in dataType || "timebest" in dataType

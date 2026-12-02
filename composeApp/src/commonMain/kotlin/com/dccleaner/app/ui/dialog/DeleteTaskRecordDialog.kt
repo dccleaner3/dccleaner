@@ -36,19 +36,14 @@ fun DeleteTaskRecordDialog(
                 tint = uiColors.danger
             )
         },
-        title = { Text(if (taskCount > 1) "작업 기록 전체 삭제" else "작업 기록 삭제") },
-        text = {
-            Text(
-                (if (taskCount > 1) "이어할 작업 ${taskCount}개를 모두 삭제할까요? " else "이 작업 기록을 삭제할까요? ") +
-                    "저장된 삭제 큐와 진행상황이 함께 삭제되어 이어서 진행할 수 없습니다."
-            )
-        },
+        title = { Text((if (taskCount > 1) "작업 기록 ${taskCount}개를 모두 지울까요?" else "이 작업 기록을 지울까요?").keepWords()) },
+        text = { Text("이어서 할 수 없어요. 이미 지운 글은 그대로예요.".keepWords()) },
         confirmButton = {
             Button(shape = RoundedCornerShape(12.dp),
                 onClick = onConfirm,
                 colors = ButtonDefaults.buttonColors(containerColor = uiColors.danger)
             ) {
-                Text("삭제")
+                Text(if (taskCount > 1) "모두 지우기" else "지우기")
             }
         },
         dismissButton = {

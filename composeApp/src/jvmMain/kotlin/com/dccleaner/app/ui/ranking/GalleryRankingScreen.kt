@@ -1,10 +1,14 @@
 package com.dccleaner.app.ui.ranking
 
+import com.dccleaner.app.ui.dialog.SubpageWork
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.clickable
@@ -22,12 +26,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import com.dccleaner.app.ui.dialog.keepWords
+import com.dccleaner.app.ui.shared.DescriptionWithHelp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,18 +52,17 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import com.dccleaner.app.ui.userposts.rememberGalleryWriteOpener
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.MultiChoiceSegmentedButtonRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -65,15 +79,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Canvas
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -90,21 +107,28 @@ import com.dccleaner.app.ranking.GalleryRankingResult
 import com.dccleaner.app.ranking.GalleryRankingRunner
 import com.dccleaner.app.ranking.GalleryRankingState
 import com.dccleaner.app.ranking.KST
+import com.dccleaner.app.ranking.MIN_COMMENTS_FOR_ANSWER_RATIO
 import com.dccleaner.app.ranking.RankingPeriod
+import com.dccleaner.app.ranking.RankingExtra
 import com.dccleaner.app.ranking.RankingSort
-import com.dccleaner.app.ranking.RankingImageStyle
-import com.dccleaner.app.ranking.imageCount
-import com.dccleaner.app.ranking.pageCount
+import com.dccleaner.app.ranking.RankingImage
 import com.dccleaner.app.ranking.dateLabel
+import com.dccleaner.app.ranking.countingRules
 import com.dccleaner.app.ranking.formatDate
+import com.dccleaner.app.ranking.minPostsNote
+import com.dccleaner.app.ranking.formatEta
 import com.dccleaner.app.ranking.isSingleDay
-import com.dccleaner.app.ranking.renderRankingImages
-import com.dccleaner.app.ranking.title
 import com.dccleaner.app.ranking.toText
+import com.dccleaner.app.ranking.withShownRanks
 import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.OutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -112,27 +136,56 @@ import java.time.format.TextStyle
 import java.util.Locale
 import com.dccleaner.app.ui.theme.BusyIndicator
 import com.dccleaner.app.ui.theme.BusyBar
+import com.dccleaner.app.ui.theme.tabularNums
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.graphics.Brush
+import com.dccleaner.app.ui.screen.KeyValueStore
+import com.dccleaner.app.ui.screen.SheetHeader
+import com.dccleaner.app.ui.screen.SheetTopSpacer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 
-/** 플랫폼마다 다른 부분: 백그라운드 유지, PNG 변환, 저장 위치. */
+/** 플랫폼마다 다른 부분: 백그라운드 유지, 저장 위치, 결과 옵션 저장소. */
 internal interface RankingPlatform {
     /** 만들기 시작 직후. 안드로이드는 앱을 내려도 끝까지 만들도록 포그라운드 서비스를 띄운다. */
     fun onStarted()
     val keepsRunningInBackground: String
-    fun encodePng(image: ImageBitmap): ByteArray
-    /** 저장하고 어디에 저장했는지 사용자에게 보여 줄 문구를 돌려준다. */
-    suspend fun saveImages(images: Sequence<Pair<String, ByteArray>>): String
+    /** [write]가 쓰는 대로 [name] 파일에 저장하고, 어디에 저장했는지 사용자에게 보여 줄 문구를 돌려준다. 실패하면 반쯤 쓴 파일을 남기지 않는다. */
+    suspend fun saveImage(name: String, write: (OutputStream) -> Unit): String
+    /** 저장한 이미지가 있는 곳을 보여 준다("저장하고 갤로 가기"). PC는 폴더를 열고, 안드로이드는 첨부할 때 사진 앱에서 고르므로 아무것도 안 한다. */
+    fun showSavedImages() {}
     /** 이미지에 쓰는 글꼴(Pretendard Medium을 줄인 DCCleaner Ranking). */
     val rankingFont: FontFamily
     /** 닉 아이콘(gif·png)을 풀고 [clearEdgeBackground]로 흰 배경을 지운다. 못 풀면 null. */
     fun decodeIcon(bytes: ByteArray): ImageBitmap?
+    /** 갤 대문(jpg·png·gif)을 그대로 푼다. 못 풀면 null. */
+    fun decodeImage(bytes: ByteArray): ImageBitmap?
+    /** 결과 옵션을 다음에도 쓰게 남겨 두는 곳([RankingOptions]). */
+    val options: KeyValueStore
 }
 
 @Composable
 internal expect fun rememberRankingPlatform(): RankingPlatform
 
-private const val DEFAULT_TOP = 10
+internal const val DEFAULT_TOP = 10
 
-/** 순위 −/+ 버튼이 멈추는 자리. 많이 쓰는 TOP 수에, 20은 카드형 한 장·50은 표형 한 장. 100 위로는 100씩. */
+/** 저장·복사 뒤 버튼 아래 한 줄. 실패는 빨강으로 보인다(문구로 가리지 않고 종류로). */
+internal data class ResultNote(val text: String, val failed: Boolean = false) {
+    fun color(uiColors: UiColors) = if (failed) uiColors.danger else uiColors.success
+}
+
+/** 순위 칸을 벗어날 때 집계한 사람 수([max])보다 큰 값은 [max]로 고친다. 비었거나 0이면 그대로 둔다(화면이 기본값을 쓴다). */
+internal fun rankTextOnBlur(text: String, max: Int): String =
+    if (max > 0 && (text.toIntOrNull() ?: 0) > max) max.toString() else text
+
+/** 순위 −/+ 버튼이 멈추는 자리. 많이 쓰는 TOP 수. 100 위로는 100씩. */
 private val RANK_STEPS = listOf(5, 10, 20, 30, 50, 100)
 
 /** [value]보다 큰 첫 단계. 직접 넣은 37이면 50. */
@@ -146,6 +199,12 @@ internal fun previousRankStep(value: Int): Int? = when {
 }
 
 actual fun clearGalleryRanking() = GalleryRankingRunner.cancel()
+
+actual fun galleryRankingWork(): SubpageWork = when (GalleryRankingRunner.state.value) {
+    is GalleryRankingState.Running -> SubpageWork.RUNNING
+    is GalleryRankingState.Done -> SubpageWork.RESULT
+    else -> SubpageWork.NONE
+}
 
 @Composable
 actual fun galleryRankingBadge(): String? {
@@ -172,6 +231,8 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: (List<Stri
     var inputError by remember { mutableStateOf<String?>(null) }
     val running = state is GalleryRankingState.Running
     val range = period.range(anchor, today)
+    // 주소·ID가 틀려 실패했으면 다시 시도할 게 없어 오류 카드 대신 주소 칸 아래에 빨갛게 보인다. 고쳐 쓰면 지운다.
+    val failedInput = (state as? GalleryRankingState.Failed)?.takeIf { it.badInput }?.message
 
     fun start() {
         if (GalleryRankingCrawler.parseGalleryInput(input) == null) {
@@ -186,29 +247,40 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: (List<Stri
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (val s = state) {
             is GalleryRankingState.Done -> {
-                DoneCard(uiColors, s.result, platform, onNew = GalleryRankingRunner::reset, onSendGuestbook = onSendGuestbook,
-                    guestbookSending = guestbookSending)
+                // 결과마다 화면 상태를 새로 둔다(앱이 꺼졌다 돌아온 뒤 옛 결과의 보기·옵션이 새 결과로 넘어가지 않게).
+                // 다른 갤러리를 만들러 가는 것이라 주소만 비운다. 기간·날짜는 그대로 둔다.
+                key(s.request) {
+                    DoneCard(uiColors, s.result, platform, onNew = { input = ""; GalleryRankingRunner.reset() },
+                        onSendGuestbook = onSendGuestbook, guestbookSending = guestbookSending)
+                }
                 return@Column
             }
             is GalleryRankingState.Running -> {
                 ProgressCard(uiColors, s, platform.keepsRunningInBackground)
                 return@Column
             }
-            is GalleryRankingState.Failed -> ErrorCard(uiColors, s.message, onRetry = ::start)
+            is GalleryRankingState.Failed -> if (!s.badInput) ErrorCard(uiColors, s.message, onRetry = ::start)
             GalleryRankingState.Idle -> Unit
         }
 
+        if (state !is GalleryRankingState.Failed || failedInput != null) DescriptionWithHelp("갤러리에서 누가 제일 활발했는지 순위를 만들어요", "gallery-ranking", uiColors)
         SectionLabel("갤러리", uiColors)
         RankingCard(uiColors) {
             OutlinedTextField(
                 value = input,
-                onValueChange = { input = it; inputError = null },
+                onValueChange = {
+                    input = it
+                    inputError = null
+                    if (failedInput != null) GalleryRankingRunner.reset()
+                },
                 label = { Text("갤러리 주소 또는 ID") },
                 placeholder = { Text("gall.dcinside.com/board/lists/?id=…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                supportingText = { Text(inputError ?: "PC·모바일 주소, 갤러리 ID 모두 돼요") },
-                isError = inputError != null,
+                supportingText = { Text(inputError ?: failedInput ?: "PC·모바일 주소, 갤러리 ID 모두 돼요") },
+                isError = inputError != null || failedInput != null,
                 singleLine = true,
+                // 완료 키·Enter로 바로 만든다(만드는 중이면 runner가 무시한다).
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { start() }),
                 colors = dccleanerOutlinedTextFieldColors(uiColors),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -301,14 +373,14 @@ private fun rangeTitle(period: RankingPeriod, range: ClosedRange<LocalDate>, tod
 /** 실제로 세는 날짜. 하루는 날짜가 제목에 있으니 없다. */
 private fun rangeDetail(period: RankingPeriod, range: ClosedRange<LocalDate>): String? =
     if (period == RankingPeriod.DAY) null
-    else "${formatDate(range.start)} (${weekday(range.start)}) – ${formatDate(range.endInclusive)} (${weekday(range.endInclusive)})"
+    else "${formatDate(range.start)} (${weekday(range.start)}) ~ ${formatDate(range.endInclusive)} (${weekday(range.endInclusive)})"
 
-/** 진행 중에 보여 줄 기간: "2023년 11월 15일 (수)", "4월 7일 – 4월 13일 · 주". */
+/** 진행 중에 보여 줄 기간: "2023년 11월 15일 (수)", "4월 7일 ~ 4월 13일 · 주". */
 private fun requestDates(request: GalleryRankingRequest): String {
     val today = LocalDate.now(KST)
     val (start, end) = request.dates.start to request.dates.endInclusive
     return if (start == end) "${yearPrefix(start, today)}${formatDate(start)} (${weekday(start)})"
-    else "${yearPrefix(start, today)}${formatDate(start)} – ${formatDate(end)} · ${request.period.label}"
+    else "${yearPrefix(start, today)}${formatDate(start)} ~ ${formatDate(end)} · ${request.period.label}"
 }
 
 private fun weekday(date: LocalDate) = date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.KOREAN)
@@ -335,7 +407,12 @@ private fun <T> ChoiceRow(options: List<T>, selected: T, label: (T) -> String, u
 @Composable
 private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running, background: String) {
     val progress = state.progress
-    val (title, detail, fraction) = when (progress.stage) {
+    // 건너뛰기를 누른 뒤 결과가 나올 때까지(닉 아이콘 받기) 같은 '댓글 모으는 중'이 남아 눌린 건지 헷갈리지 않게 바로 바꿔 보여 준다.
+    val skipping = progress.skipping && progress.stage == CrawlProgress.Stage.COMMENTS
+    // 댓글을 다 받은 뒤(마무리 중)에는 건너뛸 게 없어 버튼을 숨긴다.
+    val commentsDone = progress.stage == CrawlProgress.Stage.COMMENTS && progress.commentRequestsDone >= progress.commentRequestsTotal
+    val canSkip = progress.stage == CrawlProgress.Stage.COMMENTS && !skipping && !commentsDone
+    val (title, detail, fraction) = if (skipping) Triple("글로만 순위를 만들고 있어요", "결과를 정리하고 있어요", null) else when (progress.stage) {
         CrawlProgress.Stage.RESOLVING -> Triple("갤러리를 확인하고 있어요", "", null)
         CrawlProgress.Stage.POSTS -> if (progress.seeking) Triple("시작 날짜가 있는 페이지를 찾고 있어요", "", null) else Triple(
             "글을 모으고 있어요",
@@ -345,7 +422,9 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
         CrawlProgress.Stage.COMMENTS -> {
             val fraction = if (progress.commentRequestsTotal == 0) 1f
                 else progress.commentRequestsDone.toFloat() / progress.commentRequestsTotal
-            Triple("댓글을 모으고 있어요",
+            // 댓글을 다 받은 뒤엔 닉 아이콘 받기 같은 마무리만 남았다. 꽉 찬 막대는 멈춘 것처럼 보여 움직이는 막대로 둔다.
+            if (commentsDone) Triple("마무리하고 있어요", "글 ${"%,d".format(progress.posts)}개의 댓글을 다 확인했어요", null)
+            else Triple("댓글을 모으고 있어요",
                 "글 ${"%,d".format(progress.posts)}개의 댓글 ${(fraction * 100).toInt()}% 확인", fraction)
         }
     }
@@ -356,7 +435,20 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
         Text(requestDates(state.request), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
         Spacer(Modifier.size(12.dp))
         Text(title, style = MaterialTheme.typography.bodyLarge)
-        if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+        // 세부 줄·남은 시간 줄은 비어 있어도 한 줄씩 자리를 둔다. 늦게 나타나거나 숫자가 늘며 줄이 바뀌어도 아래 버튼이 밀리지 않는다.
+        Text(detail, style = MaterialTheme.typography.bodySmall.tabularNums, color = uiColors.textSecondary,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        // 글·댓글을 모을 때만 이 단계가 끝날 때까지 남은 시간을 어림해 보여 준다. 처음 몇 초는 흔들려 계산 중으로 둔다.
+        // 아직 어림 전이면 숫자처럼 눈에 띄지 않게 회색으로 둔다.
+        // 전체가 아니라 이 단계의 남은 시간이다. 제목이 이미 단계를 말하니 '이 단계'로만 짚는다.
+        val measuring = !skipping && !commentsDone && (progress.stage == CrawlProgress.Stage.COMMENTS ||
+            progress.stage == CrawlProgress.Stage.POSTS && !progress.seeking)
+        val eta = formatEta(progress.etaSeconds)
+        Text(if (!measuring) "" else eta?.let { "이 단계 $it" } ?: "남은 시간 계산 중…", style = MaterialTheme.typography.bodySmall.tabularNums,
+            color = if (eta != null) uiColors.primary else uiColors.textSecondary,
+            fontWeight = if (eta != null) FontWeight.Bold else null,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Spacer(Modifier.size(10.dp))
         val stepLabel = when (progress.stage) {
             CrawlProgress.Stage.RESOLVING -> "1/3"
@@ -373,24 +465,52 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
         }
         Spacer(Modifier.size(12.dp))
         Text(background, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+        // 댓글은 글보다 훨씬 오래 걸려, 기다리기 싫으면 글로만 순위를 만들 수 있다. 모은 댓글은 버려지니 한 번 묻는다.
+        var confirmSkip by remember { mutableStateOf(false) }
+        // 기다리는 대신 고를 수 있는 길이라 취소(회색 테두리)와 구분되게 옅은 파랑으로 둔다.
+        // 댓글 단계에 들어서면 건너뛰기 버튼 자리를 끝까지 둔다(누르거나 댓글을 다 받아 버튼이 사라져도 중단 버튼이 그대로).
+        if (canSkip) Button(
+            onClick = { confirmSkip = true },
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary.copy(alpha = 0.12f), contentColor = uiColors.primary)
+        ) { Text("댓글 건너뛰고 글로만 만들기", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        else if (progress.stage == CrawlProgress.Stage.COMMENTS) Spacer(Modifier.padding(top = 12.dp).height(48.dp))
+        if (confirmSkip && canSkip) AlertDialog(
+            onDismissRequest = { confirmSkip = false },
+            title = { Text("댓글을 건너뛸까요?") },
+            // 얻는 것(덜 기다리는 시간)과 잃는 것(댓글로 세는 값)을 함께 보여 준다. 1분 안쪽이면 얻는 게 없어 앞 문장을 뺀다.
+            text = {
+                val saved = formatEta(progress.etaSeconds)?.takeIf { it.endsWith(" 남았어요") }?.removeSuffix(" 남았어요")
+                Text((saved?.let { "$it 덜 기다려요.\n" } ?: "") +
+                    "글 목록으로 세는 순위·인기글·키워드는 남고,\n댓글 수와 댓글로 세는 순위(시간·댓글·디시콘 등)는 빠져요.")
+            },
+            confirmButton = {
+                Button(onClick = { confirmSkip = false; GalleryRankingRunner.skipComments() }, shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)) { Text("건너뛰기") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSkip = false }) { Text("계속 모으기", color = uiColors.primary) }
+            }
+        )
         // 오래 걸린 수집을 실수로 날리지 않게 한 번 더 묻는다. 그사이 끝나면 이 카드와 함께 창도 닫힌다.
         var confirmCancel by remember { mutableStateOf(false) }
         OutlinedButton(
             onClick = { confirmCancel = true },
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(12.dp)
-        ) { Text("만들기 취소") }
+        ) { Text("만들기 중단") }
         if (confirmCancel) AlertDialog(
             onDismissRequest = { confirmCancel = false },
             // 제목은 휴대폰 폭에서도 한 줄에 들어가게 짧게, 본문은 잃는 양을 숫자로 보여 줘 판단을 돕는다.
-            title = { Text("만들기를 취소할까요?") },
+            title = { Text("만들기를 중단할까요?") },
             text = {
                 Text(if (progress.posts > 0) "지금까지 모은 글 ${"%,d".format(progress.posts)}개가 사라져요.\n다시 만들면 처음부터 모아야 해요."
                     else "지금까지 확인한 내용이 사라져요.\n다시 만들면 처음부터 시작해요.")
             },
             confirmButton = {
                 Button(onClick = GalleryRankingRunner::cancel, shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = uiColors.danger)) { Text("만들기 취소") }
+                    colors = ButtonDefaults.buttonColors(containerColor = uiColors.danger)) { Text("만들기 중단") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmCancel = false }) { Text("계속 만들기", color = uiColors.primary) }
@@ -412,170 +532,507 @@ private fun ErrorCard(uiColors: UiColors, message: String, onRetry: () -> Unit) 
 
 private enum class ResultView(val label: String) { IMAGE("이미지"), TEXT("텍스트") }
 
-/** 결과를 텍스트·이미지 미리보기로 보여 주고, 옵션을 바꾸면 미리보기에 바로 반영한다. 복사·저장은 보고 있는 방식으로 한다. */
+/** 결과 화면에서 아래에서 올라오는 옵션 시트. */
+private enum class ResultSheet { SORTS, DECOR, RULES }
+
+/** 옵션을 고친 뒤 이만큼 손을 멈추면 저장한다. */
+private const val OPTIONS_SAVE_DELAY_MS = 600L
+
+/** 미리보기 상자의 최대 높이. 폰 첫 화면에 미리보기·옵션 요약·저장 버튼이 같이 들어오게 한다. 더 긴 결과는 앞부분만 보이고 눌러서 크게 본다. */
+private val PREVIEW_MAX_HEIGHT = 340.dp
+
+/** 크게 보기에서 그리는 최대 줄 수(저장 픽셀). 첫 장 전체를 보여 주되 메모리(약 27MB)를 넘기지 않게 막는다. */
+private const val LARGE_PREVIEW_ROWS = 8_000
+
+/** 넓은 창(PC)에서 미리보기 그림 폭. 더 넓히면 크게 확대돼 앞부분(갤 요약)만 보인다. */
+private val PREVIEW_MAX_WIDTH = 420.dp
+
+/** 결과 화면 머리의 짧은 날짜: 하루는 그날, 한 달 전체는 "10월", 같은 달 안의 기간은 "10월 5일 - 11일". */
+private fun headerDate(result: GalleryRankingResult): String {
+    val (start, end) = result.dates.start to result.dates.endInclusive
+    val year = yearPrefix(start, LocalDate.now(KST))
+    return when {
+        result.dates.isSingleDay -> result.dateLabel()
+        start.dayOfMonth == 1 && end == start.withDayOfMonth(start.lengthOfMonth()) -> "$year${start.monthValue}월"
+        start.month == end.month && start.year == end.year -> "$year${formatDate(start)} ~ ${end.dayOfMonth}일"
+        else -> result.dateLabel()
+    }
+}
+
+/**
+ * 기준 시트 맨 아래 안내. 줄마다 붙이지 않고 한곳에 모은다: 고를 수 있는 평균·비율 기준의 조건, 댓글을 건너뛰었으면 흐린 기준의 까닭.
+ * 지금 고를 수 없는 기준의 조건은 적지 않는다.
+ */
+private fun sortSheetNotes(available: List<RankingSort>, commentsSkipped: Boolean): List<String> = listOfNotNull(
+    // 개념글은 개념글 탭에 걸려 댓글·조회수가 몰려 뺀다. 받은 댓글 기준 안내를 먼저 둔다.
+    if (listOf(RankingSort.RECEIVED, RankingSort.AVG_REPLIES, RankingSort.AVG_VIEWS).any(available::contains))
+        "총 받은 댓글·글 1개당 받은 댓글·평균 조회수는 개념글은 빼고 세요." +
+            if (commentsSkipped) "" else " 받은 댓글에 내가 단 댓글은 넣지 않아요." else null,
+    minPostsNote(available),
+    if (RankingSort.ANSWER_RATIO in available)
+        "${RankingSort.ANSWER_RATIO.metricName}은 내 글에 남이 단 댓글이 ${MIN_COMMENTS_FOR_ANSWER_RATIO}개 이상인 사람만 순위에 넣어요."
+    else null,
+    if (commentsSkipped) "흐린 기준은 댓글까지 모아야 셀 수 있어요." else null
+)
+
+private val RankingSort.metricName get() = label
+
+private fun extraHint(extra: RankingExtra): String = when (extra) {
+    RankingExtra.COVER -> "이미지 오른쪽 위에 대문 그림"
+    RankingExtra.SUMMARY -> "참여자·글·댓글 수"
+    RankingExtra.AWARDS -> "기준마다 1위"
+    RankingExtra.POPULAR -> "조회수·댓글 많은 글"
+    RankingExtra.KEYWORDS -> "많이 나온 낱말"
+}
+/** 기준 요약 줄. 셋까지는 다 적고, 넘으면 "시간순·글순 외 2개". */
+private fun sortSummary(labels: List<String>): String =
+    if (labels.size <= 3) labels.joinToString("·") else "${labels.take(2).joinToString("·")} 외 ${labels.size - 2}개"
+
+/** 저장을 누른 순간의 옵션. 저장하는 동안 화면에서 옵션을 바꿔도 이 값으로 그린다. */
+private data class SaveOptions(val timeline: Boolean, val perDay: Boolean, val sorts: List<RankingSort>, val extras: List<RankingExtra>)
+
+/**
+ * 결과 화면. 미리보기를 맨 위에, 저장·복사를 바로 아래에 크게 두고, 옵션은 한 줄 요약만 보인다.
+ * 요약 줄을 누르면 아래에서 시트가 올라와 고치고, 고친 값은 미리보기에 바로 반영한다. 복사·저장은 보고 있는 방식으로 한다.
+ */
 @Composable
-private fun DoneCard(uiColors: UiColors, result: GalleryRankingResult, platform: RankingPlatform, onNew: () -> Unit,
+private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform: RankingPlatform, onNew: () -> Unit,
                      onSendGuestbook: (List<String>) -> Unit, guestbookSending: Boolean) {
+    // 대문을 받았어도 그림으로 못 풀면(그림이 아닌 응답 등) 대문이 없는 결과로 본다. 고를 수 있는 항목에서도 빠진다.
+    val cover = remember(loaded) { loaded.cover?.let(platform::decodeImage) }
+    val result = remember(loaded, cover) { if (loaded.cover != null && cover == null) loaded.copy(cover = null) else loaded }
+    // 하루·주·달 모두 이미지부터 보여 준다(사용자 결정). 텍스트는 보고 있는 동안만 기억한다.
     var view by rememberSaveable { mutableStateOf(ResultView.IMAGE) }
-    var topText by rememberSaveable { mutableStateOf(DEFAULT_TOP.toString()) }
+    // 옵션은 지난번에 고른 대로 시작하고, 고칠 때마다 저장한다(새로 만들기·앱을 껐다 켜도 유지).
+    val singleDay = result.dates.isSingleDay
+    var saved by remember { mutableStateOf(platform.options.loadRankingOptions()) }
+    // 고친 옵션은 잠깐 모았다가 화면 밖 스레드에서 한 번에 쓴다(Windows는 값마다 레지스트리에 바로 써서 입력이 버벅인다).
+    // 순위 칸은 지우는 중간값("10"→"1")이 남지 않게 손을 멈춘 뒤의 값을, 비었거나 0이면 화면처럼 기본값을 쓴다.
+    var changed by remember { mutableStateOf(false) }
+    fun keep(options: RankingOptions) {
+        saved = options
+        changed = true
+    }
+    var topText by rememberSaveable { mutableStateOf(saved.top.toString()) }
     // 주·달만: 끄면 기간 총합, 켜면 하루 평균. 텍스트·이미지 공통.
-    var perDay by rememberSaveable { mutableStateOf(false) }
-    var style by rememberSaveable { mutableStateOf(RankingImageStyle.CARD) }
+    var perDay by rememberSaveable { mutableStateOf(saved.perDay) }
     // 하루짜리만 타임라인이 있다.
-    var timeline by rememberSaveable { mutableStateOf(true) }
-    // 결과에 넣을 순서 기준. 기본은 셋 다지만 주·달은 시간순을 끈다(기간 합계 활동시간은 잘 안 쓴다). 하나는 늘 남긴다.
-    var sorts by rememberSaveable { mutableStateOf(if (result.dates.isSingleDay) RankingSort.entries.toList() else listOf(RankingSort.POST, RankingSort.COMMENT)) }
+    var timeline by rememberSaveable { mutableStateOf(saved.timeline) }
+    // 결과에 넣을 순서 기준. 기본은 시간·글·댓글이지만 주·달은 시간순을 끈다(기간 합계 활동시간은 잘 안 쓴다). 하나는 늘 남긴다.
+    // 이 결과에 없는 기준(댓글을 건너뛰면 댓글 기준)은 빼고, 그러다 다 빠지면 기본 기준.
+    var sorts by rememberSaveable { mutableStateOf(
+        saved.sorts(singleDay).filter(result.availableSorts::contains)
+            .ifEmpty { RankingOptions().sorts(singleDay).filter(result.availableSorts::contains) }) }
+    // 순위에 넣을 사람이 없어도(모두 ㅇㅇ 유동) 갤 전체 인기글·키워드는 볼 수 있다.
+    val noUsers = result.byTime.isEmpty()
+    // 대문은 머리 장식이라 그것만 있으면 보여 줄 게 없는 것과 같다.
+    val empty = noUsers && result.availableExtras.none { it != RankingExtra.COVER }
+    // 갤 요약·부문별 1위·인기글·키워드. 기본은 요약·1위만(인기글·키워드는 길어 꺼 둔다). 다 꺼도 된다.
+    // 순위가 비면 보여 줄 게 그것뿐이라 있는 것을 모두 켠다(저장하지 않는다).
+    var extras by rememberSaveable { mutableStateOf(
+        if (noUsers) result.availableExtras else result.availableExtras.filter(saved.extras::contains)) }
+    val toSave = saved.copy(top = rankCountToSave(topText))
+    LaunchedEffect(toSave, changed) {
+        if (!changed) return@LaunchedEffect
+        delay(OPTIONS_SAVE_DELAY_MS)
+        withContext(Dispatchers.IO) { platform.options.saveRankingOptions(toSave) }
+    }
+    // 멈추기 전에 화면을 떠나면(새로 만들기 등) 그 자리에서 마저 쓴다.
+    val latestSave by rememberUpdatedState(if (changed) toSave else null)
+    DisposableEffect(Unit) {
+        onDispose { latestSave?.let { options -> CoroutineScope(Dispatchers.IO).launch { platform.options.saveRankingOptions(options) } } }
+    }
+    var sheet by remember { mutableStateOf<ResultSheet?>(null) }
+    var showLarge by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
+    var savePercent by remember { mutableStateOf(0) }
+    var message by remember { mutableStateOf<ResultNote?>(null) }
     val clipboard = LocalClipboardManager.current
     val measurer = rememberTextMeasurer()
+    // 글자 재기(TextMeasurer)는 두 스레드가 같이 쓰면 글꼴 엔진이 죽는다. 미리보기·크게 보기·저장이 하나씩 그리게 한다.
+    val renderLock = remember { Mutex() }
     val scope = rememberCoroutineScope()
-    val empty = result.byTime.isEmpty()
     val period = !result.dates.isSingleDay
     // 집계는 모든 사람을 해 두고, 몇 위까지 보일지는 여기서 자른다. 비우거나 0이면 기본값.
     val topN = (topText.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_TOP).coerceAtMost(result.byTime.size.coerceAtLeast(1))
-    val shown = remember(result, topN) { result.top(topN) }
+    // 카드 보조 줄의 "N위"는 보이는 값 기준(하루 평균이면 반올림한 값)으로 다시 매긴다. 순위 수로 자르기 전에 매겨야 잘린 사람까지 바르게 센다.
+    val shown = remember(result, topN, perDay) { result.withShownRanks(perDay).top(topN) }
     // 텍스트는 늘 순위마다 그 지표만 적는다(시간순엔 시간, 글순엔 글 수, 댓글순엔 댓글 수).
-    val text = remember(shown, perDay, sorts) { shown.toText(perDay = perDay, metricOnly = true, sorts = sorts) }
+    val text = remember(shown, perDay, sorts, extras) { shown.toText(perDay = perDay, metricOnly = true, sorts = sorts, extras = extras) }
     val icons = remember(result) { result.icons.mapNotNull { (url, bytes) -> platform.decodeIcon(bytes)?.let { url to it } }.toMap() }
-    val imageCount = style.imageCount(shown, sorts)
     // 순위 수와 상관없이 집계된 모든 고닉·반고닉. 유동은 방명록을 받을 수 없어 뺀다.
     val guestbookIds = remember(result) { result.guestbookIds() }
+    // 댓글을 건너뛴 결과는 활동을 반쪽만 알아 타임라인을 그리지 않는다.
+    // 타임라인은 시간순 묶음에만 들어가 시간순을 안 고르면 옵션도 숨긴다.
+    val hasTimeline = view == ResultView.IMAGE && !period && !result.commentsSkipped && RankingSort.TIME in sorts
 
-    // 미리보기는 고른 첫 기준의 첫 장만, 절반 크기로 그린다(긴 이미지를 그대로 띄우면 메모리·텍스처 한도에 걸린다).
-    // 옵션을 바꿔도 새 그림이 나올 때까지 이전 그림을 그대로 둔다. 비우면 높이가 줄어 화면이 위로 튄다.
+    // 미리보기는 앞부분만 그린다. 옵션을 바꿔도 새 그림이 나올 때까지 이전 그림을 그대로 둔다. 비우면 높이가 줄어 화면이 위로 튄다.
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var previewCut by remember { mutableStateOf(false) }
+    var imagePages by remember { mutableStateOf(1) }
     var rendering by remember { mutableStateOf(false) }
-    if (view == ResultView.IMAGE && !empty) LaunchedEffect(shown, style, timeline, perDay, sorts) {
+    // 미리보기 상자가 처음 보여 줄 자리(그림 높이 대비). 첫 순위 묶음이라 1~3위가 바로 보인다.
+    var previewStart by remember { mutableStateOf(0f) }
+    if (view == ResultView.IMAGE && !empty) LaunchedEffect(shown, timeline, perDay, sorts, extras) {
         rendering = true
-        val first = withContext(Dispatchers.Default) {
-            renderRankingImages(shown, sorts.first(), measurer, platform.rankingFont, icons, style, timeline, perDay, sorts).first().halfSize()
-        }
-        preview = first
+        val (image, bitmap) = renderLock.withLock { withContext(Dispatchers.Default) {
+            RankingImage(shown, measurer, platform.rankingFont, icons, cover = cover, timeline = timeline, perDay = perDay, sorts = sorts, extras = extras).let { it to it.preview() }
+        } }
+        previewStart = image.rankStartRow.toFloat() / bitmap.height
+        preview = bitmap
+        previewCut = image.previewCut
+        imagePages = image.pageCount
         rendering = false
     }
 
-    fun saveImages() {
+    // 마지막으로 저장에 성공한 모양. 같은 모양이면 "저장하고 갤로 가기"가 다시 저장하지 않는다(같은 그림이 두 장 생기지 않게).
+    var lastSavedKey by remember(result) { mutableStateOf<Any?>(null) }
+
+    /** [onSaved]가 있으면 저장에 성공한 뒤 부른다("갤에 올리기"). */
+    fun saveImages(onSaved: (() -> Unit)? = null) {
         saving = true
+        savePercent = 0
         message = null
-        // 저장 도중 옵션을 바꿔도 한 묶음이 같은 모양으로 나오게 누른 순간의 값으로 고정한다.
-        val style = style
-        val timeline = timeline
-        val perDay = perDay
-        val sorts = sorts
+        // 저장 도중 옵션을 바꿔도 누른 순간의 모양으로 나오게 고정한다. 배치(키워드 구름 등)는 화면을 멈추지 않게 밖에서 잰다.
+        val (timeline, perDay, sorts, extras) = SaveOptions(timeline, perDay, sorts, extras)
+        val key = listOf(shown, timeline, perDay, sorts, extras, cover)
+        val stamp = result.dates.start.toString().replace("-", "")
+        // 기준·함께 넣기를 달리해 저장해도 서로 덮어쓰지 않게 이름에 넣는다.
+        val name = "갤창랭킹_${result.gallery.id}_${result.period.label}_${stamp}_" +
+            (sorts.map { it.label } + extras.map { it.label }).joinToString("_") { it.replace(" ", "") }
         scope.launch {
+            var pages = 1
             message = runCatching {
-                val stamp = result.dates.start.toString().replace("-", "")
-                // 한 장 그리고 → PNG로 바꾸고 → 저장한 뒤 다음 장. 순위를 길게 잡아도 한 번에 한 장만 메모리에 둔다.
-                // 이름 정렬로 봐도 고른 순서대로 놓이게 기준 앞에 번호를 붙인다(한글 이름순이면 글·댓글·시간이 된다).
-                val images = sorts.asSequence().withIndex().flatMap { (order, sort) ->
-                    val pages = style.pageCount(shown, sort)
-                    renderRankingImages(shown, sort, measurer, platform.rankingFont, icons, style, timeline, perDay, sorts)
-                        .mapIndexed { i, page ->
-                            val part = if (pages > 1) "_${i + 1}" else ""
-                            "갤창랭킹_${result.gallery.id}_${result.period.label}_${stamp}_${order + 1}${sort.label}$part.png" to
-                                platform.encodePng(page)
+                // 화면을 떠나 이 scope가 취소돼도 나눈 장을 끝까지 저장한다(취소되면 앞 장만 남는다).
+                val saved = withContext(NonCancellable) { renderLock.withLock {
+                    val image = withContext(Dispatchers.Default) {
+                        RankingImage(shown, measurer, platform.rankingFont, icons, cover = cover, timeline = timeline, perDay = perDay, sorts = sorts, extras = extras)
+                    }
+                    pages = image.pageCount
+                    (0 until pages).map { page ->
+                        val part = if (pages > 1) "_${page + 1}" else ""
+                        platform.saveImage("$name$part.png") { out ->
+                            image.writePng(out, page, onProgress = { savePercent = (page * 100 + it) / pages })
                         }
-                }
-                withContext(Dispatchers.Default) { platform.saveImages(images) }
-            }.getOrElse { "이미지를 저장하지 못했어요. 다시 시도해 주세요" }
+                    }.last()
+                } }
+                val savedNote = if (pages > 1) "디시에 올릴 수 있게 ${pages}장으로 나눴어요. $saved" else saved
+                ResultNote(if (onSaved != null) "$savedNote. 글쓰기에서 첨부해 주세요" else savedNote)
+            }.getOrElse { ResultNote("이미지를 저장하지 못했어요. 다시 시도해 주세요", failed = true) }
             saving = false
+            if (message?.failed == false) lastSavedKey = key
+            // 저장 중 화면을 떠났으면(새로 만들기 등) 글쓰기를 열지 않는다.
+            if (isActive && message?.failed == false) onSaved?.invoke()
         }
     }
 
-    SectionLabel("결과", uiColors)
-    RankingCard(uiColors) {
-        Text("${result.gallery.name} ${result.title()}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text("${result.dateLabel()} · 글 ${"%,d".format(result.postCount)}개 · 댓글 ${"%,d".format(result.commentCount)}개 집계",
-            style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
-        if (empty) {
-            Text("이 기간에 쓴 글이 없거나 모두 기본 닉(ㅇㅇ) 유동이 쓴 글이에요", color = uiColors.textSecondary,
-                modifier = Modifier.padding(top = 12.dp))
-            return@RankingCard
-        }
-        Spacer(Modifier.size(16.dp))
-        ChoiceRow(ResultView.entries, view, { it.label }, uiColors, check = false) { view = it; message = null }
-
-        // 옵션: 한 묶음 안에 '이름 ─ 조작' 줄로만 둔다.
-        OptionGroup(uiColors) {
-            OptionRow("순위", "최대 ${"%,d".format(result.byTime.size)}위", uiColors, first = true) {
-                RankStepper(topText, topN, max = result.byTime.size, uiColors) { topText = it }
-            }
-            // 셋이 한 줄 오른쪽에 들어가기엔 좁고, 체크 표시가 있어야 여러 개 고르는 줄로 읽혀 이름 아래에 꽉 채워 둔다.
-            HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = uiColors.outline.copy(alpha = 0.35f))
-            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("기준", style = MaterialTheme.typography.bodyLarge)
-                    Text("여러 개 고를 수 있어요", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
-                        modifier = Modifier.padding(start = 8.dp))
+    // 갤에 올리기: 지금 보는 모양을 먼저 저장(이미지)하거나 복사(텍스트)한 뒤 그 갤 글쓰기로 간다.
+    val openGalleryWrite = rememberGalleryWriteOpener()
+    val uploadToGallery: () -> Unit = {
+        when (view) {
+            ResultView.IMAGE -> {
+                val goToGallery = {
+                    platform.showSavedImages()
+                    openGalleryWrite(result.gallery)
                 }
-                MultiChoice(RankingSort.entries, sorts, { it.label }, uiColors) { sort, on ->
-                    sorts = RankingSort.entries.filter { if (it == sort) on else it in sorts }
-                }
+                if (lastSavedKey == listOf(shown, timeline, perDay, sorts, extras, cover)) {
+                    message = ResultNote("방금 저장한 이미지를 글쓰기에서 첨부해 주세요")
+                    goToGallery()
+                } else saveImages(goToGallery)
             }
-            if (period) SwitchRow("하루 평균으로 보기", perDay, uiColors) { perDay = it }
-            if (view == ResultView.IMAGE) {
-                if (!period) SwitchRow("타임라인", timeline, uiColors) { timeline = it }
-                OptionRow("모양", null, uiColors) {
-                    CompactChoice(RankingImageStyle.entries, style, { it.label }, uiColors) { style = it }
-                }
-            }
-        }
-
-        val (actionLabel, action) = when (view) {
-            ResultView.IMAGE -> (if (saving) "저장 중…" else "이미지 ${imageCount}장 저장") to ::saveImages
-            ResultView.TEXT -> "텍스트 복사" to {
+            ResultView.TEXT -> {
                 clipboard.setText(AnnotatedString(text))
-                message = "복사했어요. 붙여 넣어 확인해 주세요"
+                message = ResultNote("복사했어요. 글쓰기에 붙여 넣어 주세요")
+                openGalleryWrite(result.gallery)
             }
         }
+    }
+
+    val imageActionLabel = if (saving) "저장 중… $savePercent%" else if (imagePages > 1) "이미지 ${imagePages}장 저장" else "이미지 저장"
+    // 결과 화면과 크게 보기 창이 같이 쓰는 주 버튼.
+    val (actionLabel, action) = when (view) {
+        ResultView.IMAGE -> imageActionLabel to { saveImages() }
+        ResultView.TEXT -> "텍스트 복사" to {
+            clipboard.setText(AnnotatedString(text))
+            message = ResultNote("복사했어요. 붙여 넣어 확인해 주세요")
+        }
+    }
+
+    // 만든 결과는 저장하지 않으면 사라지니, 새로 만들기 전에 한 번 묻는다. 빈 결과는 잃을 게 없어 바로 넘어간다.
+    var confirmNew by remember { mutableStateOf(false) }
+    RankingCard(uiColors) {
+        // 제목·집계 수는 미리보기 안에 이미 있어 한 줄(날짜 · 갤 이름)만 둔다. 한 줄에 다 안 들어가면 갤 이름을 둘째 줄로 내린다.
+        // '새로 만들기'는 반고닉 글 찾기의 '새로 찾기'와 같은 자리(머리 오른쪽 위)·모양으로 둔다.
+        val date = headerDate(result)
+        var twoLines by remember(result) { mutableStateOf(false) }
+        // 버튼 글자와 제목 줄이 같은 높이에 오게 가운데로 맞춘다.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                if (!twoLines) Text(buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(date) }
+                    withStyle(SpanStyle(color = uiColors.textSecondary)) { append(" · ${result.gallery.name}") }
+                }, style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false,
+                    onTextLayout = { if (it.hasVisualOverflow) twoLines = true })
+                else {
+                    Text(date, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(result.gallery.name, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            TextButton(onClick = { if (empty) onNew() else confirmNew = true }) {
+                Text("새로 만들기", maxLines = 1)
+            }
+        }
+        if (noUsers) {
+            Text("이 기간에 쓴 글이 없거나 모두 기본 닉(ㅇㅇ) 유동이 쓴 글이에요" + if (empty) "" else ". 인기글·키워드는 볼 수 있어요",
+                color = uiColors.textSecondary, modifier = Modifier.padding(top = 12.dp))
+            if (empty) return@RankingCard
+        }
+
+        Spacer(Modifier.size(12.dp))
+        ChoiceRow(ResultView.entries, view, { it.label }, uiColors, check = false) { view = it; message = null }
+        Spacer(Modifier.size(12.dp))
+        PreviewBox(uiColors, onOpen = if (view == ResultView.TEXT || preview != null) { { showLarge = true } } else null,
+            start = if (view == ResultView.IMAGE) previewStart else 0f, startKey = if (view == ResultView.IMAGE) preview else view) {
+            when (view) {
+                ResultView.IMAGE -> {
+                    val image = preview
+                    if (image == null) Box(Modifier.fillMaxWidth().heightIn(min = 200.dp), contentAlignment = Alignment.Center) {
+                        BusyIndicator(color = uiColors.primary)
+                    } else Box(contentAlignment = Alignment.Center) {
+                        Image(image, contentDescription = "이미지 미리보기", contentScale = ContentScale.FillWidth,
+                            alpha = if (rendering) 0.5f else 1f, modifier = Modifier.widthIn(max = PREVIEW_MAX_WIDTH).fillMaxWidth())
+                        if (rendering) BusyIndicator(color = uiColors.primary)
+                    }
+                }
+                ResultView.TEXT -> Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth().padding(14.dp))
+            }
+        }
+        // 미리보기 위를 덮지 않게 안내는 상자 밖 아래에 작게 둔다.
+        val caption = when {
+            view == ResultView.TEXT -> "눌러서 전체 보기 · 복사하면 다 들어가요"
+            preview == null -> null
+            // 상자가 첫 순위부터 보여 주면 그렇다고 알린다(머리·갤 요약은 크게 보기에서).
+            previewCut && previewStart > 0f -> "순위부터 미리보기 · 눌러서 크게 보기"
+            previewCut -> "앞부분 미리보기 · 눌러서 크게 보기"
+            else -> "눌러서 크게 보기"
+        }
+        caption?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        }
+
+        // 옵션은 한 줄씩. 순위는 줄 안에서 바로 바꾸고, 기준·꾸미기는 '지금 값 ›'을 눌러 시트에서 고친다.
+        // 시트와 같은 순서: 함께 넣기 · 순위 안에.
+        val decor = buildList {
+            val shownExtras = extras.filter { view == ResultView.IMAGE || it != RankingExtra.COVER }
+            if (result.availableExtras.any { view == ResultView.IMAGE || it != RankingExtra.COVER })
+                add(if (shownExtras.isEmpty()) "함께 넣기 없음" else shownExtras.joinToString("·") { it.label })
+            if (hasTimeline && timeline) add("타임라인")
+        }
+        OptionGroup(uiColors) {
+            if (!noUsers) {
+                // 순위는 집계된 사람 수까지만 늘릴 수 있다.
+                OptionLine("순위", "집계된 ${"%,d".format(result.byTime.size)}명까지", uiColors, divider = false) {
+                    RankStepper(topText, topN, max = result.byTime.size, uiColors) {
+                        topText = it
+                        changed = true
+                    }
+                }
+                SummaryRow("기준", sortSummary(sorts.map { it.label }), uiColors) { sheet = ResultSheet.SORTS }
+                if (result.commentsSkipped) Text("댓글을 건너뛰어 댓글이 필요한 기준은 빠졌어요", style = MaterialTheme.typography.bodySmall,
+                    color = uiColors.textSecondary, modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp))
+            }
+            // 기간 결과의 숫자를 기간 전체 합으로 볼지 하루 평균으로 볼지. 꾸밈이 아니라 세는 방식이라 따로 둔다.
+            if (period) OptionLine("값 보기", null, uiColors, divider = !noUsers) {
+                // 다른 줄의 ›·+ 끝과 맞춘다.
+                SingleChoiceSegmentedButtonRow(Modifier.padding(end = 8.dp).width(196.dp)) {
+                    listOf(false to "기간 합계", true to "하루 평균").forEachIndexed { i, (value, label) ->
+                        SegmentedButton(
+                            selected = perDay == value, onClick = { perDay = value; keep(saved.copy(perDay = value)) },
+                            shape = SegmentedButtonDefaults.itemShape(i, 2), icon = {},
+                            colors = SegmentedButtonDefaults.colors(activeContainerColor = uiColors.primary.copy(alpha = 0.16f),
+                                activeContentColor = uiColors.primary),
+                            modifier = Modifier.heightIn(max = 40.dp)
+                        ) { Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+                    }
+                }
+            }
+            if (decor.isNotEmpty()) SummaryRow("꾸미기", decor.joinToString(" · "), uiColors, divider = !noUsers || period) {
+                sheet = ResultSheet.DECOR
+            }
+        }
+
         Button(
             onClick = action,
             enabled = !saving,
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 52.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 56.dp),
             colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
-            shape = RoundedCornerShape(12.dp)
-        ) { Text(actionLabel, fontWeight = FontWeight.Bold) }
-        message?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = uiColors.success, modifier = Modifier.padding(top = 8.dp))
+            shape = RoundedCornerShape(14.dp)
+        ) { Text(actionLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+        val note = message?.text ?: if (view == ResultView.IMAGE && imagePages > 1 && !saving) "길어서 디시에 올릴 수 있게 ${imagePages}장으로 나눠 저장해요" else null
+        note?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = message?.color(uiColors) ?: uiColors.textSecondary,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite })
         }
+        OutlinedButton(
+            onClick = uploadToGallery,
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            // 저장(복사)이 먼저라는 걸 이름에 담는다. 저장 다음 단계라 주 색 글자로.
+            Text(if (view == ResultView.IMAGE) "저장하고 갤로 가기" else "복사하고 갤로 가기",
+                color = if (saving) uiColors.textSecondary else uiColors.primary)
+        }
+        // 방명록은 다른 일이라 조금 띄운다.
         if (guestbookIds.isNotEmpty()) OutlinedButton(
             onClick = { onSendGuestbook(guestbookIds) },
             enabled = !guestbookSending,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp)
+            modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
+            shape = RoundedCornerShape(14.dp)
         ) {
             Text(if (guestbookSending) "방명록을 보내는 중이에요. 끝나면 넣을 수 있어요"
-                else "수집된 유저 ${"%,d".format(guestbookIds.size)}명에게 방명록 보내기", textAlign = TextAlign.Center,
+                else "방명록 받는 사람에 넣기 (${"%,d".format(guestbookIds.size)}명)", textAlign = TextAlign.Center,
                 color = if (guestbookSending) uiColors.textSecondary else Color.Unspecified)
         }
+    }
 
-        Text(if (view == ResultView.IMAGE) "미리보기 · ${sorts.first().label}" else "미리보기", style = MaterialTheme.typography.labelMedium,
-            color = uiColors.textSecondary, modifier = Modifier.padding(top = 16.dp, start = 4.dp, bottom = 6.dp))
-        when (view) {
-            ResultView.IMAGE -> {
-                val image = preview
-                if (image == null) Box(Modifier.fillMaxWidth().heightIn(min = 160.dp), contentAlignment = Alignment.Center) {
-                    BusyIndicator(color = uiColors.primary)
-                } else Box(contentAlignment = Alignment.Center) {
-                    Image(image, contentDescription = "${sorts.first().label} 이미지 미리보기", contentScale = ContentScale.FillWidth,
-                        alpha = if (rendering) 0.5f else 1f,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)))
-                    if (rendering) BusyIndicator(color = uiColors.primary)
+    val closeSheet = { sheet = null }
+    when (sheet) {
+        ResultSheet.SORTS -> OptionSheet(uiColors, "기준",
+            "여러 개 고르면 이 목록 순서대로 들어가요", closeSheet, doneLabel = "완료 · ${sorts.size}개") {
+            // 모두 보여 주되, 이 결과에 없는 기준(댓글을 건너뛰면 댓글이 필요한 기준)은 고를 수 없게 흐리게 둔다. 마지막 하나는 끌 수 없다.
+            // 비슷한 기준끼리 묶어 나란히 둔다(예: 총 받은 댓글 옆에 글 1개당 받은 댓글).
+            RankingSort.entries.groupBy { it.group }.forEach { (title, group) ->
+                // 모두 고를 수 없는 묶음은 이름도 흐리게.
+                SheetGroupTitle(title, uiColors, enabled = group.any(result.availableSorts::contains))
+                group.forEach { sort ->
+                    val enabled = sort in result.availableSorts
+                    CheckRow(sort.label, null, sort in sorts, enabled, uiColors) { on ->
+                        if (on || sorts.size > 1) {
+                            sorts = result.availableSorts.filter { if (it == sort) on else it in sorts }
+                            keep(saved.withSorts(singleDay,
+                                mergeChoice(saved.sorts(singleDay), sorts, result.availableSorts, RankingSort.entries)))
+                        }
+                    }
                 }
             }
-            ResultView.TEXT -> Text(
-                text,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
-                    .clip(RoundedCornerShape(12.dp)).background(uiColors.surfaceVariant)
-                    .verticalScroll(rememberScrollState()).padding(12.dp)
-            )
+            Column(Modifier.padding(top = 20.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                sortSheetNotes(result.availableSorts, result.commentsSkipped).forEach { note ->
+                    Text(note, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+                }
+            }
+        }
+        ResultSheet.DECOR -> OptionSheet(uiColors, "꾸미기", "완료하면 미리보기에 보여요", closeSheet) {
+            // 켜고 끄기만 있다: 오른쪽 동그라미 체크.
+            // 함께 넣기: 대문(머리)·요약은 순위 앞, 부문별 1위·인기글·키워드는 순위 뒤에 붙는다(순위가 빨리 나오게). 다 꺼도 된다.
+            // 대문은 이미지에만 들어가 텍스트로 볼 때는 숨긴다.
+            val offered = result.availableExtras.filter { view == ResultView.IMAGE || it != RankingExtra.COVER }
+            val before = setOf(RankingExtra.COVER, RankingExtra.SUMMARY)
+            listOf("함께 넣기 · 순위 앞에" to offered.filter { it in before }, "함께 넣기 · 순위 뒤에" to offered.filterNot { it in before })
+                .forEach { (title, group) ->
+                    if (group.isEmpty()) return@forEach
+                    SheetGroupTitle(title, uiColors)
+                    group.forEach { extra ->
+                        CheckRow(extra.label, extraHint(extra), extra in extras, true, uiColors) { on ->
+                            extras = result.availableExtras.filter { if (it == extra) on else it in extras }
+                            if (!noUsers) keep(saved.copy(extras = mergeChoice(saved.extras, extras, result.availableExtras, RankingExtra.entries)))
+                        }
+                    }
+                }
+            if (hasTimeline) {
+                SheetGroupTitle("순위 안에", uiColors)
+                CheckRow("타임라인", "활동시간 순위에 활동 시간대를 막대로", timeline, true, uiColors) {
+                    timeline = it
+                    keep(saved.copy(timeline = it))
+                }
+            }
+        }
+        // 결과를 보는 사람이 "나는 왜 없지?"를 바로 풀 수 있게 이 결과에 해당하는 것만 묶음별로 보여 준다.
+        ResultSheet.RULES -> OptionSheet(uiColors, "집계 기준", "이 결과를 셀 때 뺀 것들이에요", closeSheet, doneLabel = "확인") {
+            result.countingRules().forEach { (group, rules) ->
+                SheetGroupTitle(group, uiColors)
+                rules.forEach { (title, detail) -> RuleRow(title, detail, uiColors) }
+            }
+        }
+        null -> Unit
+    }
+
+    // 크게 보기: 1~3위·내 닉까지 보이게 첫 장을 길게(최대 LARGE_PREVIEW_ROWS줄) 따로 그린다. 그리는 동안은 작은 미리보기를 흐리게 둔다.
+    // 닫으면 버려 메모리를 돌려준다. 텍스트는 전체를 그대로 보여 준다.
+    var largeStrips by remember { mutableStateOf<List<ImageBitmap>?>(null) }
+    var largeCut by remember { mutableStateOf(false) }
+    if (showLarge && view == ResultView.IMAGE) LaunchedEffect(shown, timeline, perDay, sorts, extras) {
+        val (strips, cut) = renderLock.withLock { withContext(Dispatchers.Default) {
+            RankingImage(shown, measurer, platform.rankingFont, icons, cover = cover, timeline = timeline, perDay = perDay, sorts = sorts, extras = extras)
+                .let { it.previewStrips(LARGE_PREVIEW_ROWS) to it.cutAt(LARGE_PREVIEW_ROWS) }
+        } }
+        largeStrips = strips
+        largeCut = cut
+    }
+    val closeLarge = { showLarge = false; largeStrips = null }
+    val small = preview
+    if (showLarge && (view == ResultView.TEXT || small != null)) Dialog(onDismissRequest = closeLarge, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // 짧은 그림이면 창도 그만큼만 커져 아래에 빈 띠가 남지 않는다.
+        Box(Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.92f), contentAlignment = Alignment.Center) {
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = uiColors.card) { Column {
+                // 제목은 본문 시작선에 맞춘다.
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (view == ResultView.TEXT) "전체 텍스트" else "미리보기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = closeLarge) { Icon(Icons.Filled.Close, contentDescription = "닫기") }
+                }
+                // 아래가 더 있으면 버튼 위를 흐리게 해 알린다.
+                val largeScroll = rememberScrollState()
+                Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                Column(Modifier.fillMaxWidth().verticalScroll(largeScroll)
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val strips = largeStrips
+                    if (view == ResultView.TEXT || small == null) {
+                        Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth())
+                    } else Box(Modifier.widthIn(max = 720.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)), contentAlignment = Alignment.TopCenter) {
+                        if (strips == null) {
+                            Image(small, contentDescription = "이미지 미리보기 크게", contentScale = ContentScale.FillWidth,
+                                alpha = 0.5f, modifier = Modifier.fillMaxWidth())
+                            BusyIndicator(color = uiColors.primary, modifier = Modifier.padding(top = 120.dp))
+                        } else Column {
+                            strips.forEach { strip ->
+                                Image(strip, contentDescription = null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                    // 끝 표시: 그림이 끝났는지(또는 여기서 잘랐는지) 알 수 있게 여백을 두고 한 줄 적는다.
+                    if (view == ResultView.IMAGE && strips != null) Text(if (largeCut) "여기까지 보여요. 저장하면 전체가 나와요" else "이미지 끝",
+                        style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp))
+                }
+                if (largeScroll.canScrollForward) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(36.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, uiColors.card))))
+                }
+                // 크게 보고 바로 저장·복사할 수 있게. 지금 옵션으로 하고 결과 문구는 결과 화면과 같이 쓴다.
+                HorizontalDivider(color = uiColors.outline.copy(alpha = 0.35f))
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Button(onClick = action, enabled = !saving, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary), shape = RoundedCornerShape(14.dp)) {
+                        Text(actionLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    message?.let {
+                        Text(it.text, style = MaterialTheme.typography.bodySmall, color = it.color(uiColors), textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite })
+                    }
+                }
+            } }
         }
     }
-    // 만든 결과는 저장하지 않으면 사라지니, 새로 만들기 전에 한 번 묻는다. 빈 결과는 잃을 게 없어 바로 넘어간다.
-    var confirmNew by remember { mutableStateOf(false) }
-    TextButton(onClick = { if (empty) onNew() else confirmNew = true }, modifier = Modifier.fillMaxWidth()) { Text("다른 갤러리·기간으로 새로 만들기") }
+
+    // 자주 열지 않는 읽기 전용 설명이라 옵션 묶음과 떼어 카드 밖 아래에 둔다(저장 버튼까지의 거리를 건드리지 않게).
+    if (!empty) TextButton(onClick = { sheet = ResultSheet.RULES }, modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(vertical = 4.dp)) {
+        Icon(Icons.Outlined.Info, contentDescription = null, tint = uiColors.textSecondary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.size(6.dp))
+        Text("어떻게 셌나요?", color = uiColors.textSecondary)
+    }
     if (confirmNew) AlertDialog(
         onDismissRequest = { confirmNew = false },
         title = { Text("새로 만들까요?") },
@@ -589,31 +1046,118 @@ private fun DoneCard(uiColors: UiColors, result: GalleryRankingResult, platform:
     )
 }
 
+/**
+ * 미리보기 상자. [PREVIEW_MAX_HEIGHT]까지만 보이고, 아래가 더 있으면 흐려지게 해 알린다. [onOpen]이 있으면 눌러 크게 본다.
+ * 안에서 따로 밀리지 않는다: 상자 위에서 밀면 화면 전체가 밀린다(스크롤 안의 스크롤은 손가락이 갇힌다). 전체는 크게 보기에서.
+ * [startKey]가 바뀔 때마다 내용 높이의 [start] 비율 자리를 보여 준다.
+ */
+@Composable
+private fun PreviewBox(uiColors: UiColors, onOpen: (() -> Unit)?, start: Float, startKey: Any?, content: @Composable () -> Unit) {
+    val scroll = rememberScrollState()
+    var contentHeight by remember { mutableStateOf(0) }
+    LaunchedEffect(startKey, contentHeight) { if (contentHeight > 0) scroll.scrollTo((contentHeight * start).toInt()) }
+    // 얇은 테두리: 다크에서 검은 이미지가 카드 바탕과 섞이지 않게.
+    Box(Modifier.fillMaxWidth().heightIn(max = PREVIEW_MAX_HEIGHT).clip(RoundedCornerShape(14.dp)).background(uiColors.surfaceVariant)
+        .border(1.dp, uiColors.outline.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+        .then(if (onOpen != null) Modifier.clickable(onClickLabel = "미리보기 크게 보기", onClick = onOpen) else Modifier)) {
+        // 넓은 창에서도 이미지를 키우지 않고 가운데 둔다(흐려지지 않게).
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll, enabled = false).onSizeChanged { contentHeight = it.height },
+            horizontalAlignment = Alignment.CenterHorizontally) { content() }
+        if (scroll.canScrollForward) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(36.dp)
+            .background(Brush.verticalGradient(listOf(Color.Transparent, uiColors.surfaceVariant))))
+    }
+}
+
 @Composable
 private fun OptionGroup(uiColors: UiColors, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(14.dp)).background(uiColors.surfaceVariant), content = content)
 }
 
-/** 옵션 한 줄: 왼쪽 이름(옆에 흐린 보조 글자), 오른쪽 조작. 첫 줄이 아니면 위에 얇은 선. */
+/** 옵션 요약 한 줄: 왼쪽 이름, 오른쪽 지금 값과 ›. 줄 전체를 누르면 시트가 열린다. */
 @Composable
-private fun OptionRow(title: String, hint: String?, uiColors: UiColors, first: Boolean = false, modifier: Modifier = Modifier,
-                      control: @Composable () -> Unit) {
-    if (!first) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = uiColors.outline.copy(alpha = 0.35f))
-    Row(modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 6.dp),
+private fun SummaryRow(title: String, value: String, uiColors: UiColors, divider: Boolean = true, onClick: () -> Unit) {
+    if (divider) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = uiColors.outline.copy(alpha = 0.35f))
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "$title 바꾸기", role = Role.Button, onClick = onClick)
+        .heightIn(min = 52.dp).padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.bodyLarge)
-        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
-            modifier = Modifier.padding(start = 8.dp))
-        Spacer(Modifier.weight(1f))
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 12.dp))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = uiColors.textSecondary)
+    }
+}
+
+/** 옵션 한 줄: 왼쪽 이름(옆에 흐린 보조 글자), 오른쪽에 바로 바꾸는 조작. */
+@Composable
+private fun OptionLine(title: String, hint: String?, uiColors: UiColors, divider: Boolean, control: @Composable () -> Unit) {
+    if (divider) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = uiColors.outline.copy(alpha = 0.35f))
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        // 좁은 폭(360dp)에서 안내가 오른쪽 버튼을 밀어내지 않게 남는 폭 안에서 어절 단위로 줄을 바꾼다.
+        Box(Modifier.weight(1f)) {
+            if (hint != null) Text(hint.keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
+                modifier = Modifier.padding(start = 8.dp, end = 4.dp))
+        }
         control()
     }
 }
 
-/** 줄 전체를 눌러도 켜고 끈다. */
+/** 옵션을 고치는 시트. 고친 값은 바로 반영되고 완료는 닫기만 한다. 끌기는 다른 시트처럼 끈다(sheetHeight 설명). */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SwitchRow(title: String, checked: Boolean, uiColors: UiColors, onChange: (Boolean) -> Unit) {
-    OptionRow(title, null, uiColors, modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange)) {
-        Switch(checked = checked, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = uiColors.primary))
+private fun OptionSheet(uiColors: UiColors, title: String, subtitle: String, onClose: () -> Unit, doneLabel: String = "완료",
+                        content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetGesturesEnabled = false, dragHandle = SheetTopSpacer, containerColor = uiColors.card) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Column(Modifier.padding(horizontal = 20.dp)) { SheetHeader(title, subtitle, onClose) }
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp), content = content)
+            // 공통 SheetDoneBar와 같은 모양에 버튼 글자만 바꿀 수 있게(기준 시트는 고른 개수를 함께 보여 준다).
+            HorizontalDivider(color = uiColors.outline)
+            Button(onClick = onClose, shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).heightIn(min = 52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)) { Text(doneLabel) }
+        }
+    }
+}
+
+/** 집계 기준 한 줄: 무엇을(굵게) · 왜·어디서(회색). 누를 것이 없어 체크·화살표를 두지 않는다. */
+@Composable
+private fun RuleRow(title: String, detail: String, uiColors: UiColors) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+        Text(detail, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
+    }
+}
+
+@Composable
+private fun SheetGroupTitle(text: String, uiColors: UiColors, enabled: Boolean = true) {
+    Text(text, style = MaterialTheme.typography.labelLarge, color = uiColors.textSecondary.copy(alpha = if (enabled) 1f else 0.38f),
+        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+}
+
+/** 체크로 켜고 끄는 줄. 줄 전체를 눌러도 된다. [enabled]가 아니면 흐리게 두고 못 누른다. */
+@Composable
+private fun CheckRow(title: String, hint: String?, checked: Boolean, enabled: Boolean, uiColors: UiColors, onChange: (Boolean) -> Unit) {
+    val alpha = if (enabled) 1f else 0.38f
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)
+        .heightIn(min = 52.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = if (checked) FontWeight.SemiBold else null,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
+            // 못 고르는 까닭은 읽혀야 하니 흐리게 하지 않는다(보조 회색 그대로, 대비 4.5:1 이상).
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+        }
+        Box(Modifier.size(24.dp).clip(CircleShape)
+            .then(if (checked) Modifier.background(uiColors.primary)
+                else Modifier.border(1.5.dp, uiColors.textSecondary.copy(alpha = 0.6f * alpha), CircleShape)),
+            contentAlignment = Alignment.Center) {
+            if (checked) Icon(Icons.Filled.Check, contentDescription = null, tint = uiColors.card, modifier = Modifier.size(16.dp))
+        }
     }
 }
 
@@ -622,6 +1166,9 @@ private fun SwitchRow(title: String, checked: Boolean, uiColors: UiColors, onCha
 private fun RankStepper(text: String, value: Int, max: Int, uiColors: UiColors, onChange: (String) -> Unit) {
     val previous = previousRankStep(value)
     val next = nextRankStep(value).coerceAtMost(max.coerceAtLeast(1))
+    val focusManager = LocalFocusManager.current
+    // 처음 그릴 때(포커스 없음)는 고치지 않는다. 저장해 둔 순위 수가 이번 결과의 인원보다 커도 옵션은 그대로 둔다.
+    var focused by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = { previous?.let { onChange(it.toString()) } }, enabled = previous != null) {
             Icon(Icons.Filled.Remove, contentDescription = previous?.let { "${it}위로 줄이기" } ?: "순위 줄이기")
@@ -634,58 +1181,17 @@ private fun RankStepper(text: String, value: Int, max: Int, uiColors: UiColors, 
                 fontWeight = FontWeight.Bold, textAlign = TextAlign.Center),
             cursorBrush = SolidColor(uiColors.primary),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-            modifier = Modifier.width(48.dp)
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            // 회색 옵션 묶음 안에서 고쳐 쓸 수 있는 칸으로 보이게 카드색 바탕을 깐다.
+            modifier = Modifier.onFocusChanged {
+                if (focused && !it.isFocused) rankTextOnBlur(text, max).takeIf { fixed -> fixed != text }?.let(onChange)
+                focused = it.isFocused
+            }.width(52.dp).clip(RoundedCornerShape(8.dp)).background(uiColors.card).padding(vertical = 6.dp)
         )
         IconButton(onClick = { onChange(next.toString()) }, enabled = value < max) {
             Icon(Icons.Filled.Add, contentDescription = if (value < max) "${next}위로 늘리기" else "순위 늘리기")
         }
     }
-}
-
-/** 옵션 줄 오른쪽에 들어가는 작은 선택. 체크 표시 없이 색으로만 구분한다. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun <T> CompactChoice(options: List<T>, selected: T, label: (T) -> String, uiColors: UiColors, onSelect: (T) -> Unit) {
-    SingleChoiceSegmentedButtonRow {
-        options.forEachIndexed { index, option ->
-            SegmentedButton(
-                selected = selected == option,
-                onClick = { onSelect(option) },
-                shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                icon = {},
-                colors = SegmentedButtonDefaults.colors(activeContainerColor = uiColors.primary.copy(alpha = 0.16f),
-                    activeContentColor = uiColors.primary),
-                modifier = Modifier.heightIn(max = 40.dp)
-            ) { Text(label(option), style = MaterialTheme.typography.labelLarge) }
-        }
-    }
-}
-
-/** 여러 개 고르는 [ChoiceRow]. 마지막 하나는 끌 수 없다. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun <T> MultiChoice(options: List<T>, selected: List<T>, label: (T) -> String, uiColors: UiColors, onToggle: (T, Boolean) -> Unit) {
-    MultiChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        options.forEachIndexed { index, option ->
-            val checked = option in selected
-            SegmentedButton(
-                checked = checked,
-                onCheckedChange = { if (it || selected.size > 1) onToggle(option, it) },
-                shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                icon = { SegmentedButtonDefaults.Icon(checked) },
-                colors = SegmentedButtonDefaults.colors(activeContainerColor = uiColors.primary.copy(alpha = 0.16f),
-                    activeContentColor = uiColors.primary),
-                modifier = Modifier.heightIn(max = 40.dp)
-            ) { Text(label(option), style = MaterialTheme.typography.labelLarge) }
-        }
-    }
-}
-
-/** 미리보기용으로 가로세로 절반으로 줄인다. */
-private fun ImageBitmap.halfSize(): ImageBitmap {
-    val small = ImageBitmap(width / 2, height / 2)
-    Canvas(small).drawImageRect(this, dstSize = IntSize(small.width, small.height), paint = Paint().apply { filterQuality = FilterQuality.Medium })
-    return small
 }
 
 /** DatePicker는 UTC 자정 밀리초를 쓴다. 오늘보다 뒤의 날은 고를 수 없다. */

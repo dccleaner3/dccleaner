@@ -18,7 +18,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.dccleaner.app.ui.theme.tabularNums
 import com.dccleaner.app.model.deleteLogDisplayText
 import com.dccleaner.app.model.isDeleteProgressLog
 import com.dccleaner.app.model.isGuestbookRunLogCompletion
@@ -40,8 +42,12 @@ internal fun DeleteLogLine(
     log: String,
     showProgress: Boolean,
     separateFromPrevious: Boolean = false,
-    color: Color = MaterialTheme.colorScheme.onSurfaceVariant
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    /** true면 한 줄로 두고 넘치면 말줄임한다(진행 카드의 지금 상태 줄: 로그가 바뀌어도 높이가 그대로). */
+    singleLine: Boolean = false
 ) {
+    val maxLines = if (singleLine) 1 else Int.MAX_VALUE
+    val style = if (singleLine) MaterialTheme.typography.bodySmall.tabularNums else MaterialTheme.typography.bodySmall
     val displayText = log.deleteLogDisplayText()
     val isActiveProgress = showProgress && log.isDeleteProgressLog()
 
@@ -70,7 +76,7 @@ internal fun DeleteLogLine(
             if (timestamp.isNotEmpty()) {
                 Text(
                     text = timestamp,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = style,
                     color = color,
                     maxLines = 1,
                     softWrap = false
@@ -82,15 +88,19 @@ internal fun DeleteLogLine(
             Text(
                 text = message,
                 modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                color = color
+                style = style,
+                color = color,
+                maxLines = maxLines,
+                softWrap = !singleLine, overflow = TextOverflow.Ellipsis
             )
         } else {
             Text(
                 text = displayText,
                 modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                color = color
+                style = style,
+                color = color,
+                maxLines = maxLines,
+                softWrap = !singleLine, overflow = TextOverflow.Ellipsis
             )
         }
     }

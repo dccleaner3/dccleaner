@@ -2,20 +2,21 @@ package com.dccleaner.app.ui.ranking
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.platform.Font
 import com.dccleaner.app.ranking.clearEdgeBackground
 import com.dccleaner.app.ranking.rankingFontBytes
+import com.dccleaner.app.ranking.writeFileSafely
+import com.dccleaner.app.ui.screen.KeyValueStore
+import com.dccleaner.app.ui.screen.desktopRankingOptionsStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.skia.EncodedImageFormat
-import org.jetbrains.skia.Image
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.OutputStream
 import javax.imageio.ImageIO
 
 @Composable
@@ -26,8 +27,7 @@ private object DesktopRankingPlatform : RankingPlatform {
 
     override fun onStarted() = Unit
 
-    override fun encodePng(image: ImageBitmap): ByteArray =
-        requireNotNull(Image.makeFromBitmap(image.asSkiaBitmap()).encodeToData(EncodedImageFormat.PNG)).bytes
+    override val options: KeyValueStore by lazy { desktopRankingOptionsStorage() }
 
     override val rankingFont: FontFamily by lazy {
         FontFamily(Font("DCCleanerRanking-Medium", rankingFontBytes(), FontWeight.Medium))
@@ -41,15 +41,24 @@ private object DesktopRankingPlatform : RankingPlatform {
         return BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB).apply { setRGB(0, 0, w, h, pixels, 0, w) }.toComposeImageBitmap()
     }
 
-    override suspend fun saveImages(images: Sequence<Pair<String, ByteArray>>): String = withContext(Dispatchers.IO) {
+    override fun decodeImage(bytes: ByteArray): ImageBitmap? =
+        runCatching { ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap() }.getOrNull()
+
+    private val saveDir: File get() {
         val home = File(System.getProperty("user.home"))
         val downloads = File(home, "Downloads").takeIf(File::isDirectory) ?: home
-        val dir = File(downloads, "DCCleaner 갤창랭킹").apply { mkdirs() }
-        // 수정한 날짜로 늘어놓아도 같은 초에 묶여 섞이지 않게 1초씩 벌린다.
-        val start = System.currentTimeMillis()
-        val count = images.onEachIndexed { i, (name, bytes) ->
-            File(dir, name).apply { writeBytes(bytes) }.setLastModified(start + i * 1_000L)
-        }.count()
-        "${dir.absolutePath}에 ${count}장 저장했어요"
+        return File(downloads, "DCCleaner 갤창랭킹")
+    }
+
+    override suspend fun saveImage(name: String, write: (OutputStream) -> Unit): String = withContext(Dispatchers.IO) {
+        val dir = saveDir.apply { mkdirs() }
+        writeFileSafely(File(dir, name), write)
+        "${dir.absolutePath}에 저장했어요"
+    }
+
+    // 브라우저 첨부 창에서 찾기 쉽게 저장 폴더를 연다. 파일 탐색기가 늦게 떠도 화면을 막지 않게 따로 돈다.
+    override fun showSavedImages() {
+        val dir = saveDir
+        Thread { runCatching { if (dir.isDirectory) java.awt.Desktop.getDesktop().open(dir) } }.apply { isDaemon = true }.start()
     }
 }

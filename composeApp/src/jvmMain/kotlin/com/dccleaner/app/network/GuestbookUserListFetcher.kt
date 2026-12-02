@@ -11,7 +11,7 @@ object GuestbookUserListFetcher {
         val uri = URI(url.trim())
         val scheme = uri.scheme?.lowercase()
         require(scheme == "https" || scheme == "http") {
-            "http 또는 https 링크만 사용할 수 있습니다."
+            "http 또는 https 링크만 사용할 수 있어요."
         }
 
         val connection = uri.toURL().openConnection() as HttpURLConnection
@@ -22,11 +22,11 @@ object GuestbookUserListFetcher {
 
         try {
             if (connection.responseCode !in 200..299) {
-                error("유저 리스트를 불러오지 못했습니다. (${connection.responseCode})")
+                error("유저 리스트를 불러오지 못했어요. (${connection.responseCode})")
             }
             val response = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             extractUserListText(response).takeIf { it.isNotBlank() }
-                ?: error("링크에서 유저 ID를 찾지 못했습니다.")
+                ?: error("링크에서 유저 ID를 찾지 못했어요.")
         } finally {
             connection.disconnect()
         }

@@ -32,11 +32,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 
 @Composable
-fun TaskProgressDialog(content: @Composable () -> Unit) {
+fun TaskProgressDialog(
+    /** 있으면 안드로이드 뒤로 가기(PC Esc)가 이것을 부른다(진행 창의 X와 같게). 없으면 막는다. */
+    onBack: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
     Dialog(
-        onDismissRequest = {},
+        onDismissRequest = { onBack?.invoke() },
         properties = DialogProperties(
-            dismissOnBackPress = false,
+            dismissOnBackPress = onBack != null,
             dismissOnClickOutside = false,
             usePlatformDefaultWidth = false
         ),

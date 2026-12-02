@@ -21,4 +21,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "dccleaner"
 include(":composeApp")
+include(":re2j")
 include(":app")

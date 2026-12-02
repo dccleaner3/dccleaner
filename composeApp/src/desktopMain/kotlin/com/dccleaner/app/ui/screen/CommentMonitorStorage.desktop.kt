@@ -15,3 +15,7 @@ private class JavaPreferencesStore(private val prefs: Preferences) : KeyValueSto
 
 fun desktopCommentMonitorStorage(): KeyValueStore =
     JavaPreferencesStore(Preferences.userRoot().node("com/dccleaner/app/desktop").node("comment_cleaner"))
+
+/** 갤창랭킹 결과 옵션(기준·순위 수·함께 넣기 등). */
+fun desktopRankingOptionsStorage(): KeyValueStore =
+    JavaPreferencesStore(Preferences.userRoot().node("com/dccleaner/app/desktop").node("gallery_ranking"))

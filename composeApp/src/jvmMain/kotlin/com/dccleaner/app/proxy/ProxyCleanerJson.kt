@@ -5,6 +5,7 @@ import com.dccleaner.app.model.CreditPurchase
 import com.dccleaner.app.model.ProxyCleanerException
 import com.dccleaner.app.model.ProxyJob
 import com.dccleaner.app.model.ProxyJobConfig
+import com.dccleaner.app.model.RestrictedGallery
 import com.dccleaner.app.model.proxyJobMessage
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -22,10 +23,12 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-internal const val JOB_COLUMNS =
+/** failed_count가 생기기 전(20261122_failed_count.sql 적용 전) 서버에도 있는 열. */
+internal const val JOB_COLUMNS_WITHOUT_FAILED =
     "id,status,delete_type,reserved_count,deleted_count,skipped_count,progress,galleries_done,galleries_total," +
         "current_gallery,speed_per_hour,recent_speed_per_hour,eta_seconds,status_message," +
-        "cancel_requested,error,consumed_count,heartbeat_at,gallery_processed,gallery_total,config"
+        "cancel_requested,error,consumed_count,heartbeat_at,gallery_processed,gallery_total,restricted_pending,config"
+internal const val JOB_COLUMNS = "$JOB_COLUMNS_WITHOUT_FAILED,failed_count"
 
 internal fun ProxyJobConfig.toJson(): JsonObject = buildJsonObject {
     put("galleries", JsonArray(galleries.map(::JsonPrimitive)))
@@ -41,12 +44,18 @@ internal fun ProxyJobConfig.toJson(): JsonObject = buildJsonObject {
     put("post_content_regex", postContentRegex)
     put("comment_content_filter_enabled", commentContentFilterEnabled)
     put("comment_content_regex", commentContentRegex)
+    // "맞지 않는 것만 지우기"는 그 정규식 조건이 켜졌고 켰을 때만 보낸다(예전 서버는 모르는 키를 거절한다). 2단계는 서버가 물려받는다.
+    if (postContentFilterEnabled && postContentRegexNegate) put("post_content_regex_negate", true)
+    if (commentContentFilterEnabled && commentContentRegexNegate) put("comment_content_regex_negate", true)
     put("my_post_filter_enabled", myPostFilterEnabled)
     put("dccon_only_filter_enabled", dcconOnlyFilterEnabled)
     put("date_filter_enabled", dateFilterEnabled)
     put("min_post_age_days", minPostAgeDays)
+    // 켰을 때만 보낸다. 이 키를 모르는 예전 서버는 모르는 키를 거절하므로, 끈 작업까지 막히지 않게 한다.
+    if (dateRecentOnly) put("date_recent_only", true)
     put("excluded_post_numbers", JsonArray(excludedPostNumbers.map(::JsonPrimitive)))
     put("record_guestbook_log", recordGuestbookLog)
+    if (restrictedPostNumbers.isNotEmpty()) put("restricted_post_numbers", JsonArray(restrictedPostNumbers.map(::JsonPrimitive)))
     // 이어 삭제일 때만 넣는다. 예전 서버·앱과 같은 모양을 유지하려고 없으면 키도 없다.
     followUp?.let { next ->
         put("follow_up", buildJsonObject {
@@ -56,6 +65,8 @@ internal fun ProxyJobConfig.toJson(): JsonObject = buildJsonObject {
             put("delete_newest_first", false)
             put("date_filter_enabled", next.dateFilterEnabled)
             put("min_post_age_days", next.minPostAgeDays)
+            // 서버는 2단계에 값이 없으면 1단계 값을 물려받는다. 어느 단계든 켜져 있으면 2단계 값을 분명히 적는다.
+            if (dateRecentOnly || next.dateRecentOnly) put("date_recent_only", next.dateRecentOnly)
         })
     }
 }
@@ -70,6 +81,8 @@ internal fun JsonObject.toProxyJob(): ProxyJob = ProxyJob(
     },
     deletedCount = long("deleted_count").toInt(),
     skippedCount = long("skipped_count").toInt(),
+    // 예전 서버는 열이 없어 0(건너뜀이 모두 '남김'으로 보인다).
+    failedCount = long("failed_count").toInt(),
     progress = (this["progress"].primitiveOrNull()?.doubleOrNull ?: 0.0).toFloat().coerceIn(0f, 1f),
     galleriesDone = long("galleries_done").toInt(),
     galleriesTotal = long("galleries_total").toInt(),
@@ -89,7 +102,14 @@ internal fun JsonObject.toProxyJob(): ProxyJob = ProxyJob(
     phaseIndex = phaseOf("phase_index"),
     phaseCount = phaseOf("phase_count"),
     nextDeleteType = (this["config"] as? JsonObject)?.get("follow_up")?.let { it as? JsonObject }
-        ?.get("delete_type").primitiveOrNull()?.contentOrNull?.takeIf { it == "posting" || it == "comment" }
+        ?.get("delete_type").primitiveOrNull()?.contentOrNull?.takeIf { it == "posting" || it == "comment" },
+    // 러너가 쓰는 [{"key","name","posts"}]. 모양이 틀린 항목은 버린다(진행 표시는 막지 않는다).
+    restrictedPending = (this["restricted_pending"] as? JsonArray).orEmpty().mapNotNull { item ->
+        val gallery = item as? JsonObject ?: return@mapNotNull null
+        val key = gallery.string("key").takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val posts = (gallery["posts"] as? JsonArray).orEmpty().mapNotNull { it.primitiveOrNull()?.contentOrNull }
+        RestrictedGallery(key, gallery.string("name").ifBlank { key }, posts).takeIf { posts.isNotEmpty() }
+    }
 )
 
 /**
@@ -118,7 +138,9 @@ internal fun JsonObject.toCreditPurchase(): CreditPurchase {
     if (requested !in 1..Int.MAX_VALUE.toLong() || credited < requested || amount !in 1..Int.MAX_VALUE.toLong() ||
         string("id").isBlank() || string("pricing_version").isBlank()) invalidResponse()
     val code = this["code"].primitiveOrNull()?.contentOrNull?.takeIf { CHARGE_CODE.matches(it) }
-    return CreditPurchase(string("id"), requested.toInt(), credited, amount.toInt(), string("pricing_version"), code)
+    val expiresAt = this["expires_at"].primitiveOrNull()?.contentOrNull
+        ?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+    return CreditPurchase(string("id"), requested.toInt(), credited, amount.toInt(), string("pricing_version"), code, expiresAt)
 }
 
 internal fun JsonObject.requiredInteger(key: String): Long =

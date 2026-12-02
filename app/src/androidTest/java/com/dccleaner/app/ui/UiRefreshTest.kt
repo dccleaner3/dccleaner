@@ -76,66 +76,6 @@ class UiRefreshTest {
         screenshot("ui-profile-fallback")
     }
 
-    @Test fun proxyBenefitsAreVisibleBeforeQuoteInputs() {
-        var openedUrl = ""
-        var setupOpens = 0
-        var showSetup by mutableStateOf(false)
-        compose.setContent {
-            CompositionLocalProvider(androidx.compose.ui.platform.LocalUriHandler provides object : androidx.compose.ui.platform.UriHandler {
-                override fun openUri(uri: String) { openedUrl = uri }
-            }) {
-            DccleanerTheme(darkTheme = false) {
-                com.dccleaner.app.ui.dialog.ProxyCleanerQuoteDialog(
-                    uiColors = dccleanerUiColors(false), initialPostCount = 5000, initialCommentCount = 1000,
-                    gallList = mapOf("test" to "테스트 갤러리"), selectedGalleries = listOf("test"),
-                    onOpenTwoCaptchaSetup = { setupOpens++; showSetup = true }, onDismiss = {})
-                if (showSetup) {
-                    com.dccleaner.app.ui.cleaner.TwoCaptchaSetupDialog(
-                        uiColors = dccleanerUiColors(false), twocaptchaKey = "",
-                        onTwocaptchaKeyChange = {}, isTwocaptchaValid = null,
-                        onTwocaptchaValidChange = {}, isCheckingTwocaptcha = false,
-                        onIsCheckingTwocaptchaChange = {}, coroutine = rememberCoroutineScope(),
-                        snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() },
-                        onValidateTwocaptchaKey = { false }, onOpenAutoCaptchaGuide = {},
-                        onDismiss = { showSetup = false })
-                }
-            }
-            }
-        }
-        compose.onNodeWithText("캡차는 알아서 자동 해결").assertIsDisplayed()
-        compose.onNodeWithText("앱을 끄고, 삭제는 맡기세요").assertIsDisplayed()
-        screenshot("ui-proxy-benefits")
-        compose.onNodeWithText("시간·비용 비교하기 ↓").performClick()
-        compose.waitForIdle()
-        screenshot("ui-proxy-quote")
-        compose.onNodeWithText("예상 소요 시간").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("3시간 30분").assertIsDisplayed()
-        compose.onNodeWithText("결제금액").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("4,500원").performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText("2Captcha") and hasClickAction()).performScrollTo().assertIsDisplayed().performClick()
-        compose.onNodeWithText("3시간 30분").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("결제금액").assertExists()
-        compose.onNodeWithText("2Captcha 사용료", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("앱을 끄고 진행").performScrollTo().assert(
-            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "더 유리한 조건"))
-        compose.onNodeWithText("필요 없음").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("앱에서 직접 실행").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("진행 방법 선택").performScrollTo().assertIsDisplayed()
-        repeat(3) {
-            if (compose.onAllNodesWithText("시간·비용 비교하기 ↓").fetchSemanticsNodes().isNotEmpty()) {
-                compose.onNodeWithText("시간·비용 비교하기 ↓").performClick()
-                compose.waitForIdle()
-            }
-        }
-        screenshot("ui-proxy-before-setup")
-        compose.onNodeWithText("2Captcha 설정하기").assertIsDisplayed().performClick()
-        compose.runOnIdle { assertEquals(1, setupOpens); assertEquals("", openedUrl) }
-        compose.onNodeWithText("2Captcha 키 얻기").assertIsDisplayed()
-        screenshot("ui-two-captcha-setup")
-        compose.onNodeWithContentDescription("비교로 돌아가기").performClick()
-        compose.onNodeWithText("삭제 방법 비교").assertIsDisplayed()
-    }
-
     @Test fun cleanerActionsFollowSetupAndRemainReachableForBothTypes() {
         var deleteClicks = 0
         var proxyClicks = 0
@@ -151,7 +91,6 @@ class UiRefreshTest {
                         commentGallList = mapOf("test" to "테스트 갤러리"),
                         deleteType = deleteType,
                         onDeleteTypeChange = { deleteType = it },
-                        isTwocaptchaValid = null,
                         onShowDeleteDialog = { deleteClicks++ },
                         selectedGallList = listOf("test"),
                         onSelectedGallListChange = {},
@@ -171,6 +110,8 @@ class UiRefreshTest {
                         onPostContentFilterEnabledChange = {},
                         postContentRegex = "",
                         onPostContentRegexChange = {},
+                        postContentRegexNegate = false,
+                        onPostContentRegexNegateChange = {},
                         myPostFilterEnabled = false,
                         onMyPostFilterEnabledChange = {},
                         dcconOnlyFilterEnabled = false,
@@ -179,6 +120,8 @@ class UiRefreshTest {
                         onCommentContentFilterEnabledChange = {},
                         commentContentRegex = "",
                         onCommentContentRegexChange = {},
+                        commentContentRegexNegate = false,
+                        onCommentContentRegexNegateChange = {},
                         dateFilterEnabled = false,
                         onDateFilterEnabledChange = {},
                         deleteNewestFirst = newestFirst,
@@ -187,9 +130,15 @@ class UiRefreshTest {
                         onDeleteQuestionPostsChange = {},
                         minPostAgeDaysToDelete = "",
                         onMinPostAgeDaysToDeleteChange = {},
+                        dateRecentOnly = false,
+                        onDateRecentOnlyChange = {},
                         recordGuestbookLog = false,
                         onRecordGuestbookLogChange = {},
-                        onOpenProxyCleaner = { proxyClicks++ },
+                        methodPicker = {
+                            com.dccleaner.app.ui.cleaner.DeleteMethodPicker(dccleanerUiColors(false),
+                                com.dccleaner.app.ui.cleaner.DeleteMethod.GENERAL, fastPrice = "11,200원", fastSpeed = "×5",
+                                onPick = { proxyClicks++ })
+                        },
                     )
                 }
             }
@@ -213,8 +162,8 @@ class UiRefreshTest {
             compose.runOnIdle { assertEquals(type == "posting", newestFirst) }
             compose.onNodeWithText("완료").performClick()
             compose.onNodeWithText("삭제 시작").performScrollTo().assertHasClickAction().performClick()
-            compose.onNodeWithText("더 빠르고 편하게 · 초고속 삭제").assertDoesNotExist()
-            compose.onNodeWithText("캡챠 자동 해결").performScrollTo()
+            compose.onNodeWithText("캡챠 자동 해결").assertDoesNotExist()
+            compose.onNodeWithText("2Captcha").performScrollTo()
                 .assertHasClickAction().performClick()
         }
         compose.runOnIdle { assertEquals(2, deleteClicks); assertEquals(2, proxyClicks) }
@@ -252,56 +201,32 @@ class UiRefreshTest {
         compose.runOnIdle { assertEquals(1, dismissed) }
     }
 
-    @Test fun captchaPrioritizesAutomaticResolutionForLargerJobs() {
+    @Test fun captchaShowsMethodsAndOnlyTheGallogButton() {
         var opened = 0
-        var resumed = 0
-        var proxy = 0
-        var totalItems by mutableStateOf(1_001L)
-        var shown by mutableStateOf(true)
+        var closed = 0
+        var stopped = 0
+        var picked = 0
         compose.setContent {
             DccleanerTheme(darkTheme = false) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
-                    if (shown) {
-                        com.dccleaner.app.ui.dialog.CaptchaDialog(dccleanerUiColors(false),
-                            onOpenGallog = { opened++ }, onResolveCaptcha = { resumed++ },
-                            onOpenProxyCleaner = { proxy++ },
-                            totalItemCount = totalItems)
-                    }
+                    com.dccleaner.app.ui.dialog.CaptchaDialog(dccleanerUiColors(false),
+                        onOpenGallog = { opened++ }, onClose = { closed++ }, onStop = { stopped++ },
+                        methodPicker = {
+                            com.dccleaner.app.ui.cleaner.DeleteMethodPicker(dccleanerUiColors(false),
+                                com.dccleaner.app.ui.cleaner.DeleteMethod.GENERAL, fastPrice = "8,800원", fastSpeed = "×5",
+                                onPick = { picked++ })
+                        })
                 }
             }
         }
-        compose.onNodeWithText("계정 글·댓글 1,001개를 모두 직접 삭제할 때의 예상치입니다.").assertIsDisplayed()
-        // 직접 삭제 속도는 항상 시간당 1,800개로 본다.
-        compose.onNodeWithText("앞으로 약 33분 동안 캡챠를 약 6번 풀어야 해요.").assertIsDisplayed()
-        compose.onNodeWithText("자동 해결 설정하기").assertIsDisplayed().performClick()
-        compose.onNodeWithText("갤로그 열기").assertDoesNotExist()
-        compose.runOnIdle { assertEquals(1, proxy) }
-        compose.onNodeWithContentDescription("닫고 재개").assertIsDisplayed().performClick()
-        compose.runOnIdle { assertEquals(1, resumed) }
-        compose.onNodeWithText("직접 해결하기").assertIsDisplayed().performClick()
-        compose.onNodeWithText("갤로그 열기").assertIsDisplayed()
+        // 갤로그에서 풀면 자동으로 이어 지우므로 재개 버튼은 없다. X는 화면만 닫는다.
+        compose.onNodeWithText("해결 후 재개").assertDoesNotExist()
         compose.onNodeWithText("자동 해결 설정하기").assertDoesNotExist()
-        compose.onNodeWithText("모바일 버전 갤로그에서는 해결할 수 없습니다.").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("갤로그 열기").performClick()
-        compose.onNodeWithText("해결 후 재개").performClick()
-        compose.runOnIdle { assertEquals(1, opened); assertEquals(2, resumed) }
-        compose.onNodeWithText("돌아가기").performClick()
-        compose.onNodeWithText("자동 해결 설정하기").assertIsDisplayed()
-        compose.runOnIdle { totalItems = 1_000L }
-        compose.onNodeWithText("계정 글·댓글 1,001개를 모두 직접 삭제할 때의 예상치입니다.").assertIsDisplayed()
-        compose.onNodeWithText("갤로그 열기").assertDoesNotExist()
-        compose.runOnIdle { shown = false }
-        compose.waitForIdle()
-        compose.runOnIdle { shown = true }
-        compose.onNodeWithText("갤로그 열기").assertIsDisplayed()
-        compose.onNodeWithText("계정 글·댓글 1,000개를 모두 직접 삭제할 때의 예상치입니다.").assertIsDisplayed()
-        compose.runOnIdle { shown = false }
-        compose.waitForIdle()
-        compose.runOnIdle { totalItems = 49_588L; shown = true }
-        compose.onNodeWithText("자동 해결 설정하기").assertIsDisplayed()
-        compose.onNodeWithText("갤로그 열기").assertDoesNotExist()
-        compose.onNodeWithText("계정 글·댓글 49,588개를 모두 직접 삭제할 때의 예상치입니다.").assertIsDisplayed()
-        compose.onNodeWithText("앞으로 약 1일 4시간 동안 캡챠를 약 248번 풀어야 해요.").assertIsDisplayed()
+        compose.onNodeWithText("갤로그 열기").assertIsDisplayed().performClick()
+        compose.onNodeWithText("초고속").performScrollTo().performClick()
+        compose.onNodeWithText("삭제 중단").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("닫기").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, opened); assertEquals(1, closed); assertEquals(1, stopped); assertEquals(1, picked) }
         screenshot("ui-captcha-large-text")
     }
 
@@ -318,10 +243,9 @@ class UiRefreshTest {
                         userListText = recipients, onUserListTextChange = { recipients = it },
                         messageText = message, onMessageTextChange = { message = it },
                         showConfirmDialog = confirm, onShowConfirmDialogChange = { confirm = it },
-                        showResultDialog = false, onShowResultDialogChange = {},
                         isSending = false, onIsSendingChange = {},
                         progressDone = 0, onProgressDoneChange = {}, progressTotal = 0, onProgressTotalChange = {},
-                        successCount = 0, onSuccessCountChange = {}, failCount = 0, onFailCountChange = {},
+                        onSuccessCountChange = {}, onFailCountChange = {},
                         cacheEnabled = true, cachedUserCount = 0,
                         onFilterCachedUsers = { com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult(it, 0) },
                         onClearCachedUsers = { true }, onResolveUserList = { error("No network expected") },
@@ -329,7 +253,7 @@ class UiRefreshTest {
                             assertEquals(listOf("test1", "test2"), ids)
                             assertEquals("테스트 메시지", body)
                             sends++
-                        }, onOpenRanking = {})
+                        }, onOpenRanking = {}, onOpenProgress = {})
                 }
             }
         }
@@ -425,8 +349,8 @@ class UiRefreshTest {
             }
         }
         // 시트를 거치지 않고 설정이 화면에 바로 보인다.
-        compose.onNodeWithText("댓글 자동 정리 사용").assertIsDisplayed()
-        compose.onNodeWithText("차단할 단어").assertIsDisplayed()
+        compose.onNodeWithText("자동으로 지우기").assertIsDisplayed()
+        compose.onNodeWithText("차단할 것").assertIsDisplayed()
         compose.onNodeWithText("감시 설정").assertExists()
         compose.onNodeWithText("백그라운드에서 계속", substring = true).assertExists()
         screenshot("ui-comment-cleaner")
@@ -443,8 +367,8 @@ class UiRefreshTest {
                         totalPosts = totalGalleries, deletedPosts = 2, currentProgress = .25f, estimatedTimeLeft = 420,
                         currentDeletionSpeedPerHour = 1800, nextCaptchaEstimatedTimeLeft = 60, isTwoCaptchaConfigured = false,
                         deleteLog = listOf("이전 상세 로그", "현재 갤러리 처리 중"),
-                        onClose = {}, onComplete = {}, onStop = { stopped = true }, onOpenProxyCleaner = {},
-                        currentGallery = "테스트 갤러리"
+                        onClose = {}, onComplete = {}, onStop = { stopped = true },
+                        currentGallery = "테스트 갤러리", itemCounts = com.dccleaner.app.model.DeleteItemCounts(deleted = 1_234, skipped = 56)
                     )
                 }
             }
@@ -453,15 +377,17 @@ class UiRefreshTest {
         compose.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo))
             .assertDoesNotExist()
         compose.runOnIdle { totalGalleries = 8 }
-        compose.onNodeWithText("2 / 8 갤러리 완료").assertIsDisplayed()
-        compose.onNodeWithText("1,234개 삭제").assertIsDisplayed()
-        compose.onNodeWithText("56개 제외").assertIsDisplayed()
+        // 막대 아래 줄은 낱말 중간에서 줄이 바뀌지 않게 글자 사이에 U+2060을 넣어 보인다(앱의 keepWords와 같게).
+        compose.onNodeWithText("2 / 8 갤러리 완료".split(' ').joinToString(" ") { it.toList().joinToString("\u2060") }).assertIsDisplayed()
+        compose.onNodeWithText("1,234개").assertIsDisplayed()
+        compose.onNodeWithText("56개").assertIsDisplayed()
         screenshot("ui-progress-counts")
         compose.onNodeWithText("이전 상세 로그").assertDoesNotExist()
-        compose.onNodeWithText("상세 로그 보기").performScrollTo().performClick()
+        // 상세 로그는 카드 맨 아래 "로그 ›" 버튼이 연다(읽기 이름 "상세 로그 보기").
+        compose.onNodeWithContentDescription("상세 로그 보기").performScrollTo().performClick()
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("이전 상세 로그"))
         compose.onNodeWithText("이전 상세 로그").assertIsDisplayed()
-        compose.onNodeWithText("작업 중단").assertIsDisplayed().performClick()
+        compose.onNodeWithText("삭제 중단").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(true, stopped) }
         screenshot("ui-progress-large-text")
     }

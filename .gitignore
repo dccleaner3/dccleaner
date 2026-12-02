@@ -371,3 +371,11 @@ $RECYCLE.BIN/
 *.lnk
 
 # End of https://www.gitignore.io/api/java,linux,macos,windows,android,intellij,androidstudio
+
+# 개발용 파일
+CLAUDE.md
+.claude/
+research_notes/
+reports/
+ROADMAP.md
+개선찾기/

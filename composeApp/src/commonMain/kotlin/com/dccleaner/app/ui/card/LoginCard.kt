@@ -39,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -81,11 +82,20 @@ fun LoginCard(
     val loginEnabled = !isLoggingIn && id.isNotBlank() && pw.isNotBlank()
     var showLoginForm by rememberSaveable { mutableStateOf(false) }
     var passwordVisible by remember { mutableStateOf(false) }
+    // 저장된 계정을 눌러 바로 로그인하는 중인 계정. 로그인이 끝났는데 이 화면이 남아 있으면 실패한 것이라
+    // 채운 칸을 펼쳐 고쳐 쓰게 한다(성공하면 이 화면이 사라진다).
+    var tappedAccount by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(isLoggingIn) {
+        if (!isLoggingIn && tappedAccount != null) {
+            tappedAccount = null
+            showLoginForm = true
+        }
+    }
 
     Column(Modifier.fillMaxWidth()) {
         if (sessionExpired) {
             Text(
-                "로그인 세션이 만료되었습니다. 다시 로그인해주세요.",
+                "로그인이 만료됐어요. 다시 로그인해 주세요.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = uiColors.danger
             )
@@ -104,12 +114,19 @@ fun LoginCard(
 
             savedAccounts.forEach { account ->
                 val isSelected = showLoginForm && id == account.id && pw == account.password
+                val loggingInHere = isLoggingIn && tappedAccount == account.id
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
+                        // 누르면 칸을 채우고 바로 로그인한다. 비밀번호가 저장돼 있지 않으면 칸만 채워 펼친다.
+                        .clickable(enabled = !isLoggingIn, onClickLabel = "이 계정으로 로그인") {
                             onSavedAccountClick(account)
-                            showLoginForm = true
+                            if (account.password.isBlank()) {
+                                showLoginForm = true
+                            } else {
+                                tappedAccount = account.id
+                                onLoginClick()
+                            }
                         }
                         .semantics { selected = isSelected },
                     colors = CardDefaults.cardColors(
@@ -131,22 +148,26 @@ fun LoginCard(
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium
                             )
-                            if (account.nickname.isNotEmpty()) {
+                            if (loggingInHere || account.nickname.isNotEmpty()) {
                                 Text(
-                                    account.nickname,
+                                    if (loggingInHere) "로그인 중…" else account.nickname,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (loggingInHere) uiColors.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        IconButton(
+                        if (loggingInHere) BusyIndicator(
+                            modifier = Modifier.padding(12.dp).size(20.dp),
+                            color = uiColors.primary,
+                            strokeWidth = 2.dp
+                        ) else IconButton(
                             onClick = {
                                 onDeleteSavedAccountClick(account)
                             }
                         ) {
                             Icon(
                                 Icons.Default.Delete,
-                                contentDescription = "계정 삭제",
+                                contentDescription = "목록에서 제거",
                                 tint = uiColors.danger,
                                 modifier = Modifier.size(20.dp)
                             )

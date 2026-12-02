@@ -28,7 +28,9 @@ fun GuestbookConfirmDialog(
     userCount: Int,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    messagePreview: String = ""
+    messagePreview: String = "",
+    /** 방금 보낸 명단과 같으면 한 번 더 받게 된다고 알린다. */
+    justSent: Boolean = false
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -54,6 +56,12 @@ fun GuestbookConfirmDialog(
                     )
                     Spacer(Modifier.height(12.dp))
                 }
+                if (justSent) Text(
+                    "방금 보낸 명단이에요. 보내면 같은 사람들이 한 번 더 받아요".keepWords(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = uiColors.warningText,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
                 Text(
                     "보낸 뒤에는 되돌릴 수 없어요",
                     style = MaterialTheme.typography.bodyMedium,

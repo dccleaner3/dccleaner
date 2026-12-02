@@ -10,7 +10,7 @@ sealed class PostListResult {
         val collectedPosts: List<CollectedPost> = emptyList()
     ) : PostListResult() {
         fun requireRequestedGallery(): Success = apply {
-            check(requestedGalleryMatched) { "선택한 갤러리의 응답인지 확인하지 못해 삭제를 중단했습니다." }
+            check(requestedGalleryMatched) { "선택한 갤러리의 응답인지 확인하지 못해 삭제를 중단했어요." }
         }
     }
 }

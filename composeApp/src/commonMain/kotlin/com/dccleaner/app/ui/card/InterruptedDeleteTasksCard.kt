@@ -20,8 +20,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.DeleteTaskProgress
+import com.dccleaner.app.model.savedConditionSummary
 import com.dccleaner.app.model.DeleteTaskState
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.platform.currentTimeMillis
@@ -35,6 +37,7 @@ fun InterruptedDeleteTasksCard(
     resumeEnabled: Boolean,
     restoringTaskId: String?,
     focusedTaskId: String?,
+    /** 이어하기. 저장된 조건을 화면에 넣고 삭제 시작 창을 연다(번호만 지우는 작업은 바로 이어 간다). */
     onResume: (DeleteTaskProgress) -> Unit,
     onDelete: (DeleteTaskProgress) -> Unit,
     onDeleteAll: () -> Unit
@@ -87,15 +90,15 @@ fun InterruptedDeleteTasksCard(
                 ) {
                     Column(Modifier.padding(14.dp)) {
                         Text(
-                            // 함께 지우기 작업은 남은 단계까지 보여 준다(예: 댓글 → 글 삭제).
+                            // 함께 지우기 작업은 남은 단계까지 보여 준다(예: 댓글 → 게시글 삭제).
                             listOfNotNull(task.deleteType, task.followUp?.deleteType)
-                                .joinToString(" → ") { if (it == "posting") "글" else "댓글" } + " 삭제 · " +
+                                .joinToString(" → ") { if (it == "posting") "게시글" else "댓글" } + " 삭제 · " +
                                     "${task.completedGalleries}/${task.selectedGalleries.size} 갤러리",
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             // 이어 삭제 두 번째 단계면 앞 단계에서 지운 개수도 합친다.
-                            "${relativeTime(task.updatedAt)} · 누적 ${task.totalDeleted + task.carriedDeletedPosts + task.carriedDeletedComments}개 삭제",
+                            "${relativeTime(task.updatedAt)} · 지금까지 ${task.totalDeleted + task.carriedDeletedPosts + task.carriedDeletedComments}개 지움",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -109,20 +112,31 @@ fun InterruptedDeleteTasksCard(
                                 color = uiColors.primary
                             )
                         }
-                        if (task.collectionTotalPages > 0) {
-                            Text(
-                                "수집 페이지 " +
-                                        "${(task.collectionTotalPages - task.collectionNextPage).coerceAtLeast(0)}/" +
-                                        "${task.collectionTotalPages} 저장됨",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = uiColors.primary
-                            )
-                        }
                         Text(
                             taskStatus(task),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (task.captchaRequired) uiColors.danger else MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        // 이어하기는 이 저장된 조건으로 지운다(지금 화면 조건이 아니다). 버튼 바로 위에 둬 그 관계가 보이게 한다.
+                        val (firstCondition, moreConditions) = task.savedConditionSummary()
+                        // 위 작업 정보(상태 줄)와 나눠 "버튼이 쓸 조건"으로 읽히게 띄운다.
+                        Row(Modifier.padding(top = 6.dp)) {
+                            Text(
+                                firstCondition,
+                                modifier = Modifier.weight(1f, fill = false),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (moreConditions > 0) Text(
+                                " 외 ${moreConditions}개",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(shape = RoundedCornerShape(12.dp),
@@ -160,7 +174,7 @@ fun InterruptedDeleteTasksCard(
                                 enabled = resumeEnabled,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("기록 삭제", maxLines = 1, softWrap = false)
+                                Text("기록 지우기", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -176,7 +190,7 @@ fun InterruptedDeleteTasksCard(
                     enabled = resumeEnabled,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("전체 삭제", color = uiColors.danger)
+                    Text("기록 모두 지우기", color = uiColors.danger)
                 }
             }
 
@@ -199,10 +213,10 @@ private fun relativeTime(time: Long): String {
 }
 
 private fun taskStatus(task: DeleteTaskProgress): String = when (task.state) {
-    DeleteTaskState.CAPTCHA_REQUIRED -> "캡챠 해결이 필요합니다"
-    DeleteTaskState.NETWORK_ERROR -> task.statusMessage.ifBlank { "네트워크 오류로 중단됨" }
-    DeleteTaskState.SERVICE_TIMEOUT -> "Android 백그라운드 시간 제한으로 중단됨"
-    DeleteTaskState.PAUSED_BY_USER -> "사용자가 중단함"
-    DeleteTaskState.INTERRUPTED -> task.statusMessage.ifBlank { "앱 또는 서비스 종료로 중단됨" }
-    DeleteTaskState.RUNNING -> "실행 중이거나 비정상 종료 후 확인 대기 중"
+    DeleteTaskState.CAPTCHA_REQUIRED -> "캡챠를 풀어야 이어서 할 수 있어요"
+    DeleteTaskState.NETWORK_ERROR -> task.statusMessage.ifBlank { "네트워크 오류로 중단됐어요" }
+    DeleteTaskState.SERVICE_TIMEOUT -> "Android 백그라운드 시간 제한으로 중단됐어요"
+    DeleteTaskState.PAUSED_BY_USER -> "직접 중단했어요"
+    DeleteTaskState.INTERRUPTED -> task.statusMessage.ifBlank { "앱이 꺼져서 중단됐어요" }
+    DeleteTaskState.RUNNING -> "도는 중이거나 갑자기 꺼진 작업이에요"
 }

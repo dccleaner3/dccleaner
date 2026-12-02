@@ -1,7 +1,5 @@
 package com.dccleaner.app.storage
 
-import android.content.Context
-import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -10,18 +8,17 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
-class GuestbookSentUserCache(context: Context) {
+/**
+ * 이 계정으로 방명록을 보내는 데 성공한 식별코드 기록(계정마다 파일 하나, 이름은 계정 아이디 SHA-256).
+ * 기기 안에만 둔다. Android는 백업 제외 폴더, PC는 앱 데이터 폴더의 [DIRECTORY_NAME].
+ */
+class GuestbookSentUserCache(private val cacheDirectory: File) {
     companion object {
         const val WRITE_BATCH_SIZE = 50
+        const val DIRECTORY_NAME = "guestbook-sent-users"
 
-        private const val CACHE_DIRECTORY_NAME = "guestbook-sent-users"
         private val fileMutex = Mutex()
     }
-
-    private val cacheDirectory = File(
-        context.applicationContext.noBackupFilesDir,
-        CACHE_DIRECTORY_NAME
-    )
 
     suspend fun loadUserIds(senderId: String): Set<String> = withContext(Dispatchers.IO) {
         if (senderId.isBlank()) return@withContext emptySet()
@@ -43,7 +40,7 @@ class GuestbookSentUserCache(context: Context) {
             fileMutex.withLock {
                 try {
                     if (!cacheDirectory.exists() && !cacheDirectory.mkdirs()) {
-                        error("방명록 캐시 디렉터리를 만들지 못했습니다.")
+                        error("방명록 캐시 디렉터리를 만들지 못했어요.")
                     }
                     val file = cacheFile(senderId)
                     truncatePartialLastLine(file)
@@ -52,8 +49,7 @@ class GuestbookSentUserCache(context: Context) {
                         Charsets.UTF_8
                     )
                     true
-                } catch (error: Exception) {
-                    Log.e("GuestbookSentCache", "방명록 전송 캐시 저장 실패", error)
+                } catch (_: Exception) {
                     false
                 }
             }

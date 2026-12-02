@@ -42,6 +42,7 @@ kotlin {
                 implementation(libs.okhttp.logging)
                 implementation(libs.okhttp.urlconnection)
                 implementation(libs.jsoup)
+                implementation(project(":re2j"))
                 implementation(libs.kotlin.serialization.json)
                 implementation(libs.twocaptcha)
                 implementation(libs.gson)
@@ -64,6 +65,10 @@ kotlin {
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.jna)
+                // Compose UI가 이미 쓰는 뒤로 가기 처리기(Esc). 열린 창·시트보다 늦게 받게 같은 처리기로 둔다. 버전은 Compose UI 1.12.1이 끌어오는 것.
+                implementation("org.jetbrains.androidx.navigationevent:navigationevent-compose:1.1.0")
+                // PC 충전 창의 오픈채팅 주소 QR. 의존성 없는 순수 자바 인코더.
+                implementation("com.google.zxing:core:3.5.3")
             }
         }
     }

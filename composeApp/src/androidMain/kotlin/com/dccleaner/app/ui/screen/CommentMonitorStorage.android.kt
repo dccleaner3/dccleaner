@@ -15,3 +15,11 @@ private class SharedPreferencesStore(private val prefs: SharedPreferences) : Key
 /** 기존 설치의 설정이 그대로 이어지도록 예전 SharedPreferences 이름을 쓴다. */
 fun androidCommentMonitorStorage(context: Context): KeyValueStore =
     SharedPreferencesStore(context.applicationContext.getSharedPreferences("comment_cleaner_settings", Context.MODE_PRIVATE))
+
+/** 댓글 자동 정리가 마지막으로 본 내 글 번호·시각. 기기에만 두고 백업에서 뺀다(backup_rules·data_extraction_rules). */
+fun androidCommentCheckpointStorage(context: Context): KeyValueStore =
+    SharedPreferencesStore(context.applicationContext.getSharedPreferences("comment_cleaner_seen", Context.MODE_PRIVATE))
+
+/** 갤창랭킹 결과 옵션(기준·순위 수·함께 넣기 등). */
+fun androidRankingOptionsStorage(context: Context): KeyValueStore =
+    SharedPreferencesStore(context.applicationContext.getSharedPreferences("gallery_ranking_settings", Context.MODE_PRIVATE))

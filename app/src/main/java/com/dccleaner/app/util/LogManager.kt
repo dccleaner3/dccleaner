@@ -9,10 +9,18 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
-class LogManager internal constructor(private val logFileProvider: () -> File) {
-    constructor(context: Context) : this({
-        File(context.applicationContext.getExternalFilesDir(null), LOG_FILE_NAME)
-    })
+class LogManager internal constructor(
+    private val legacyFiles: () -> List<File> = { emptyList() },
+    private val logFileProvider: () -> File
+) {
+    // 로그엔 갤러리 이름·글 번호가 들어가 백업·다른 앱이 닿지 않는 안쪽 폴더에 둔다(예전 바깥 폴더 로그는 처음 쓸 때 지운다).
+    constructor(context: Context) : this(
+        legacyFiles = {
+            context.applicationContext.getExternalFilesDir(null)
+                ?.let { listOf(File(it, LOG_FILE_NAME), File(it, "$LOG_FILE_NAME.old")) }.orEmpty()
+        },
+        logFileProvider = { File(context.applicationContext.noBackupFilesDir, LOG_FILE_NAME) }
+    )
     companion object {
         // All instances write the same file, so append, rotation, read and clear share one lock.
         private val fileMutex = Mutex()
@@ -20,6 +28,7 @@ class LogManager internal constructor(private val logFileProvider: () -> File) {
         private const val MAX_LOG_SIZE = 5 * 1024 * 1024 // 5MB
         // 삭제마다 반복되는 시작·성공 줄은 5분 요약으로 묶는다. 같은 파일을 쓰므로 인스턴스끼리 공유한다.
         private val volume = LogVolumeFilter()
+        private var legacyRemoved = false
     }
 
     private val logFile: File
@@ -32,6 +41,10 @@ class LogManager internal constructor(private val logFileProvider: () -> File) {
      */
     suspend fun addLog(tag: String, message: String) = withContext(Dispatchers.IO) {
         fileMutex.withLock {
+            if (!legacyRemoved) {
+                legacyRemoved = true
+                runCatching { legacyFiles().forEach(File::delete) }
+            }
             try {
                 val lines = volume.filter(tag, message)
                 if (lines.isEmpty()) return@withLock

@@ -172,14 +172,9 @@ class DeleteTaskStore(context: Context) : DeleteTaskStorePort {
     private fun readTasks(): List<DeleteTaskProgress> = runCatching {
         val json = prefs.getString(KEY_TASKS, null) ?: return@runCatching emptyList()
         val tasks = gson.fromJson<List<DeleteTaskProgress>>(json, taskListType) ?: emptyList()
-        tasks.map { task ->
-            // @Transient 키는 Gson이 null로 채운다. 안에 저장된 다음 단계(followUp)도 빈 값으로 맞춰
-            // hashCode 등에서 null이 터지지 않게 한다. 다음 단계 키는 넘어갈 때 엔진이 앞 단계 키로 채운다.
-            task.copy(
-                twoCaptchaApiKey = secretPrefs?.getString(task.id, "").orEmpty(),
-                followUp = task.followUp?.copy(twoCaptchaApiKey = "")
-            )
-        }
+        // @Transient 키와 예전 기록에 없는 목록은 Gson이 null로 채운다. 다음 단계(followUp)까지 빈 값으로 맞춰
+        // hashCode 등에서 null이 터지지 않게 한다. 다음 단계 키는 넘어갈 때 엔진이 앞 단계 키로 채운다.
+        tasks.map { task -> task.withStoredDefaults(secretPrefs?.getString(task.id, "").orEmpty()) }
     }.getOrDefault(emptyList())
 
     @SuppressLint("UseKtx")

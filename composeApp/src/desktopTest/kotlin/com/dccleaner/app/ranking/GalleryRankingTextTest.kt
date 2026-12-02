@@ -26,8 +26,33 @@ class GalleryRankingTextTest {
             topN = 10, genericNicks = emptySet())
     }
 
+    @Test
+    fun countingRulesShowOnlyWhatAppliesToThisResult() {
+        fun titles(result: GalleryRankingResult) = result.countingRules().flatMap { (_, rules) -> rules.map { it.first } }
+        val full = titles(weekResult)
+        assertTrue("기본 닉 유동" in full && "내 글에 내가 단 댓글" in full && "개념글·실베 글" in full)
+        assertTrue("글이 3개 미만인 사람" in full && "남의 댓글이 10개 미만인 사람" in full)
+        assertFalse("댓글이 필요한 기준" in full)
+        // 댓글을 건너뛰면 답한 비율 조건은 빠지고, 받은 댓글은 목록 숫자라고 알린다.
+        val skipped = weekResult.copy(commentsSkipped = true, rankings = weekResult.rankings.filterKeys { !it.needsComments })
+        val rules = titles(skipped)
+        assertTrue("받은 댓글" in rules && "댓글이 필요한 기준" in rules)
+        assertFalse("내 글에 내가 단 댓글" in rules || "남의 댓글이 10개 미만인 사람" in rules)
+        // 글 3개 조건은 고를 수 있는 평균 기준만 적는다(글댓비는 댓글이 필요해 빠진다).
+        val average = skipped.countingRules().flatMap { it.second }.single { it.first == "글이 3개 미만인 사람" }.second
+        assertEquals("글 1개당 받은 댓글·평균 조회수는 개념글이 아닌 글이 3개 이상인 사람만 순위에 넣어요. 글이 적으면 값이 들쭉날쭉해서예요.", average)
+        assertEquals("글 1개당 받은 댓글·평균 조회수는 개념글이 아닌 글이, 글댓비는 글이 3개 이상인 사람만 순위에 넣어요.",
+            minPostsNote(RankingSort.entries))
+        assertEquals("글댓비는 글이 3개 이상인 사람만 순위에 넣어요.", minPostsNote(listOf(RankingSort.RATIO)))
+        // 갤 요약은 순위처럼 기본 닉 유동을 빼고 센다(시트가 틀린 말을 하지 않게).
+        val gallery = weekResult.countingRules().last().second.toMap()
+        assertTrue(gallery.getValue("맨 위 글·댓글 수").endsWith("순위와 갤 요약은 기본 닉 유동을 빼고 세요."))
+        // 삭제된 글은 무엇 중 몇 %인지 시트에서 알린다(이미지에는 숫자만 있다).
+        assertTrue("그 사이에 쓰였던 글 전체 중" in gallery.getValue("갤 요약의 삭제된 글"))
+    }
+
     private fun section(text: String, sort: RankingSort): String =
-        text.substringAfter("[${sort.label}]").substringBefore("\n\n[")
+        text.substringAfter("[${sort.title}]").substringBefore("\n\n[")
 
     @Test
     fun metricOnlySectionsShowOnlyTheirOwnMetric() {
@@ -35,6 +60,60 @@ class GalleryRankingTextTest {
         assertEquals("1. 영희(younghee) — 1시간 10분\n2. 철수(chulsoo) — 4분", section(text, RankingSort.TIME).trim())
         assertEquals("1. 영희(younghee) — 글 7개\n2. 철수(chulsoo) — 글 4개", section(text, RankingSort.POST).trim())
         assertEquals("1. 영희(younghee) — 댓글 70개", section(text, RankingSort.COMMENT).trim())
+        assertEquals("1. 영희(younghee) — 글댓비 1 : 10", section(text, RankingSort.RATIO).trim())   // 철수는 댓글 0이라 없다
+        assertEquals(emptyLabel(RankingSort.ANSWER_RATIO), section(text, RankingSort.ANSWER_RATIO).trim())   // 답글이 없다
+        assertFalse("지분" in text.substringAfter("[활동시간 순위]"))
+        assertEquals("1. 영희(younghee) — 글자 댓글 70개", section(text, RankingSort.REAL).trim())
+        // 조회수가 모두 0이면 평균 조회수 순위는 비어 있다.
+        assertEquals(emptyLabel(RankingSort.AVG_VIEWS), section(text, RankingSort.AVG_VIEWS).trim())
+    }
+
+    @Test
+    fun skippedCommentsLeaveNoCommentCountsInText() {
+        val skipped = weekResult.copy(commentsSkipped = true)
+        val text = skipped.toText(extras = RankingExtra.entries)
+        assertTrue(text.lines()[1].endsWith("글 11개 · 댓글 제외"))   // 이미지 머리·화면과 같은 말
+        assertTrue("[글 순위]\n1. 영희(younghee) — 글 7개\n" in text)   // 시간순·댓글순 값은 붙지 않는다
+        for (sort in RankingSort.entries.filter { it.needsComments }) assertFalse("[${sort.title}]" in text)
+        assertFalse("시간" in text.substringAfter("[글 순위]"))
+        assertFalse("댓글 단 사람" in text || "디시콘" in text)
+        // 글 목록만으로 세는 기준은 남는다.
+        assertTrue("[총 받은 댓글 순위]" in text && "[무플 글 순위]" in text)
+    }
+
+    @Test
+    fun extrasWrapTheRankingsInOrder() {
+        val text = weekResult.toText(sorts = listOf(RankingSort.POST), extras = RankingExtra.entries)
+        val heads = text.lines().filter { it.startsWith("[") }
+        // 이미지와 같은 순서: 요약 → 순위 → 부문별 1위(→ 인기글 → 키워드).
+        assertEquals(listOf("[갤 요약]", "[글 순위]", "[부문별 1위]"), heads.take(3))
+        assertTrue("참여 2명 · 글 쓴 사람 2명 · 댓글 단 사람 1명 · 상위 10명 지분 100% · 개념글 0개 · 삭제된 글 93개 · 89%" in text)
+        assertTrue("무플왕 — 영희(younghee) · 무플 글 7개" in text)
+        // 이 결과는 조회수·제목이 없어 인기글·키워드 거리가 없다. 없는 묶음은 넣지 않는다.
+        assertFalse("[키워드" in text || "인기글" in text || "조회수 상위" in text)
+        assertEquals(listOf(RankingExtra.SUMMARY, RankingExtra.AWARDS), weekResult.availableExtras)
+    }
+
+    @Test
+    fun etaWaitsForStableProgressAndRestartsPerStage() {
+        var now = 0L
+        val clock = EtaClock { now }
+        // 실제 순서대로: 글 단계를 열며 빈 진행(0)을 먼저 알린다. 이건 기준이 되면 안 된다.
+        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS)))
+        now = 3_000_000_000L
+        // 오늘이 낀 기간: 첫 장부터 아직 오지 않은 시간만큼 50%에서 시작한다. 그 앞선 만큼은 속도로 치지 않는다.
+        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS, listFraction = 0.5f, reachedDate = day)))
+        now = 13_000_000_000L
+        assertEquals(40L, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS, listFraction = 0.6f, reachedDate = day))) // 10초에 10% → 40% 남음 40초
+        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS, seeking = true)))
+        now = 20_000_000_000L
+        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 0, commentRequestsTotal = 100)))
+        now = 30_000_000_000L
+        assertEquals(10L, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 50, commentRequestsTotal = 100)))
+        assertEquals("곧 끝나요", formatEta(10))
+        assertEquals("약 2분 남았어요", formatEta(61))
+        assertEquals("약 1시간 남았어요", formatEta(3600))
+        assertEquals("약 1시간 5분 남았어요", formatEta(3900))
     }
 
     @Test
@@ -48,13 +127,50 @@ class GalleryRankingTextTest {
     @Test
     fun periodPerDayShowsAveragesWithDecimalRule() {
         val text = weekResult.toText(perDay = true)
-        assertTrue(text.lines()[1].endsWith("집계 · 하루 평균"))
+        assertTrue(text.lines()[1].endsWith("개 · 순위는 하루 평균"))
         assertTrue("1. 영희(younghee) — 10분 · 글 1개 · 댓글 10개" in text)   // 7/7 → .0 뗌, 70/7 = 10 → 정수
         assertTrue("2. 철수(chulsoo) — 1분 미만 · 글 0.6개 · 댓글 0개" in text) // 4/7 ≈ 0.57
         val chulsoo = weekResult.byTime.single { it.nick == "철수" }
         assertEquals("0.6개", weekResult.metricValue(chulsoo, RankingSort.POST, perDay = true))
         assertEquals("4개", weekResult.metricValue(chulsoo, RankingSort.POST, perDay = false))
         assertEquals("0개", weekResult.metricValue(chulsoo, RankingSort.COMMENT, perDay = true))
+    }
+
+    @Test
+    fun sameShownValueGetsSameRank() {
+        // 보이는 값이 같으면 같은 번호(1, 1, 3). 줄 세운 순서는 그대로.
+        assertEquals(listOf(1, 1, 3, 4, 4, 4, 7), displayRanks(listOf("3.8", "3.8", "3.5", "2", "2", "2", "1")))
+        assertEquals(emptyList(), displayRanks(emptyList()))
+        fun user(nick: String, posts: Int) = RankedUser(nick, nick, 0, posts, 0, 0, 0)
+        val tied = GalleryRankingResult(gallery, RankingPeriod.DAY, day..day,
+            mapOf(RankingSort.POST to listOf(user("a", 5), user("b", 5), user("c", 4))), 14, 0)
+        assertTrue("1. a(a) — 글 5개\n1. b(b) — 글 5개\n3. c(c) — 글 4개" in tied.toText(metricOnly = true, sorts = listOf(RankingSort.POST)))
+    }
+
+    @Test
+    fun cardRanksFollowShownValues() {
+        // 하루 평균으로 보면 119/7·118/7은 둘 다 "17개"라 같은 1위, 112/7 = 16개는 3위. 기간 합계면 1·2·3위.
+        val users = listOf(119, 118, 112).mapIndexed { i, posts -> RankedUser("u$i", "u$i", 0, posts, 0, i + 1, 0) }
+        val result = GalleryRankingResult(gallery, RankingPeriod.WEEK, week, mapOf(RankingSort.TIME to users, RankingSort.POST to users), 349, 0)
+        assertEquals(listOf(1, 1, 3), result.withShownRanks(perDay = true).users(RankingSort.TIME).map { it.postRank })
+        assertEquals(listOf(1, 2, 3), result.withShownRanks(perDay = false).users(RankingSort.TIME).map { it.postRank })
+        // 순위 수로 자른 뒤에도 같은 번호가 남는다(자르기 전에 매기므로).
+        assertEquals(listOf(1, 1), result.withShownRanks(perDay = true).top(2).users(RankingSort.TIME).map { it.postRank })
+    }
+
+    @Test
+    fun tiedAwardShowsAllWinners() {
+        fun user(nick: String, concepts: Int) = RankedUser(nick, nick, 0, 1, 0, 0, 0, concepts = concepts)
+        fun awardLine(vararg concepts: Int): String {
+            val users = concepts.mapIndexed { i, c -> user("n$i", c) }
+            val result = GalleryRankingResult(gallery, RankingPeriod.DAY, day..day, mapOf(RankingSort.CONCEPT to users), users.size, 0)
+            return result.toText(sorts = listOf(RankingSort.CONCEPT), extras = listOf(RankingExtra.AWARDS)).lines().first { it.startsWith("념글왕") }
+        }
+        assertEquals("념글왕 — n0(n0) · 개념글 5개", awardLine(5, 4))
+        assertEquals("념글왕 — n0(n0)·n1(n1) · 개념글 5개", awardLine(5, 5, 4))
+        assertEquals("념글왕 — n0(n0) 외 2명 · 개념글 5개", awardLine(5, 5, 5, 4))
+        // 보이는 사람이 모두 공동 1위면 잘린 뒤에 더 있을 수 있다.
+        assertEquals("념글왕 — n0(n0) 외 2명 이상 · 개념글 5개", awardLine(5, 5, 5))
     }
 
     @Test

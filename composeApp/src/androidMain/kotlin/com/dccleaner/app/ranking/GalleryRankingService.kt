@@ -5,12 +5,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.dccleaner.app.runtime.NoticeScreen
+import com.dccleaner.app.runtime.ScreenInView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,7 +57,8 @@ class GalleryRankingService : Service() {
                     is GalleryRankingState.Running -> manager.notify(PROGRESS_ID, notification(
                         "${state.galleryName ?: "갤창랭킹"} 만드는 중", progressText(state.progress), ongoing = true))
                     else -> {
-                        when (state) {
+                        // 갤창랭킹 화면을 보고 있으면 결과가 이미 보여 알리지 않는다.
+                        if (!ScreenInView.showing(NoticeScreen.RANKING)) when (state) {
                             is GalleryRankingState.Done -> manager.notify(RESULT_ID, notification(
                                 "갤창랭킹이 완성됐어요", "${state.result.gallery.name} · 눌러서 결과 보기", ongoing = false))
                             is GalleryRankingState.Failed -> manager.notify(RESULT_ID, notification(
@@ -85,8 +89,8 @@ class GalleryRankingService : Service() {
     private fun progressText(progress: CrawlProgress) = when (progress.stage) {
         CrawlProgress.Stage.RESOLVING -> "갤러리를 확인하고 있어요"
         CrawlProgress.Stage.POSTS -> "글 ${"%,d".format(progress.posts)}개 모으는 중"
-        CrawlProgress.Stage.COMMENTS -> "댓글 ${"%,d".format(progress.commentRequestsDone)}/${"%,d".format(progress.commentRequestsTotal)}쪽 모으는 중"
-    }
+        CrawlProgress.Stage.COMMENTS -> if (progress.skipping) "댓글을 건너뛰고 글로만 만드는 중" else "댓글 ${"%,d".format(progress.commentRequestsDone)}/${"%,d".format(progress.commentRequestsTotal)}쪽 모으는 중"
+    } + (formatEta(progress.etaSeconds)?.let { " · $it" } ?: "")
 
     private fun notification(title: String, text: String, ongoing: Boolean): Notification {
         // 알림을 누르면 앱 첫 화면이 아니라 갤창랭킹 화면(진행 상황·결과)을 연다. 이미 떠 있으면 그 화면이 새 요청을 받는다.
@@ -97,7 +101,10 @@ class GalleryRankingService : Service() {
             PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
         return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(applicationInfo.icon)
+            // 상태 표시줄 아이콘은 모양만 쓰여서 앱 아이콘을 넣으면 흰 덩어리가 된다. 흰 실루엣은 app 모듈에 있어 이름으로 찾는다.
+            .setSmallIcon(
+                resources.getIdentifier("ic_stat_notify", "drawable", packageName).takeIf { it != 0 } ?: applicationInfo.icon,
+            )
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(ongoing)
@@ -107,10 +114,14 @@ class GalleryRankingService : Service() {
             .build()
     }
 
-    private companion object {
-        const val CHANNEL = "gallery_ranking"
-        const val PROGRESS_ID = 4_301
-        const val RESULT_ID = 4_302
+    companion object {
+        private const val CHANNEL = "gallery_ranking"
+        private const val PROGRESS_ID = 4_301
+        private const val RESULT_ID = 4_302
+
+        /** 갤창랭킹 화면을 열면 이미 와 있던 완성·실패 알림을 지운다. */
+        fun cancelResultNotification(context: Context) =
+            context.getSystemService(NotificationManager::class.java).cancel(RESULT_ID)
     }
 }
 

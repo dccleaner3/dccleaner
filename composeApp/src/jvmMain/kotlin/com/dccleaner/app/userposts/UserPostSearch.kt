@@ -1,5 +1,6 @@
 package com.dccleaner.app.userposts
 
+import com.dccleaner.app.ranking.isConceptType
 import com.dccleaner.app.ranking.GalleryKind
 import com.dccleaner.app.ranking.GalleryRankingCrawler
 import com.dccleaner.app.ranking.RankingGallery
@@ -90,10 +91,28 @@ fun RankingGallery.mobilePostUrl(no: Long) =
 
 /**
  * 디시 앱으로 여는 주소. 디시 모바일 웹이 앱으로 보낼 때 쓰는 형식(dcapp://m.dcinside.com/view.php?id=&no=)이다.
- * 미니 갤러리는 이 형식으로 열리는지 확인하지 못해 null(브라우저로 연다).
+ * 미니 갤러리는 view.php 대신 m.dcinside.com/mini/{id}/{no}로 열린다(2026-11-22 에뮬레이터·디시 앱 5.3.25 확인,
+ * gall.dcinside.com/mini/board/view 형식은 로딩만 돈다).
  */
-fun RankingGallery.dcAppUri(no: Long): String? =
-    if (kind == GalleryKind.MINI) null else "dcapp://m.dcinside.com/view.php?id=$id&no=$no"
+fun RankingGallery.dcAppUri(no: Long): String =
+    if (kind == GalleryKind.MINI) "dcapp://m.dcinside.com/mini/$id/$no" else "dcapp://m.dcinside.com/view.php?id=$id&no=$no"
+
+/** PC 글쓰기 주소. 갤창랭킹 "갤에 올리기"를 브라우저로 열 때 쓴다. */
+fun RankingGallery.pcWriteUrl() = "https://gall.dcinside.com/${kind.listPath}/write/?id=$id"
+
+/** 모바일 글쓰기 주소. 미니 갤러리는 글쓰기 주소를 확인하지 못해 갤 첫 화면을 연다. */
+fun RankingGallery.mobileWriteUrl() =
+    if (kind == GalleryKind.MINI) "https://m.dcinside.com/mini/$id" else "https://m.dcinside.com/write/$id"
+
+/**
+ * 디시 앱으로 갤러리를 여는 주소. 글 주소([dcAppUri])와 같은 옛 모바일 형식(list.php?id=)이다.
+ * 2026-11-22 에뮬레이터·디시 앱 5.3.25에서 정식·마이너 갤 모두 열리는 것을 확인. 글쓰기로 바로 가는 앱 주소는
+ * 없다(write.php·write/·board/{id}/write 모두 앱 첫 화면이나 갤 목록) — 갤을 열고 사용자가 글쓰기를 누른다.
+ * 미니 갤러리는 list.php로 안 열려 PC 목록 형식(gall.dcinside.com/mini/board/lists/?id=)을 쓴다(같은 날 확인,
+ * m.dcinside.com/mini/{id}는 로딩만 돈다).
+ */
+fun RankingGallery.dcAppGalleryUri(): String =
+    if (kind == GalleryKind.MINI) "dcapp://gall.dcinside.com/mini/board/lists/?id=$id" else "dcapp://m.dcinside.com/list.php?id=$id"
 
 /** 검색 결과 한 페이지. */
 internal data class SearchPage(
@@ -208,7 +227,7 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
                         "pic" in type || "img" in type -> PostKind.IMAGE
                         else -> PostKind.TEXT
                     },
-                    recommended = "recom" in type,
+                    recommended = isConceptType(type),
                     commentCount = row.selectFirst(".reply_numbox .reply_num")?.text()
                         ?.trim('[', ']', ' ')?.substringBefore('/')?.toIntOrNull() ?: 0,
                     nick = writer.attr("data-nick").ifBlank { writer.selectFirst("em")?.text().orEmpty() }.trim(),

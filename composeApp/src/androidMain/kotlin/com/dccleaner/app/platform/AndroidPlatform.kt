@@ -8,7 +8,7 @@ import java.util.UUID
 
 actual val currentPlatform: RuntimePlatform = RuntimePlatform(
     family = PlatformFamily.Android,
-    name = "Android",
+    name = "Android ${android.os.Build.VERSION.RELEASE}",
     appDataDescription = "Android app-private storage and encrypted SharedPreferences"
 )
 

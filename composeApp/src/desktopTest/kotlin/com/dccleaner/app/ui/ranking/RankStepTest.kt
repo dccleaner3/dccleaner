@@ -21,4 +21,13 @@ class RankStepTest {
         assertNull(previousRankStep(5))
         assertNull(previousRankStep(3))
     }
+
+    @Test
+    fun rankFieldIsCappedAtRankedPeopleOnBlur() {
+        assertEquals("37", rankTextOnBlur("500", max = 37))
+        assertEquals("20", rankTextOnBlur("20", max = 37))
+        assertEquals("37", rankTextOnBlur("37", max = 37))
+        assertEquals("", rankTextOnBlur("", max = 37)) // 비우면 화면이 기본값을 쓴다
+        assertEquals("500", rankTextOnBlur("500", max = 0)) // 순위에 든 사람이 없으면 순위 줄도 없다
+    }
 }

@@ -35,22 +35,28 @@ internal fun List<String>.withDeleteProgressMarked(): List<String> {
     return toMutableList().also { it[index] = markedLine }
 }
 
+/** 갤러리 결과 한 줄: "삭제 5개 · 남김 1개 · 못 지움 1개 · 캡챠 해결 2개". 삭제 말고는 0이면 뺀다. [skipped]는 지우지 않은 전부. */
+internal fun galleryResultText(deleted: Int, skipped: Int, failed: Int, captchaSolved: Int = 0): String = buildList {
+    add("삭제 ${deleted}개")
+    (skipped - failed).takeIf { it > 0 }?.let { add("남김 ${it}개") }
+    failed.takeIf { it > 0 }?.let { add("못 지움 ${it}개") }
+    captchaSolved.takeIf { it > 0 }?.let { add("캡챠 해결 ${it}개") }
+}.joinToString(" · ")
+
+/** 진행 중인 갤러리 한 줄: "🗑️ 140/420 (33%)". 남김·못 지움은 진행 화면이 숫자 칸으로 따로 보여 줘서 넣지 않는다. */
+@Suppress("UNUSED_PARAMETER")
 internal fun deleteGalleryProgressMessage(
     deleted: Int,
     skipped: Int,
-    total: Int?
+    total: Int?,
+    failed: Int = 0
 ): String {
     val processed = deleted + skipped
-    val skippedText = if (skipped > 0) " · ${skipped}개 제외" else ""
     return if (total != null) {
-        val percent = if (total > 0) {
-            (processed * 100 / total).coerceIn(0, 100)
-        } else {
-            100
-        }
-        "🗑️ $processed/$total ($percent%$skippedText)"
+        val percent = if (total > 0) (processed * 100 / total).coerceIn(0, 100) else 100
+        "🗑️ $processed/$total ($percent%)"
     } else {
-        "🗑️ $processed/? (전체 수 알 수 없음$skippedText)"
+        "🗑️ $processed/? (전체 수 알 수 없음)"
     }
 }
 

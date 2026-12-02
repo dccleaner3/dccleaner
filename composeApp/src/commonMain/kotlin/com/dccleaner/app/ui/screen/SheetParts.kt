@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +36,7 @@ import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +100,16 @@ internal fun SheetSectionTitle(
     Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         if (trailing != null) {
-            TextButton(onClick = onTrailingClick, enabled = trailingEnabled) {
+            // 버튼이 생기거나 사라져도 아래 내용이 들썩이지 않게 줄 높이에 넣지 않고(누르는 영역은 그대로),
+            // 글자 오른쪽 끝을 본문 오른쪽 끝에 맞춘다.
+            TextButton(
+                onClick = onTrailingClick,
+                enabled = trailingEnabled,
+                modifier = Modifier.offset(x = 12.dp).layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                    layout(placeable.width, 0) { placeable.place(0, -placeable.height / 2) }
+                }
+            ) {
                 Text(trailing, color = if (trailingEnabled) uiColors?.primary ?: Color.Unspecified else Color.Unspecified)
             }
         }
@@ -131,6 +143,7 @@ internal fun SheetSwitchRow(
             Text(subtitle, style = MaterialTheme.typography.bodySmall,
                 color = subtitleColor.takeOrElse { MaterialTheme.colorScheme.onSurfaceVariant })
         }
+        Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = null, colors = dccleanerSwitchColors(uiColors))
     }
 }

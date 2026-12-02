@@ -1,0 +1,202 @@
+name: Release
+
+# Pushing a tag like v2.10.0 to the public repository builds every platform and opens a DRAFT release.
+# Review the draft (files, notes, VirusTotal links), then publish it by hand. A draft is never "latest",
+# so the in-app updater does not see it until it is published.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    # Only the public repository makes releases.
+    if: github.repository == 'dccleaner3/dccleaner'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        name: Tag must match dccleaner.version
+        run: |
+          version=$(grep -E '^dccleaner\.version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')
+          # v2.10.0 for the real release, v2.10.0-rc1 etc. for a trial run (delete that draft and tag afterwards).
+          case "$GITHUB_REF_NAME" in
+            "v$version"|"v$version"-*) ;;
+            *) echo "Tag $GITHUB_REF_NAME does not match dccleaner.version=$version in gradle.properties" >&2; exit 1 ;;
+          esac
+          test -s .github/release-notes.md || { echo ".github/release-notes.md is missing" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+      - name: Build installer
+        shell: pwsh
+        run: .\gradlew.bat :composeApp:verifyDesktopRuntimeRestore :composeApp:packageReleaseMsi
+      - name: Add launch checkbox to the installer's last screen
+        shell: pwsh
+        run: |
+          Get-ChildItem composeApp/build/compose/binaries/main-release/msi/*.msi | ForEach-Object {
+            & .github/scripts/msi-launch-checkbox.ps1 -Msi $_.FullName
+            if (-not $?) { exit 1 }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: composeApp/build/compose/binaries/main-release/msi/*.msi
+          if-no-files-found: error
+
+  macos:
+    needs: check
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+      - name: Build app
+        run: ./gradlew :composeApp:verifyDesktopRuntimeRestore
+      - name: Create portable ZIP
+        run: |
+          app_bundle="composeApp/build/compose/binaries/main-release/app/DCCleaner Mobile.app"
+          test -x "$app_bundle/Contents/MacOS/DCCleaner Mobile"
+          codesign --force --deep --sign - "$app_bundle"
+          codesign --verify --deep --strict "$app_bundle"
+          mkdir -p out
+          ditto -c -k --sequesterRsrc --keepParent "$app_bundle" out/DCCleaner-Mobile-macos-arm64.zip
+          unzip -l out/DCCleaner-Mobile-macos-arm64.zip | grep -F "DCCleaner Mobile.app/Contents/MacOS/DCCleaner Mobile"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: out/DCCleaner-Mobile-macos-arm64.zip
+          if-no-files-found: error
+
+  android:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+      - name: Build unsigned APK
+        run: |
+          ./gradlew :app:assembleRelease
+          mkdir -p out
+          cp "$(ls app/build/outputs/apk/release/*-unsigned.apk | head -1)" out/app-release-unsigned.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-android
+          path: out/app-release-unsigned.apk
+          if-no-files-found: error
+
+  # Signing runs in its own job with no project code or Gradle plugins, so the key never shares a runner with the build.
+  sign-android:
+    needs: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: unsigned-android
+          path: in
+      - name: Sign APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "Secret for $v is not set" >&2; exit 1; fi
+          done
+          keystore="$RUNNER_TEMP/release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+          build_tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          mkdir -p out
+          "$build_tools/zipalign" -p -f 4 in/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          # v2 only, exactly like the releases signed by hand so far (apksigner would add v3 by default).
+          "$build_tools/apksigner" sign --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false \
+            --ks "$keystore" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" --key-pass env:KEY_PASSWORD \
+            --out out/app-release.apk "$RUNNER_TEMP/aligned.apk"
+          rm -f "$keystore"
+          # Must be the same key as every earlier release, or installed apps cannot update.
+          # Public value: the certificate digest anyone can read from the v2.9.0 APK.
+          expected=d6000043a6a7f0f88345b6810b1a6a9293354aa78f1c15bb0df75e9eec59809f
+          actual=$("$build_tools/apksigner" verify --print-certs out/app-release.apk 2>/dev/null \
+            | grep -m1 -E "certificate SHA-256 digest" | awk '{print $NF}')
+          if [ "$actual" != "$expected" ]; then
+            echo "APK was signed with a different key ($actual). Check the ANDROID_* secrets." >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: out/app-release.apk
+          if-no-files-found: error
+
+  release:
+    needs: [check, windows, macos, sign-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          test "$(ls dist/*.apk | wc -l)" -eq 1
+          test "$(ls dist/*.msi | wc -l)" -eq 1
+          test "$(ls dist/*-macos-arm64.zip | wc -l)" -eq 1
+          files=(dist/*.apk dist/*-macos-arm64.zip dist/*.msi)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # Re-run on the same tag: replace the files of a DRAFT only, keeping notes edited by hand.
+            # Never touch a published release (users' updates would briefly find no file).
+            if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "Release $GITHUB_REF_NAME is already published; not replacing its files." >&2
+              exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            # New files have new hashes: point the VirusTotal links in the current notes at them.
+            gh release view "$GITHUB_REF_NAME" --json body --jq .body > "$RUNNER_TEMP/notes-current.md"
+            python3 .github/scripts/virustotal-links.py "$RUNNER_TEMP/notes-current.md" "$RUNNER_TEMP/notes.md" "${files[@]}"
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            # VirusTotal links in the notes point at these exact files; upload them to VirusTotal to fill the results.
+            python3 .github/scripts/virustotal-links.py .github/release-notes.md "$RUNNER_TEMP/notes.md" "${files[@]}"
+            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

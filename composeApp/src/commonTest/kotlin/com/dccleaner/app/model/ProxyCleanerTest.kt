@@ -7,6 +7,19 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class ProxyCleanerTest {
+    @Test fun shortfallChargeTakesBalanceOffCommentsFirst() {
+        assertEquals(1_000 to 1_000, shortfallChargeCounts(1_000, 3_000, 2_000))
+        // 댓글보다 남은 개수가 많으면 나머지를 게시글에서 뺀다. 합계 = 4,000 − 3,500.
+        assertEquals(500 to 0, shortfallChargeCounts(1_000, 3_000, 3_500))
+    }
+
+    @Test fun shortfallChargeHiddenWithoutBalanceOrWhenEnough() {
+        assertEquals(null, shortfallChargeCounts(1_000, 3_000, 0))
+        assertEquals(null, shortfallChargeCounts(1_000, 3_000, null))
+        assertEquals(null, shortfallChargeCounts(1_000, 3_000, 4_000))
+        assertEquals(null, shortfallChargeCounts(0, 0, 10))
+    }
+
     @Test
     fun formatsWonAsRoundedWholeNumbers() {
         assertEquals("29,894원", formatWon(29_894.0))
@@ -20,37 +33,41 @@ class ProxyCleanerTest {
     }
 
     @Test
-    fun recentPurchaseAgeUsesTheLargestWholeUnit() {
-        assertEquals("방금", formatTimeAgo(-3))
-        assertEquals("방금", formatTimeAgo(4))
-        assertEquals("방금", formatTimeAgo(5))
-        assertEquals("방금", formatTimeAgo(59))
-        assertEquals("1분 전", formatTimeAgo(60))
-        assertEquals("59분 전", formatTimeAgo(3_599))
-        assertEquals("1시간 전", formatTimeAgo(3_600))
-        assertEquals("23시간 전", formatTimeAgo(86_399))
-        assertEquals("3일 전", formatTimeAgo(3 * 86_400 + 5))
-    }
-
-    @Test
     fun purchaseSummaryShowsOnlyRealAndRecentEnoughActivity() {
         val now = 1_000_000_000L
         fun activity(day: Int, week: Int, latestSecondsAgo: Long? = null) = PurchaseActivity(day, week,
             listOfNotNull(latestSecondsAgo?.let { RecentCreditPurchase(now - it * 1_000) }))
-        assertEquals(listOf("최근 24시간 동안 12명이 충전했어요", "마지막 충전 3분 전"), activity(12, 40, 180).summary(now))
-        assertEquals(listOf("최근 24시간 동안 3명이 충전했어요", "방금 충전"), activity(3, 3, 2).summary(now))
+        assertEquals(listOf("24시간 동안 12명 충전", "3분 전"), activity(12, 40, 180).summary(now))
+        assertEquals(listOf("24시간 동안 3명 충전", "방금"), activity(3, 3, 2).summary(now))
         // 1분 안은 초를 세지 않는다.
-        assertEquals(listOf("최근 24시간 동안 3명이 충전했어요", "방금 충전"), activity(3, 3, 37).summary(now))
-        assertEquals(listOf("최근 24시간 동안 3명이 충전했어요", "마지막 충전 1분 전"), activity(3, 3, 60).summary(now))
+        assertEquals(listOf("24시간 동안 3명 충전", "방금"), activity(3, 3, 37).summary(now))
+        assertEquals(listOf("24시간 동안 3명 충전", "1분 전"), activity(3, 3, 60).summary(now))
         // 기기 시계를 되돌려 경과 시간이 음수면 시각을 붙이지 않는다.
-        assertEquals(listOf("최근 24시간 동안 3명이 충전했어요"), activity(3, 3, -120).summary(now))
+        assertEquals(listOf("24시간 동안 3명 충전"), activity(3, 3, -120).summary(now))
         // 마지막 충전이 한 시간보다 오래면 시각은 빼고 사람 수만.
-        assertEquals(listOf("최근 24시간 동안 5명이 충전했어요"), activity(5, 9, 3_600).summary(now))
+        assertEquals(listOf("24시간 동안 5명 충전"), activity(5, 9, 3_600).summary(now))
         // 하루 사람이 적으면 일주일로 넓히고, 그래도 적으면 아무것도 띄우지 않는다.
-        assertEquals(listOf("최근 7일 동안 8명이 충전했어요"), activity(2, 8, 7_200).summary(now))
+        assertEquals(listOf("7일 동안 8명 충전"), activity(2, 8, 7_200).summary(now))
         assertEquals(null, activity(1, 2, 10).summary(now))
         assertEquals(null, activity(0, 0).summary(now))
         assertEquals(listOf(true, true, false), listOf(activity(3, 3), activity(0, 3), activity(2, 2)).map { it.hasSummary })
+    }
+
+    @Test
+    fun purchaseSummaryLeadsWithTheTotalDeletedWhenTheServerSendsIt() {
+        val now = 1_000_000_000L
+        fun activity(week: Int, total: Long) = PurchaseActivity(1, week,
+            listOf(RecentCreditPurchase(now - 120_000)), deletedTotalFloor = total)
+        assertEquals(listOf("지금까지 초고속으로 520만 개 넘게 지웠어요", "최근 7일 32명 충전"), activity(32, 5_200_000).summary(now))
+        // 최근 7일이 적으면 뒷부분만 숨긴다. 24시간·마지막 충전 시각은 쓰지 않는다.
+        assertEquals(listOf("지금까지 초고속으로 520만 개 넘게 지웠어요"), activity(9, 5_200_000).summary(now))
+        assertEquals(true, activity(0, 1_000_000).hasSummary)
+        // 누적이 작거나 예전 서버(0)면 예전 사람 수 요약.
+        assertEquals(listOf("7일 동안 32명 충전"), PurchaseActivity(1, 32, emptyList(), deletedTotalFloor = 900_000).summary(now))
+        assertEquals("1억 200만", formatTenThousands(102_000_000))
+        assertEquals("1,230만", formatTenThousands(12_300_000))
+        assertEquals("1억 1,200만", formatTenThousands(112_000_000))
+        assertEquals("2억", formatTenThousands(200_000_000))
     }
 
     @Test
@@ -154,11 +171,12 @@ class ProxyCleanerTest {
             "insufficient_credits", "job_already_active", "invalid_config", "invalid_credentials",
             "profile_missing", "job_not_found", "not_authenticated", "purchase_pending_limit",
             "purchase_rate_limit", "job_rate_limit", "invalid_requested_count", "permission denied for function x",
-            "pricing_unavailable", "unsupported_option", "invalid_delete_type", "event_rate_limit"
+            "pricing_unavailable", "unsupported_option", "invalid_delete_type", "event_rate_limit", "invalid_regex_filter", "payment_hold"
         ).forEach { assertNotEquals(generic, proxyCleanerErrorMessage(it), it) }
         assertEquals(generic, proxyCleanerErrorMessage("weird_code"))
         assertEquals(generic, proxyCleanerErrorMessage("java.lang.IllegalStateException: internal provider failure"))
         assertTrue("pricing_unavailable" in proxyCleanerErrorMessage("pricing_unavailable"))
+        assertEquals("결제 확인 전까지 초고속 삭제를 쓸 수 없어요. 문의용 내 번호와 함께 문의해 주세요.", proxyCleanerErrorMessage("payment_hold"))
     }
 
     @Test
@@ -166,8 +184,14 @@ class ProxyCleanerTest {
         listOf(
             "작업 준비 중", "로그인 중", "갤러리 목록 확인 중", "삭제 진행 중", "캡챠 해결 중", "삭제 완료",
             "작업을 잠시 멈췄습니다.", "로그인에 실패했습니다. 아이디와 비밀번호를 확인해 주세요.",
-            "삭제 응답을 확인하고 있습니다. 사용자 코드와 함께 문의해 주세요.", PROXY_BALANCE_EXHAUSTED_MESSAGE
+            "삭제 응답을 확인하고 있습니다. 사용자 코드와 함께 문의해 주세요.", PROXY_BALANCE_EXHAUSTED_MESSAGE,
+            "이 정규식으로는 지울 수 없어요. 앱에서 정규식을 고친 뒤 다시 시작해 주세요.", "로그인 서버 연결이 불안정합니다. 잠시 후 다시 시도해 주세요.",
+            "결제 확인 전까지 작업을 멈췄습니다."
         ).forEach { assertEquals(it, proxyJobMessage(it)) }
+        assertEquals(
+            "정규식을 쓸 수 없어요. 200자 이하로, 아무 글자 없이도 맞지 않게 바꿔 주세요.",
+            proxyJobMessage("invalid_regex_filter", error = true)
+        )
         listOf(
             "외부 서비스 캡챠 해결 중", "java.lang.IllegalStateException: internal provider failure",
             "삭제 완료\ninternal detail", "내부 종료로 중단했습니다."

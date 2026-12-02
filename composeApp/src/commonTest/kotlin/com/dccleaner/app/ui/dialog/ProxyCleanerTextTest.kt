@@ -7,7 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class ProxyCleanerQuoteDialogTest {
+class ProxyCleanerTextTest {
     @Test fun ultraGradientKeepsWhiteTextReadable() {
         ULTRA_COLORS.zipWithNext().forEach { (start, end) ->
             for (step in 0..20) {
@@ -17,24 +17,29 @@ class ProxyCleanerQuoteDialogTest {
         }
     }
 
-    @Test fun estimatesTwoCaptchaUsageSeparatelyFromTopUp() {
-        assertEquals(0, twoCaptchaEstimatedCost(0))
-        assertEquals(4, twoCaptchaEstimatedCost(200))
-        assertEquals(8, twoCaptchaEstimatedCost(201))
-        assertEquals(200, twoCaptchaEstimatedCost(10_000))
-        assertEquals(4_500, twoCaptchaPayment(10_000))
-        assertEquals(4_500, twoCaptchaPayment(225_000))
-        assertEquals(4_504, twoCaptchaPayment(225_001))
+    @Test fun captchaIntervalsStayAsDecided() {
+        // 표시용 5분은 운영자가 정한 값(2026-11-24). 삭제 엔진의 캡챠 간격(200개)은 그대로.
+        assertEquals(5, CAPTCHA_INTERVAL_MINUTES)
+        assertEquals(200, CAPTCHA_DELETE_INTERVAL)
+    }
+
+    @Test fun fastEstimateRoundsUp() {
+        // 41,402개 ÷ 시간당 9,000개 = 4.6시간: 내림·반올림하면 4시간 30분이라 실제보다 짧다.
+        assertEquals("4시간 40분", formatProxyDuration(16_561))
+        assertEquals("4시간 30분", formatProxyDuration(16_200))
+        // 1만 개(시간당 9,000개) = 4,000초 → 10분 단위로 올려 1시간 10분(30분 단위면 1시간 30분이었다).
+        assertEquals("1시간 10분", formatProxyDuration(4_000))
+        assertEquals("23시간 50분", formatProxyDuration(85_799))
+        assertEquals("17분", formatProxyDuration(16 * 60 + 1))
+        assertEquals("1시간", formatProxyDuration(3_599))
+        assertEquals("약 1.1일", formatProxyDuration(86_401))
+        assertEquals("0분", formatProxyDuration(0))
     }
 
     @Test
     fun derivesHourlySpeedFromPricingRate() {
         assertEquals(6_336, hourlyDeletionCount(1.76))
         assertEquals(3_600, hourlyDeletionCount(1.0))
-        assertEquals(3.3, speedMultiplier(6_336, 1_900))
-        assertEquals(3.5, speedMultiplier(6_336, 1_800))
-        assertEquals(7.0, speedMultiplier(6_336, 900))
-        assertEquals(63.4, speedMultiplier(6_336, 100))
     }
 
     @Test
@@ -63,18 +68,4 @@ class ProxyCleanerQuoteDialogTest {
         )
     }
 
-    @Test
-    fun galleryScopeRemainsAvailableForDisplay() {
-        assertEquals(
-            "작업 범위: 선택한 1개 갤러리에서만 삭제\n삭제할 갤러리: 책 갤러리",
-            buildGalleryScopeText(
-                linkedMapOf("book" to "책 갤러리", "baseball_new13" to "국내야구 갤러리", "test" to "테스트"),
-                listOf("book")
-            )
-        )
-        assertEquals(
-            "작업 범위: 전체 갤러리에서 삭제",
-            buildGalleryScopeText(linkedMapOf("book" to "책 갤러리"), listOf("book"))
-        )
-    }
 }

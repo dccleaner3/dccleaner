@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.SupportAgent
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +64,8 @@ internal fun MoreTabContent(
     onOpenUserPosts: () -> Unit,
     onDarkThemeChange: (Boolean) -> Unit,
     onOpenManual: () -> Unit,
+    /** 운영자에게 문의하는 곳(충전 탭과 같은 카카오톡 오픈채팅)을 연다. */
+    onContact: () -> Unit,
     onAppInfo: () -> Unit,
     onOpenPrivacy: () -> Unit,
     onLogout: () -> Unit
@@ -71,13 +74,15 @@ internal fun MoreTabContent(
         SectionLabel("기능", uiColors)
         MoreCard(uiColors) {
             MoreRow(uiColors, Icons.Outlined.AutoDelete, uiColors.primary, "댓글 자동 정리",
-                "새로 쓴 내 글에 차단할 단어가 든 댓글이 달리면 지워요", badge = commentCleanerStatus, onClick = onOpenCommentCleaner)
-            RowDivider(uiColors)
-            MoreRow(uiColors, Icons.Outlined.Forum, uiColors.success, "방명록",
-                "여러 사람의 방명록에 한 번에 글을 남겨요", badge = guestbookStatus, onClick = onOpenGuestbook)
+                "새로 쓴 내 글에 차단할 단어·사람·디시콘이 든 댓글이 달리면 지워요", badge = commentCleanerStatus, onClick = onOpenCommentCleaner,
+                badgeColor = if (commentCleanerStatus == COMMENT_CLEANER_STOPPED_BADGE) uiColors.warningText else uiColors.primary)
+            // 아이콘 색끼리 모이게(파랑 둘, 초록 둘) 갤창랭킹을 방명록 앞에 둔다.
             RowDivider(uiColors)
             MoreRow(uiColors, Icons.Outlined.Leaderboard, uiColors.primary, "갤창랭킹",
                 "갤러리에서 누가 제일 활발했는지 순위를 만들어요", badge = rankingStatus, onClick = onOpenRanking)
+            RowDivider(uiColors)
+            MoreRow(uiColors, Icons.Outlined.Forum, uiColors.success, "방명록",
+                "여러 사람의 방명록에 한 번에 글을 남겨요", badge = guestbookStatus, onClick = onOpenGuestbook)
             RowDivider(uiColors)
             MoreRow(uiColors, Icons.Outlined.PersonSearch, uiColors.success, "반고닉 글 찾기",
                 "식별코드나 IP로 한 사람이 갤러리에 쓴 글을 모아 봐요", badge = userPostsStatus, onClick = onOpenUserPosts)
@@ -99,6 +104,8 @@ internal fun MoreTabContent(
             }
             RowDivider(uiColors)
             MoreRow(uiColors, Icons.AutoMirrored.Outlined.HelpOutline, uiColors.textSecondary, "도움말", onClick = onOpenManual)
+            RowDivider(uiColors)
+            MoreRow(uiColors, Icons.Outlined.SupportAgent, uiColors.textSecondary, "문의하기", onClick = onContact)
             RowDivider(uiColors)
             MoreRow(uiColors, Icons.Outlined.Info, uiColors.textSecondary, "앱 정보", trailing = currentVersion, onClick = onAppInfo)
             RowDivider(uiColors)
@@ -155,7 +162,8 @@ private fun MoreRow(
     description: String? = null,
     badge: String? = null,
     trailing: String? = null,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    badgeColor: Color = uiColors.primary
 ) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 56.dp)
@@ -173,11 +181,11 @@ private fun MoreRow(
                     Text(
                         badge,
                         style = MaterialTheme.typography.labelSmall,
-                        color = uiColors.primary,
+                        color = badgeColor,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.background(uiColors.primary.copy(alpha = 0.1f), RoundedCornerShape(50))
+                        modifier = Modifier.background(badgeColor.copy(alpha = 0.1f), RoundedCornerShape(50))
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }

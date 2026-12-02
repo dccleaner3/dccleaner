@@ -34,6 +34,10 @@ import androidx.compose.runtime.setValue
 
 class MainActivity : ComponentActivity() {
     private var resumeTaskId by mutableStateOf<String?>(null)
+    private var openCleaner by mutableStateOf(false)
+    private var openCharge by mutableStateOf(false)
+    private var openCaptcha by mutableStateOf(false)
+    private var openCommentCleaner by mutableStateOf(false)
     /** 갤창랭킹 알림으로 들어왔으면 갤창랭킹 화면을 연다. */
     private var openGalleryRanking by mutableStateOf(false)
     
@@ -53,6 +57,10 @@ class MainActivity : ComponentActivity() {
         // 프로세스가 죽은 뒤 복원되거나 최근 앱 목록에서 다시 열 때는 처음 인텐트의 표시를 다시 읽지 않는다(사용자가 보던 탭을 지킨다).
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
             openGalleryRanking = intent.getBooleanExtra(EXTRA_OPEN_GALLERY_RANKING, false)
+            openCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CLEANER, false)
+            openCommentCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_COMMENT_CLEANER, false)
+            openCharge = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CHARGE, false)
+            openCaptcha = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CAPTCHA, false)
         }
         enableEdgeToEdge()
 
@@ -60,12 +68,6 @@ class MainActivity : ComponentActivity() {
         // (including Samsung Pass/Wallet) from offering to save the login form.
         findViewById<View>(android.R.id.content).importantForAutofill =
             View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-
-        // 알림 권한 요청 (Android 13+)
-        requestNotificationPermission()
-        
-        // 배터리 최적화 예외 요청
-        requestBatteryOptimizationExemption()
 
         setContent {
             val systemDarkTheme = isSystemInDarkTheme()
@@ -92,6 +94,27 @@ class MainActivity : ComponentActivity() {
                             openGalleryRanking = false
                             intent.removeExtra(EXTRA_OPEN_GALLERY_RANKING)
                         },
+                        openCleaner = openCleaner,
+                        onOpenCleanerConsumed = {
+                            openCleaner = false
+                            intent.removeExtra(DcCleanerNotifier.EXTRA_OPEN_CLEANER)
+                        },
+                        openCommentCleaner = openCommentCleaner,
+                        onOpenCommentCleanerConsumed = {
+                            openCommentCleaner = false
+                            intent.removeExtra(DcCleanerNotifier.EXTRA_OPEN_COMMENT_CLEANER)
+                        },
+                        openCharge = openCharge,
+                        onOpenChargeConsumed = {
+                            openCharge = false
+                            intent.removeExtra(DcCleanerNotifier.EXTRA_OPEN_CHARGE)
+                        },
+                        openCaptcha = openCaptcha,
+                        onOpenCaptchaConsumed = {
+                            openCaptcha = false
+                            intent.removeExtra(DcCleanerNotifier.EXTRA_OPEN_CAPTCHA)
+                        },
+                        onWorkStarted = ::askPermissionsOnce,
                         isDarkTheme = darkTheme,
                         onDarkThemeChange = { enabled ->
                             darkTheme = enabled
@@ -108,6 +131,22 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         resumeTaskId = intent.getStringExtra(DcCleanerNotifier.EXTRA_RESUME_TASK_ID)
         openGalleryRanking = intent.getBooleanExtra(EXTRA_OPEN_GALLERY_RANKING, false)
+        openCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CLEANER, false)
+        openCommentCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_COMMENT_CLEANER, false)
+        openCharge = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CHARGE, false)
+        openCaptcha = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CAPTCHA, false)
+    }
+
+    /**
+     * 알림·배터리 최적화 제외는 앱을 켤 때가 아니라 처음 작업(삭제·초고속 삭제·방명록·댓글 자동 정리·갤창랭킹·충전 확인)이 시작될 때 한 번만 묻는다(사용자 2026-11-23).
+     * 거절해도 다시 묻지 않는다. 기록은 백업에서 뺀다(새 폰에서는 다시 묻게).
+     */
+    private fun askPermissionsOnce() {
+        val prefs = getSharedPreferences("permission_prompts", MODE_PRIVATE)
+        if (prefs.getBoolean("asked", false)) return
+        prefs.edit().putBoolean("asked", true).apply()
+        requestNotificationPermission()
+        requestBatteryOptimizationExemption()
     }
     
     private fun requestNotificationPermission() {

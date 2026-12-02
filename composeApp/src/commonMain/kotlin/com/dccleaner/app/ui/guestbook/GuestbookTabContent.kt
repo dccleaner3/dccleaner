@@ -1,7 +1,8 @@
 package com.dccleaner.app.ui.guestbook
 
 import com.dccleaner.app.ui.dialog.GuestbookConfirmDialog
-import com.dccleaner.app.ui.dialog.GuestbookResultDialog
+import com.dccleaner.app.ui.dialog.keepWords
+import com.dccleaner.app.ui.shared.DescriptionWithHelp
 
 import com.dccleaner.app.model.*
 
@@ -31,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +51,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.dccleaner.app.ui.theme.BusyIndicator
+import com.dccleaner.app.ui.theme.tabularNums
+import com.dccleaner.app.ui.card.UndoRow
 
 /** 이보다 많으면 받는 사람 칸 대신 개수만 보여 준다. 수만 줄을 입력칸에 그리면 글자를 칠 때마다 멈춘다. */
 internal const val LARGE_USER_LIST_LINES = 1_000
@@ -68,17 +72,13 @@ fun GuestbookTabContent(
     onMessageTextChange: (String) -> Unit,
     showConfirmDialog: Boolean,
     onShowConfirmDialogChange: (Boolean) -> Unit,
-    showResultDialog: Boolean,
-    onShowResultDialogChange: (Boolean) -> Unit,
     isSending: Boolean,
     onIsSendingChange: (Boolean) -> Unit,
     progressDone: Int,
     onProgressDoneChange: (Int) -> Unit,
     progressTotal: Int,
     onProgressTotalChange: (Int) -> Unit,
-    successCount: Int,
     onSuccessCountChange: (Int) -> Unit,
-    failCount: Int,
     onFailCountChange: (Int) -> Unit,
     cacheEnabled: Boolean,
     cachedUserCount: Int,
@@ -87,25 +87,28 @@ fun GuestbookTabContent(
     onResolveUserList: suspend (String) -> String,
     onStartGuestbookSend: (List<String>, String) -> Unit,
     onOpenRanking: () -> Unit,
+    /** 보내는 중에 보내기 버튼을 누르면 닫아 둔 진행 창을 다시 연다(더보기 줄과 같게). */
+    onOpenProgress: () -> Unit,
+    /** 방금 보낸 명단. 같은 명단을 다시 보내려 하면 확인 창이 알린다. */
+    justSentIds: List<String>? = null,
 ) {
     val primaryColor = uiColors.primary
     val cardColor = uiColors.card
     var isLoadingRawList by remember { mutableStateOf(false) }
     var rawListError by remember { mutableStateOf<String?>(null) }
-    var resolvedUserIds by remember { mutableStateOf<List<String>?>(null) }
-    var cachedSkippedCount by remember { mutableStateOf(0) }
+    // 확인을 마친 보낼 명단. 칸의 글이 바뀌면(직접 고치든, 진행 창의 "실패한 N명 다시 보내기"·"보내지 않은 N명만 남기기"든) 버린다.
+    var resolvedUserIds by remember(userListText) { mutableStateOf<List<String>?>(null) }
+    var cachedSkippedCount by remember(userListText) { mutableStateOf(0) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
+    // 비우기 직전 명단. 몇 초 동안 되돌릴 수 있다. 칸에 무엇이든 새로 들어오면 버린다(나중에 다시 비웠을 때 옛 명단이 되살아나지 않게).
+    var clearedList by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(userListText) { if (userListText.isNotEmpty()) clearedList = null }
     var isClearingCache by remember { mutableStateOf(false) }
     var isApplyingCache by remember { mutableStateOf(false) }
 
-    val userIds = remember(userListText) {
-        userListText.lines()
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-    }
-    val isRawLinkInput = remember(userListText) {
-        userListText.trimStart().let { it.startsWith("https://") || it.startsWith("http://") }
-    }
+    // 갤로그 주소는 식별코드로 바꿔 받는다. 그 밖의 http 주소는 명단이 적힌 목록 링크다.
+    val userIds = remember(userListText) { guestbookRecipientIds(userListText) }
+    val isRawLinkInput = remember(userListText) { isListLinkInput(userListText) }
     val isLargeList = !isRawLinkInput && userIds.size > LARGE_USER_LIST_LINES
     val rawLinkCount = if (isRawLinkInput) userIds.size else 0
     val latestOnUserListTextChange by rememberUpdatedState(onUserListTextChange)
@@ -127,17 +130,12 @@ fun GuestbookTabContent(
     val hasRecipients = isRawLinkInput || userIds.isNotEmpty()
     val canSend = !isBusy && hasRecipients && messageText.isNotBlank()
     var showLinkHelp by remember { mutableStateOf(false) }
-    val allCachedMessage = "모두 이미 보낸 사람이에요. 다시 보내려면 보낸 기록을 초기화해 주세요."
+    val allCachedMessage = "모두 이미 보낸 사람이에요. 다시 보내려면 보낸 기록을 지워 주세요."
     val placeholderColor = uiColors.textSecondary
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (userListText.isBlank() && messageText.isBlank()) {
-            Text(
-                "여러 사람의 방명록에 같은 글을 한 번에 남겨요",
-                style = MaterialTheme.typography.bodyMedium,
-                color = uiColors.textSecondary,
-                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
-            )
+            DescriptionWithHelp("여러 사람의 방명록에 같은 글을 한 번에 남겨요", "guestbook", uiColors)
         }
 
         GuestbookSectionLabel("받는 사람", uiColors)
@@ -164,7 +162,10 @@ fun GuestbookTabContent(
                     )
                 }
                 TextButton(
-                    onClick = { handleUserListTextChange("") },
+                    onClick = {
+                        clearedList = userListText
+                        handleUserListTextChange("")
+                    },
                     // 보낸 기록을 확인하는 중에 비우면 끝난 뒤 예전 명단으로 확인 창이 뜬다.
                     enabled = !isBusy
                 ) {
@@ -173,15 +174,38 @@ fun GuestbookTabContent(
             } else OutlinedTextField(
                 value = userListText,
                 onValueChange = handleUserListTextChange,
-                placeholder = { Text("식별코드를 한 줄에 하나씩 써 주세요", color = placeholderColor) },
+                placeholder = { Text("식별코드를 한 줄에 하나씩 써 주세요\n예) abc1234\n갤로그 주소도 돼요", color = placeholderColor) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(160.dp),
                 maxLines = Int.MAX_VALUE,
                 shape = RoundedCornerShape(12.dp),
                 colors = dccleanerOutlinedTextFieldColors(uiColors),
-                enabled = !isSending && !isLoadingRawList
+                // 보낸 기록 확인 중에도 잠근다. 그사이 고치면 확정 명단 없이 거르지 않은 명단이 나갈 수 있다(재검증 2026-11-22).
+                enabled = !isBusy
             )
+            clearedList?.takeIf { userListText.isEmpty() }?.let { previous ->
+                UndoRow("명단을 비웠어요", uiColors, key = previous, onTimeout = { clearedList = null }) {
+                    handleUserListTextChange(previous)
+                    clearedList = null
+                }
+            }
+            // 인원 수는 칸 바로 아래 오른쪽에 둔다.
+            val countPill = if (isLoadingRawList || isRawLinkInput) null else recipientCountLabel(userIds.size, distinctIdCount)
+            if (countPill != null) {
+                Text(
+                    countPill,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = uiColors.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .padding(top = 6.dp)
+                        .background(uiColors.primary.copy(alpha = 0.1f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
             rawListError?.let {
                 Text(
                     it,
@@ -200,57 +224,37 @@ fun GuestbookTabContent(
                 isRawLinkInput -> "링크 ${rawLinkCount}개 · 보낼 때 명단을 불러와요"
                 else -> null
             }
-            val countPill = when {
-                isLoadingRawList -> null
-                !isRawLinkInput && distinctIdCount > 0 -> "${"%,d".format(distinctIdCount)}명"
-                else -> null
-            }
-            // 상태 문구와 링크 도움말을 한 줄에 두고, 오른쪽에 인원 수를 붙인다.
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    if (statusText != null) Text(
-                        statusText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = uiColors.textSecondary,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                    // 좁은 폭에서 두 버튼이 한 줄에 안 들어가면 글자를 쪼개지 않고 다음 줄로 넘긴다.
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        TextButton(
-                            onClick = { showLinkHelp = !showLinkHelp },
-                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
-                        ) {
-                            Text(if (showLinkHelp) "링크 안내 닫기" else "목록 링크로 넣기",
-                                style = MaterialTheme.typography.bodySmall, color = uiColors.primary)
-                        }
-                        // 갤창랭킹 결과 화면의 '방명록 보내기'가 받는 사람을 채우고 여기로 돌아온다.
-                        // 명단 확인 중에 탭을 떠나면 확인 결과는 버려지고 확인 창만 남으니 그동안은 막는다.
-                        TextButton(
-                            onClick = onOpenRanking,
-                            enabled = !isBusy,
-                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
-                        ) {
-                            Text("갤창랭킹으로 식별코드 뽑기", style = MaterialTheme.typography.bodySmall,
-                                color = if (isBusy) uiColors.textSecondary else uiColors.primary)
-                        }
+            Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                if (statusText != null) Text(
+                    statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = uiColors.textSecondary,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                // 좁은 폭에서 두 버튼이 한 줄에 안 들어가면 글자를 쪼개지 않고 다음 줄로 넘긴다.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    TextButton(
+                        onClick = { showLinkHelp = !showLinkHelp },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                    ) {
+                        Text(if (showLinkHelp) "링크 안내 닫기" else "링크로 넣는 법",
+                            style = MaterialTheme.typography.bodySmall, color = uiColors.primary)
                     }
-                }
-                if (countPill != null) {
-                    Text(
-                        countPill,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = uiColors.primary,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .background(uiColors.primary.copy(alpha = 0.1f), RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                    // 갤창랭킹 결과 화면의 '방명록 받는 사람에 넣기'가 받는 사람을 채우고 여기로 돌아온다.
+                    // 명단 확인 중에 탭을 떠나면 확인 결과는 버려지고 확인 창만 남으니 그동안은 막는다.
+                    TextButton(
+                        onClick = onOpenRanking,
+                        enabled = !isBusy,
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                    ) {
+                        Text("갤창랭킹으로 식별코드 뽑기", style = MaterialTheme.typography.bodySmall,
+                            color = if (isBusy) uiColors.textSecondary else uiColors.primary)
+                    }
                 }
             }
             if (showLinkHelp) {
                 Text(
-                    "식별코드만 줄마다 적힌 웹페이지 주소를 넣으면 명단을 불러와요. 식별코드와 주소는 함께 쓸 수 없어요.",
+                    "식별코드만 줄마다 적힌 웹페이지 주소를 넣으면 명단을 불러와요. 식별코드와 주소는 함께 쓸 수 없어요. 갤로그 주소는 식별코드로 받아요.",
                     style = MaterialTheme.typography.bodySmall,
                     color = uiColors.textSecondary
                 )
@@ -288,15 +292,15 @@ fun GuestbookTabContent(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "이미 보낸 사람 빼기",
+                            if (cachedUserCount > 0) "${cachedUserCount}명에게 보낸 적 있어요" else "아직 보낸 기록이 없어요",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            if (cachedUserCount > 0) "보낸 적 있는 ${cachedUserCount}명은 자동으로 빼요"
-                            else "아직 보낸 기록이 없어요",
+                            if (cachedUserCount > 0) "다음에 보낼 때 자동으로 빼요" else "보낸 사람은 다음부터 자동으로 빼요",
                             style = MaterialTheme.typography.bodySmall,
-                            color = uiColors.textSecondary
+                            color = uiColors.textSecondary,
+                            modifier = Modifier.padding(top = 3.dp)
                         )
                     }
                     if (cachedUserCount > 0) {
@@ -304,7 +308,7 @@ fun GuestbookTabContent(
                             onClick = { showClearCacheDialog = true },
                             enabled = !isBusy && !isClearingCache
                         ) {
-                            Text("초기화", color = uiColors.danger)
+                            Text("기록 지우기", color = uiColors.danger)
                         }
                     }
                 }
@@ -333,6 +337,10 @@ fun GuestbookTabContent(
                 .fillMaxWidth()
                 .heightIn(min = 52.dp),
             onClick = {
+                if (isSending) {
+                    onOpenProgress()
+                    return@Button
+                }
                 rawListError = null
                 if (resolvedUserIds != null) {
                     if (resolvedUserIds?.isEmpty() == true) {
@@ -408,7 +416,7 @@ fun GuestbookTabContent(
                     }
                 }
             },
-            enabled = canSend,
+            enabled = canSend || isSending,
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
         ) {
@@ -423,15 +431,19 @@ fun GuestbookTabContent(
             val sendCount = resolvedUserIds?.size ?: distinctIdCount
             Text(
                 when {
-                    isSending -> "보내는 중 $progressDone/$progressTotal"
+                    // 누르면 닫아 둔 진행 창을 연다. 다시 보내는 버튼으로 오해하지 않게 하는 일을 적는다.
+                    isSending -> "보내는 중 $progressDone/$progressTotal · 진행 보기"
                     isLoadingRawList -> "명단 불러오는 중"
                     isApplyingCache -> "보낸 기록 확인 중"
                     isRawLinkInput && resolvedUserIds == null -> "명단 불러오기"
                     sendCount > 0 -> "${"%,d".format(sendCount)}명에게 보내기"
                     else -> "보내기"
                 },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                // 보내는 동안 바뀌는 숫자 폭을 고르게 해 가운데 맞춘 글자가 흔들리지 않게 한다.
+                style = MaterialTheme.typography.titleMedium.tabularNums,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -442,10 +454,14 @@ fun GuestbookTabContent(
             uiColors = uiColors,
             userCount = resolvedUserIds?.size ?: userIds.size,
             messagePreview = messageText,
+            justSent = justSentIds?.let { sameRecipients(it, resolvedUserIds ?: userIds) } == true,
             onConfirm = {
                 onShowConfirmDialogChange(false)
                 val message = messageText
                 val ids = resolvedUserIds ?: userIds
+                // 보낸 명단은 다시 쓰지 않는다. 같은 글로 또 누르면 보낸 기록으로 다시 걸러 이번에 보낸 사람을 뺀다.
+                resolvedUserIds = null
+                cachedSkippedCount = 0
                 onIsSendingChange(true)
                 onProgressDoneChange(0)
                 onProgressTotalChange(ids.size)
@@ -483,7 +499,7 @@ fun GuestbookTabContent(
                                     cachedSkippedCount = 0
                                     rawListError = null
                                 } else {
-                                    rawListError = "기록을 초기화하지 못했어요"
+                                    rawListError = "기록을 지우지 못했어요"
                                 }
                             } finally {
                                 isClearingCache = false
@@ -502,15 +518,50 @@ fun GuestbookTabContent(
         )
     }
 
-    // 전송 완료 다이얼로그
-    if (showResultDialog) {
-        GuestbookResultDialog(
-            uiColors = uiColors,
-            successCount = successCount,
-            failCount = failCount,
-            onDismiss = { onShowResultDialogChange(false) }
-        )
-    }
+}
+
+/**
+ * 갤창랭킹에서 뽑은 [newCount]명을 받는 사람에 넣기 전에, 칸이 비어 있지 않으면 바꿀지 더할지 묻는다(보내지는 않는다).
+ * 칸에 목록 링크가 있으면 식별코드와 섞을 수 없어 바꾸기만 고를 수 있다.
+ */
+@Composable
+fun GuestbookRecipientsInsertDialog(
+    uiColors: UiColors,
+    existingText: String,
+    newCount: Int,
+    onReplace: () -> Unit,
+    onAdd: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val links = isListLinkInput(existingText)
+    val existing = remember(existingText) { guestbookRecipientIds(existingText).let { if (links) it.size else it.distinct().size } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = uiColors.card,
+        shape = RoundedCornerShape(16.dp),
+        title = { Text(if (links) "받는 사람 칸에 링크가 ${"%,d".format(existing)}개 있어요" else "받는 사람이 이미 ${"%,d".format(existing)}명 있어요") },
+        text = {
+            Text(
+                if (links) "뽑은 ${"%,d".format(newCount)}명으로 바꿀까요?".keepWords() + "\n" + "링크와 식별코드는 함께 쓸 수 없어요.".keepWords()
+                else "뽑은 ${"%,d".format(newCount)}명을 지금 명단과 바꿀까요, 더할까요?".keepWords() + "\n" + "겹치는 사람은 한 번만 넣어요.".keepWords()
+            )
+        },
+        // 기존 명단을 잃지 않는 더하기를 주 버튼으로 둔다. 링크가 있으면 섞을 수 없어 바꾸기가 주 버튼이다.
+        confirmButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (links) Button(onClick = onReplace, colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
+                    shape = RoundedCornerShape(12.dp)) { Text("명단 바꾸기") }
+                else {
+                    TextButton(onClick = onReplace) { Text("명단 바꾸기", color = uiColors.primary) }
+                    Button(onClick = onAdd, colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
+                        shape = RoundedCornerShape(12.dp)) { Text("더하기", fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("취소", color = uiColors.textSecondary) }
+        }
+    )
 }
 
 @Composable
@@ -535,17 +586,47 @@ private fun GuestbookCard(uiColors: UiColors, content: @Composable ColumnScope.(
     }
 }
 
+private val GALLOG_URL = Regex("""(?i)(?:https?://)?(?:gallog\.dcinside\.com|m\.dcinside\.com/gallog)/([A-Za-z0-9_]+)(?:[/?#].*)?""")
+
+/** 갤로그 주소(https 없어도)면 식별코드. 디시 식별코드는 소문자라 갤로그 주소에서 꺼낸 것은 소문자로 맞춘다. 아니면 null. */
+internal fun gallogId(line: String): String? = GALLOG_URL.matchEntire(line.trim())?.groupValues?.get(1)?.lowercase()
+
+private fun isHttp(line: String) = line.startsWith("https://") || line.startsWith("http://")
+
+/** 받는 사람 칸의 줄들. 빈 줄은 빼고 갤로그 주소는 식별코드로 바꾼다(겹침은 보낼 때 뺀다). */
+internal fun guestbookRecipientIds(input: String): List<String> =
+    input.lines().map { it.trim() }.filter { it.isNotBlank() }.map { gallogId(it) ?: it }
+
+/** 첫 줄이 갤로그가 아닌 http 주소면 목록 링크로 명단을 불러온다. */
+internal fun isListLinkInput(input: String): Boolean =
+    input.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.let { isHttp(it) && gallogId(it) == null } == true
+
 internal fun parseRawLinks(input: String): List<String> {
     val links = input.lines()
         .map { it.trim() }
         .filter { it.isNotBlank() }
 
     require(links.isNotEmpty()) { "링크를 넣어 주세요" }
-    require(links.all { it.startsWith("https://") || it.startsWith("http://") }) {
+    require(links.all(::isHttp)) {
         "링크는 줄마다 http로 시작해야 해요"
     }
+    require(links.none { gallogId(it) != null }) { "갤로그 주소와 목록 링크는 함께 쓸 수 없어요" }
     return links
 }
+
+/** 받는 사람 칸에 [ids]를 더한다. 이미 있는 줄 뒤에 붙이고 겹치는 식별코드는 한 번만 둔다. */
+internal fun addGuestbookRecipients(existingText: String, ids: List<String>): String =
+    (guestbookRecipientIds(existingText) + ids).distinct().joinToString("\n")
+
+/** 받는 사람 칸 오른쪽 인원 표시: "8명", 겹친 줄이 있으면 "8명 · 중복 2줄 뺌"(겹친 줄은 한 번만 보낸다). 비었으면 null. */
+internal fun recipientCountLabel(lines: Int, distinct: Int): String? = when {
+    distinct == 0 -> null
+    lines > distinct -> "${"%,d".format(distinct)}명 · 중복 ${"%,d".format(lines - distinct)}줄 뺌"
+    else -> "${"%,d".format(distinct)}명"
+}
+
+/** 순서·겹침과 상관없이 같은 사람들인지. */
+internal fun sameRecipients(a: List<String>, b: List<String>): Boolean = a.toSet() == b.toSet()
 
 internal fun mergeUserListTexts(texts: List<String>): List<String> =
     texts.asSequence()

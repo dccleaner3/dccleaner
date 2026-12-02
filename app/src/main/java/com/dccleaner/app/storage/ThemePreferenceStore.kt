@@ -1,13 +1,16 @@
 package com.dccleaner.app.storage
 
 import android.content.Context
+import com.dccleaner.app.model.DeleteConditions
 
 private const val THEME_PREFS_NAME = "theme_preferences"
 private const val KEY_DARK_THEME = "dark_theme"
 private const val KEY_RECORD_GUESTBOOK_LOG = "record_guestbook_log"
+private const val KEY_TWOCAPTCHA_OFF = "twocaptcha_off"
 private const val KEY_DELETE_TARGETS = "delete_targets"
 private const val KEY_DELETE_COMMENT_FIRST = "delete_comment_first"
 private const val KEY_DEVELOPER_MODE = "developer_mode"
+private const val KEY_DELETE_CONDITIONS = "delete_conditions"
 
 fun getSavedDarkTheme(context: Context, defaultValue: Boolean): Boolean {
     val prefs = context.applicationContext.getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
@@ -29,13 +32,27 @@ fun saveDarkTheme(context: Context, darkTheme: Boolean) {
 fun getSavedRecordGuestbookLog(context: Context): Boolean =
     context.applicationContext
         .getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
-        .getBoolean(KEY_RECORD_GUESTBOOK_LOG, true)
+        .getBoolean(KEY_RECORD_GUESTBOOK_LOG, false)
 
 fun saveRecordGuestbookLog(context: Context, enabled: Boolean) {
     context.applicationContext
         .getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
         .putBoolean(KEY_RECORD_GUESTBOOK_LOG, enabled)
+        .apply()
+}
+
+/** 2Captcha 키를 두고 쓰지 않는다("어떻게 지울까요"에서 일반). 기본은 키가 있으면 쓴다. */
+fun getSavedTwoCaptchaOff(context: Context): Boolean =
+    context.applicationContext
+        .getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
+        .getBoolean(KEY_TWOCAPTCHA_OFF, false)
+
+fun saveTwoCaptchaOff(context: Context, off: Boolean) {
+    context.applicationContext
+        .getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(KEY_TWOCAPTCHA_OFF, off)
         .apply()
 }
 
@@ -77,5 +94,20 @@ fun saveDeveloperMode(context: Context, enabled: Boolean) {
         .getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
         .putBoolean(KEY_DEVELOPER_MODE, enabled)
+        .apply()
+}
+
+fun getSavedDeleteConditions(context: Context): DeleteConditions =
+    DeleteConditionsCodec.decode(
+        context.applicationContext
+            .getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DELETE_CONDITIONS, null)
+    )
+
+fun saveDeleteConditions(context: Context, conditions: DeleteConditions) {
+    context.applicationContext
+        .getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_DELETE_CONDITIONS, DeleteConditionsCodec.encode(conditions))
         .apply()
 }

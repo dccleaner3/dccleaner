@@ -1,6 +1,7 @@
 package com.dccleaner.app.desktop
 
 import com.dccleaner.app.model.CollectedPost
+import com.dccleaner.app.model.DeleteConditions
 import com.dccleaner.app.model.DeleteQueueCheckpoint
 import com.dccleaner.app.model.DeleteTaskProgress
 import com.dccleaner.app.model.DeleteTaskState
@@ -8,7 +9,8 @@ import com.dccleaner.app.model.isEligibleForResume
 import com.dccleaner.app.platform.ProxyCleanerStorage
 import com.dccleaner.app.runtime.DeleteTaskStorePort
 import com.dccleaner.app.runtime.RuntimeLogSink
-import com.dccleaner.app.runtime.RuntimeNotifier
+import com.dccleaner.app.runtime.NoticeScreen
+import com.dccleaner.app.storage.DeleteConditionsCodec
 import com.dccleaner.app.util.LogVolumeFilter
 import com.dccleaner.app.util.RotatingLogFile
 import com.dccleaner.app.util.SensitiveLogSanitizer
@@ -19,6 +21,7 @@ import com.google.gson.reflect.TypeToken
 import java.awt.SystemTray
 import java.awt.TrayIcon
 import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -54,10 +57,19 @@ class DesktopThemePreferenceStore(
     }
 
     fun getRecordGuestbookLog(): Boolean =
-        preferences.getBoolean(KEY_RECORD_GUESTBOOK_LOG, true)
+        preferences.getBoolean(KEY_RECORD_GUESTBOOK_LOG, false)
 
     fun saveRecordGuestbookLog(enabled: Boolean) {
         preferences.putBoolean(KEY_RECORD_GUESTBOOK_LOG, enabled)
+        preferences.flush()
+    }
+
+    /** 2Captcha 키를 두고 쓰지 않는다("어떻게 지울까요"에서 일반). 기본은 키가 있으면 쓴다. */
+    fun getTwoCaptchaOff(): Boolean =
+        preferences.getBoolean(KEY_TWOCAPTCHA_OFF, false)
+
+    fun saveTwoCaptchaOff(off: Boolean) {
+        preferences.putBoolean(KEY_TWOCAPTCHA_OFF, off)
         preferences.flush()
     }
 
@@ -68,6 +80,17 @@ class DesktopThemePreferenceStore(
     fun saveDeleteTargets(targets: Set<String>) {
         preferences.put(KEY_DELETE_TARGETS, targets.sorted().joinToString(","))
         preferences.flush()
+    }
+
+    fun getDeleteConditions(): DeleteConditions =
+        DeleteConditionsCodec.decode(preferences.get(KEY_DELETE_CONDITIONS, null))
+
+    /** 값이 저장소 한도(8,192자)를 넘으면(아주 긴 정규식) 저장하지 않고 이전 값을 둔 채 false(화면이 알린다). */
+    fun saveDeleteConditions(conditions: DeleteConditions): Boolean {
+        val encoded = DeleteConditionsCodec.encode(conditions)
+        if (encoded.length > Preferences.MAX_VALUE_LENGTH) return false
+        runCatching { preferences.put(KEY_DELETE_CONDITIONS, encoded); preferences.flush() }
+        return true
     }
 
     fun getDeleteCommentFirst(): Boolean =
@@ -89,9 +112,11 @@ class DesktopThemePreferenceStore(
     private companion object {
         const val KEY_DARK_THEME = "dark_theme"
         const val KEY_RECORD_GUESTBOOK_LOG = "record_guestbook_log"
+        const val KEY_TWOCAPTCHA_OFF = "twocaptcha_off"
         const val KEY_DEVELOPER_MODE = "developer_mode"
         const val KEY_DELETE_TARGETS = "delete_targets"
         const val KEY_DELETE_COMMENT_FIRST = "delete_comment_first"
+        const val KEY_DELETE_CONDITIONS = "delete_conditions"
     }
 }
 
@@ -211,10 +236,8 @@ class DesktopDeleteTaskStore(
         if (!tasksFile.exists()) return@runCatching emptyList()
         tasksFile.reader(Charsets.UTF_8).use { reader ->
             val tasks = gson.fromJson<List<DeleteTaskProgress>>(reader, taskListType) ?: emptyList()
-            // 키는 @Transient라 저장되지 않아 Gson이 null로 채운다. 이어서 할 단계(followUp)도 빈 값으로 맞춘다.
-            tasks.map { task ->
-                task.copy(twoCaptchaApiKey = "", followUp = task.followUp?.copy(twoCaptchaApiKey = ""))
-            }
+            // 키는 @Transient라 저장되지 않고, 예전 기록에 없는 목록은 Gson이 null로 둔다. 빈 값으로 맞춘다.
+            tasks.map { it.withStoredDefaults() }
         }
     }.getOrDefault(emptyList())
 
@@ -262,17 +285,38 @@ class DesktopFileLogSink(
     }
 }
 
-class DesktopTrayNotifier : RuntimeNotifier {
+/**
+ * 트레이 알림. 알림(윈도우는 풍선·알림 센터 알림 클릭, 트레이 아이콘 더블클릭)을 누르면 [onOpen]이 마지막 알림의 화면으로 불린다.
+ * 맥은 AWT 알림을 눌러도 앱에 신호가 오지 않아 아무 일도 없다(알림은 그대로 보인다).
+ */
+class DesktopTrayNotifier {
+    /** AWT 이벤트 스레드에서 불린다. 인자는 마지막 알림이 가리키는 화면(이미 썼거나 알림이 없었으면 null). */
+    @Volatile var onOpen: (NoticeScreen?) -> Unit = {}
+    @Volatile private var lastScreen: NoticeScreen? = null
+
     private val trayIcon: TrayIcon? by lazy {
         if (!SystemTray.isSupported()) return@lazy null
-        val image = BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
+        // 트레이 아이콘이 알림 창의 아이콘도 된다. 트레이 크기로 미리 줄여야 자동 축소보다 덜 뭉개진다.
+        val size = SystemTray.getSystemTray().trayIconSize
+        val image = runCatching {
+            Thread.currentThread().contextClassLoader.getResourceAsStream("icons/app.png")
+                ?.use { ImageIO.read(it) }
+                ?.getScaledInstance(size.width, size.height, java.awt.Image.SCALE_SMOOTH)
+        }.getOrNull() ?: BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
         TrayIcon(image, "디시클리너 모바일 & PC").apply {
             isImageAutoSize = true
+            addActionListener {
+                val screen = lastScreen
+                lastScreen = null
+                onOpen(screen)
+            }
             runCatching { SystemTray.getSystemTray().add(this) }
         }
     }
 
-    override fun notify(title: String, message: String) {
+    /** [screen]은 알림을 눌렀을 때 열 화면. */
+    fun notify(title: String, message: String, screen: NoticeScreen) {
+        lastScreen = screen
         trayIcon?.displayMessage(title, message, TrayIcon.MessageType.INFO)
     }
 }
@@ -286,8 +330,15 @@ internal fun atomicWriteText(file: File, text: String) {
         writer.write(text)
         writer.flush()
     }
-    if (file.exists() && !file.delete()) error("Could not replace ${file.absolutePath}")
-    if (!temp.renameTo(file)) error("Could not write ${file.absolutePath}")
+    // 지우고 이름 바꾸기 대신 한 번에 바꾼다(윈도우에서 백신 등이 원래 파일을 잠깐 잡아도 덜 실패하고, 중간에 파일이 비지 않게).
+    try {
+        java.nio.file.Files.move(temp.toPath(), file.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+        java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    } catch (e: java.io.IOException) {
+        error("Could not write ${file.absolutePath}: ${e.message}")
+    }
 }
 
 /**
@@ -323,10 +374,42 @@ internal class DesktopProxyCleanerStorage(
         preferences.flush()
     }
 
+    override fun seenFinishedJobId(): String? = preferences.get(KEY_SEEN_JOB, null)
+
+    override fun saveSeenFinishedJobId(jobId: String) {
+        preferences.put(KEY_SEEN_JOB, jobId)
+        preferences.flush()
+    }
+
+    override fun fastReviewAsked(): Boolean = preferences.getBoolean(KEY_REVIEW_ASKED, false)
+
+    override fun saveFastReviewAsked() {
+        preferences.putBoolean(KEY_REVIEW_ASKED, true)
+        preferences.flush()
+    }
+
+    override fun fastOptOut(): Boolean = preferences.getBoolean(KEY_FAST_OPT_OUT, false)
+
+    override fun saveFastOptOut(off: Boolean) {
+        preferences.putBoolean(KEY_FAST_OPT_OUT, off)
+        preferences.flush()
+    }
+
+    override fun chargeRequestId(): String? = preferences.get(KEY_CHARGE_REQUEST, null)
+
+    override fun saveChargeRequestId(id: String?) {
+        if (id == null) preferences.remove(KEY_CHARGE_REQUEST) else preferences.put(KEY_CHARGE_REQUEST, id)
+        preferences.flush()
+    }
+
     private fun requireStore(): DesktopCredentialStore =
-        credentialStore ?: error("운영체제 보안 저장소를 열지 못했습니다.")
+        credentialStore ?: error("운영체제 보안 저장소를 열지 못했어요.")
 
     private companion object {
         const val KEY_CONSENT = "consent_accepted"
+        const val KEY_SEEN_JOB = "seen_finished_job_id"
+        const val KEY_REVIEW_ASKED = "fast_review_asked"
+        const val KEY_FAST_OPT_OUT = "fast_opt_out"
+        const val KEY_CHARGE_REQUEST = "charge_request_id"
     }
 }

@@ -16,6 +16,9 @@ expect fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: (List<Stri
 /** 로그아웃하면 만들던 것과 결과를 모두 지운다. 화면을 떠났다 오는 것만으로는 결과를 지우지 않는다. */
 expect fun clearGalleryRanking()
 
+/** 로그아웃·앱 닫기 전에 알릴 상태(만드는 중·결과 있음). */
+expect fun galleryRankingWork(): com.dccleaner.app.ui.dialog.SubpageWork
+
 /** 더보기 줄과 아래 탭에 띄울 진행 상태. 만드는 중이 아니면 null. */
 @Composable
 expect fun galleryRankingBadge(): String?

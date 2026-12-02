@@ -1,24 +1,39 @@
 package com.dccleaner.app.ui.card
 
+import com.dccleaner.app.ui.dialog.keepWords
+
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.ui.dialog.GuestbookResultSummary
+import com.dccleaner.app.ui.dialog.guestbookFailReasonLines
 
 @Composable
 fun GuestbookProgressCard(
@@ -28,8 +43,26 @@ fun GuestbookProgressCard(
     progressTotal: Int,
     successCount: Int,
     failCount: Int,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    /** 그만 보내기. 보내던 요청까지만 마치고 멈춘다. */
+    onStop: () -> Unit = {},
+    /** 그만둔 뒤 보내지 않은 사람만 받는 사람 칸에 남긴다. 보낸 명단을 모르면 null(버튼 없음). */
+    onKeepUnsent: (() -> Unit)? = null,
+    /** 끝난 뒤 다시 보낼 만한 실패 식별코드(막아 둔 사람 뺌). 다시 보내기·복사에 쓴다. */
+    failedIds: List<String> = emptyList(),
+    /** 실패한 사람만 받는 사람 칸에 넣는다. null이면 버튼 없음. */
+    onRetryFailed: (() -> Unit)? = null,
+    /** 실패 이유 → 사람 수. */
+    failReasons: Map<String, Int> = emptyMap(),
+    /** 연달아 실패해 스스로 멈췄으면 그 이유. */
+    autoStopReason: String? = null
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(failedIds) { mutableStateOf(false) }
+    // 그만 보내기를 누른 뒤 지금 요청이 끝날 때까지. 창을 닫았다 열면 잊지만 곧 끝나 문제없다.
+    var stopping by remember { mutableStateOf(false) }
+    var confirmStop by remember { mutableStateOf(false) }
+    val stopped = !isSending && progressDone < progressTotal
     val progress = if (progressTotal > 0) {
         progressDone.toFloat() / progressTotal.toFloat()
     } else {
@@ -38,7 +71,10 @@ fun GuestbookProgressCard(
 
     TaskProgressCard(
         title = when {
+            isSending && stopping -> "중단하는 중이에요"
             isSending -> "보내는 중"
+            autoStopReason != null -> "보내기를 멈췄어요"
+            stopped -> "보내기를 중단했어요"
             failCount == 0 -> "모두 보냈어요"
             else -> "${successCount}명에게 보냈어요"
         },
@@ -50,7 +86,8 @@ fun GuestbookProgressCard(
         outlineColor = uiColors.outline,
         logTitle = "상세",
         logs = emptyList(),
-        canClose = !isSending,
+        // 보내는 중에도 닫을 수 있다(닫아도 계속 보낸다).
+        canClose = true,
         onClose = onClose,
         progressContent = {
             Column {
@@ -67,18 +104,103 @@ fun GuestbookProgressCard(
                 )
                 Spacer(Modifier.height(10.dp))
                 GuestbookResultSummary(uiColors, successCount, failCount)
+                // 실패의 내역: 숫자를 앞에 두어 자리를 맞추고, 디시 문구가 길면 한 줄에서 줄인다.
+                val reasonLines = guestbookFailReasonLines(failReasons)
+                if (reasonLines.isNotEmpty()) Column(Modifier.padding(start = 10.dp, top = 6.dp)) {
+                    reasonLines.forEach { (reason, count) ->
+                        Text(
+                            "${count}명 · $reason",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = uiColors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                }
+                if (stopped) Text(
+                    if (autoStopReason != null) "연달아 실패해 남은 ${progressTotal - progressDone}명에게는 안 보냈어요"
+                    else "남은 ${progressTotal - progressDone}명에게는 보내지 않았어요",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = uiColors.textSecondary,
+                    modifier = Modifier.padding(top = if (reasonLines.isEmpty()) 4.dp else 6.dp)
+                )
+                if (autoStopReason != null && !isSending) Text(
+                    "로그인과 인터넷 연결을 확인해 주세요",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = uiColors.danger,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                if (isSending) Text(
+                    "닫아도 계속 보내요 · 더보기 > 방명록에서 다시 봐요".keepWords(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = uiColors.textSecondary,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
             }
         },
+        // 닫기는 삭제 진행 창처럼 오른쪽 위 X 하나로 둔다. 보내는 중에는 보내기 중단만, 끝나면 확인.
         actionContent = {
-            Button(
-                onClick = onClose,
-                enabled = !isSending,
+            if (isSending) OutlinedButton(
+                onClick = { confirmStop = true },
+                enabled = !stopping,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text("확인", fontWeight = FontWeight.SemiBold)
+                Text(if (stopping) "중단하는 중" else "보내기 중단", color = if (stopping) uiColors.textSecondary else uiColors.danger)
+            } else {
+                // 실패한 사람만 다시 보내거나, 목록을 복사해 따로 확인한다(받는 사람 칸에는 넣기만 하고 보내기는 직접 누른다).
+                if (failedIds.isNotEmpty() && onRetryFailed != null) OutlinedButton(
+                    onClick = onRetryFailed,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 52.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(if (failCount > failedIds.size) "막아 둔 사람 빼고 ${failedIds.size}명 다시 보내기" else "실패한 ${failedIds.size}명 다시 보내기", textAlign = TextAlign.Center, color = uiColors.primary)
+                }
+                if (failedIds.isNotEmpty()) TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(failedIds.joinToString("\n")))
+                        copied = true
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Text(if (copied) "다시 보낼 목록을 복사했어요" else "다시 보낼 목록 복사", color = uiColors.primary)
+                }
+                // 그만둔 뒤 명단을 안 보낸 사람만으로 줄여 이어 보내게 한다(보낸 기록이 못 적힌 경우에도 또 가지 않게).
+                if (stopped && onKeepUnsent != null) OutlinedButton(
+                    onClick = onKeepUnsent,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 52.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("보내지 않은 ${progressTotal - progressDone}명만 명단에 남기기", textAlign = TextAlign.Center, color = uiColors.primary)
+                }
+                Button(
+                    onClick = onClose,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("확인", fontWeight = FontWeight.SemiBold)
+                }
             }
+        }
+    )
+
+    if (confirmStop && isSending) AlertDialog(
+        onDismissRequest = { confirmStop = false },
+        containerColor = uiColors.card,
+        shape = RoundedCornerShape(16.dp),
+        title = { Text("보내기를 중단할까요?") },
+        text = { Text("이미 보낸 방명록은 그대로예요") },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmStop = false
+                stopping = true
+                onStop()
+            }) { Text("보내기 중단", color = uiColors.danger) }
+        },
+        dismissButton = {
+            TextButton(onClick = { confirmStop = false }) { Text("계속 보내기", color = uiColors.primary) }
         }
     )
 }

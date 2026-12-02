@@ -16,10 +16,22 @@ class DcCleanerNotifier(
 ) {
     companion object {
         const val EXTRA_RESUME_TASK_ID = "resume_task_id"
+        /** 삭제 완료 알림을 누르면 클리너 탭(결과 바·결과 창이 있는 곳)을 연다. */
+        const val EXTRA_OPEN_CLEANER = "open_cleaner"
+        /** "지우지 못하고 있어요" 알림을 누르면 댓글 자동 정리 화면을 연다. */
+        const val EXTRA_OPEN_COMMENT_CLEANER = "open_comment_cleaner"
+        /** 충전 신청서 알림으로 들어오면 충전 탭을 연다. */
+        const val EXTRA_OPEN_CHARGE = "open_charge"
+        /** 캡챠 알림을 누르면 닫아 둔 캡챠 화면도 다시 연다. */
+        const val EXTRA_OPEN_CAPTCHA = "open_captcha"
         private const val COMPLETION_CHANNEL_ID = "DCCLEANER_COMPLETION_CHANNEL"
         private const val COMPLETION_NOTIFICATION_ID = 3
+        private const val RESTRICTED_NOTIFICATION_ID = 6
         // 충전 알림은 작업 완료 알림을 덮어쓰지 않게 따로 둔다.
         private const val CHARGE_NOTIFICATION_ID = 4
+        private const val COMMENT_FAILING_NOTIFICATION_ID = 7
+        // 방명록 결과는 삭제 완료 알림과 서로 덮어쓰지 않게 따로 둔다.
+        private const val GUESTBOOK_NOTIFICATION_ID = 8
         private const val INTERRUPTION_CHANNEL_ID = "DCCLEANER_INTERRUPTION_CHANNEL"
         private const val INTERRUPTION_NOTIFICATION_BASE_ID = 10_000
     }
@@ -71,7 +83,7 @@ class DcCleanerNotifier(
     }
 
     fun showCaptchaNotification(taskId: String? = null) {
-        val intent = createResumeIntent(taskId)
+        val intent = createResumeIntent(taskId).putExtra(EXTRA_OPEN_CAPTCHA, true)
         val pendingIntent = PendingIntent.getActivity(
             context,
             1,
@@ -79,9 +91,9 @@ class DcCleanerNotifier(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, DcCleanerService.CAPTCHA_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("캡챠 해결이 필요합니다")
-            .setContentText("삭제를 계속하려면 앱을 열어 캡챠를 풀어주세요.")
+            .setSmallIcon(R.drawable.ic_stat_notify)
+            .setContentTitle("캡챠 해결이 필요해요")
+            .setContentText("삭제를 계속하려면 앱을 열어 캡챠를 풀어 주세요.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setAutoCancel(true)
@@ -91,6 +103,33 @@ class DcCleanerNotifier(
         val notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.notify(DcCleanerService.CAPTCHA_NOTIFICATION_ID, notification)
+    }
+
+    /** 삭제 제한 말머리 글을 지울지 앱에서 답해야 할 때. 캡챠 알림 채널(사용자 확인이 필요한 알림)을 같이 쓴다. */
+    fun showRestrictedNotification(galleryName: String) {
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            RESTRICTED_NOTIFICATION_ID,
+            createResumeIntent(null),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, DcCleanerService.CAPTCHA_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_notify)
+            .setContentTitle("삭제 제한 말머리 글을 삭제할까요?")
+            .setContentText("$galleryName 갤러리에서 건너뛴 글이 있어요. 앱에서 골라 주세요.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        val notificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.notify(RESTRICTED_NOTIFICATION_ID, notification)
+    }
+
+    fun cancelRestrictedNotification() {
+        val notificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.cancel(RESTRICTED_NOTIFICATION_ID)
     }
 
     fun cancelCaptchaNotification() {
@@ -109,7 +148,7 @@ class DcCleanerNotifier(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, INTERRUPTION_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_notify)
             .setContentTitle(title)
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
@@ -145,7 +184,7 @@ class DcCleanerNotifier(
         )
         
         return NotificationCompat.Builder(context, DcCleanerService.CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_notify)
             .setContentTitle(title)
             .setContentText(contentText)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -156,20 +195,30 @@ class DcCleanerNotifier(
             .build()
     }
 
-    private fun createCompletionNotification(contentText: String): Notification {
+    private fun createCompletionNotification(
+        contentText: String,
+        title: String = "DC 클리너",
+        openCleaner: Boolean = false,
+        openCommentCleaner: Boolean = false,
+        openCharge: Boolean = false
+    ): Notification {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (openCleaner) putExtra(EXTRA_OPEN_CLEANER, true)
+            if (openCommentCleaner) putExtra(EXTRA_OPEN_COMMENT_CLEANER, true)
+            if (openCharge) putExtra(EXTRA_OPEN_CHARGE, true)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            0,
+            // 충전 알림과 요청 번호를 나눠 서로의 표시(extra)를 덮어쓰지 않게 한다.
+            when { openCleaner -> 1; openCommentCleaner -> 2; openCharge -> 3; else -> 0 },
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         return NotificationCompat.Builder(context, COMPLETION_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("DC 클리너")
+            .setSmallIcon(R.drawable.ic_stat_notify)
+            .setContentTitle(title)
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -200,7 +249,7 @@ class DcCleanerNotifier(
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.notify(
             COMPLETION_NOTIFICATION_ID,
-            createCompletionNotification(contentText)
+            createCompletionNotification(contentText, openCleaner = true)
         )
     }
 
@@ -210,15 +259,40 @@ class DcCleanerNotifier(
         notificationManager.notify(CHARGE_NOTIFICATION_ID, createCompletionNotification(contentText))
     }
 
-    fun showGuestbookCompletedNotification(successCount: Int, failCount: Int) {
+    /** 완료 채널 알림이 실제로 보이는지(앱 알림 권한과 그 채널이 켜짐). */
+    fun canShowCompletionNotification(): Boolean =
+        androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .getNotificationChannel(COMPLETION_CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+
+    /** 신청서를 보내지 않고 충전 창을 닫은 사람에게 한 번. 누르면 충전 탭이 열리고, 충전 탭을 열면 [cancelChargeNotification]이 지운다. */
+    fun showChargeReminderNotification(contentText: String) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .notify(CHARGE_NOTIFICATION_ID, createCompletionNotification(contentText, openCharge = true))
+    }
+
+    /** 댓글 자동 정리가 확인을 연달아 실패하기 시작했을 때(로그인 풀림이 가장 흔하다) 한 번. */
+    fun showCommentCleanerFailingNotification() {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(
+            COMMENT_FAILING_NOTIFICATION_ID,
+            createCompletionNotification("댓글을 지우지 못하고 있어요 · 로그인이 풀렸을 수 있어요", openCommentCleaner = true)
+        )
+    }
+
+    /** 확인이 다시 되거나 댓글 자동 정리 화면을 열면 지운다. */
+    fun cancelCommentCleanerFailingNotification() {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(COMMENT_FAILING_NOTIFICATION_ID)
+    }
+
+    /** 충전 탭을 열면 이미 와 있던 충전 알림을 지운다. */
+    fun cancelChargeNotification() {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(CHARGE_NOTIFICATION_ID)
+    }
+
+    fun showGuestbookCompletedNotification(title: String, contentText: String) {
         val notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(
-            COMPLETION_NOTIFICATION_ID,
-            createCompletionNotification(
-                "방명록 전송 완료: 성공 ${successCount}명, 실패 ${failCount}명"
-            )
-        )
+        notificationManager.notify(GUESTBOOK_NOTIFICATION_ID, createCompletionNotification(contentText, title = title))
     }
 
     fun cancelNotification() {

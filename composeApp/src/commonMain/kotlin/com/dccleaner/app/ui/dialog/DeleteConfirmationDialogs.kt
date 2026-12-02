@@ -1,8 +1,11 @@
 package com.dccleaner.app.ui.dialog
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import com.dccleaner.app.ui.proxy.ULTRA_STRONG
+import com.dccleaner.app.ui.proxy.ultraAccent
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -42,9 +45,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.model.ProxyCleanerPricing
 import com.dccleaner.app.model.ProxyCleanerQuote
+import com.dccleaner.app.model.fastBudgetCounts
 import com.dccleaner.app.model.calculateQuote
 import com.dccleaner.app.model.formatWon
-import com.dccleaner.app.ui.proxy.ULTRA_COLORS
 import com.dccleaner.app.ui.proxy.UltraButton
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Switch
@@ -62,37 +65,37 @@ data class ProxyStartSummary(
     val balance: Long?,
     val activeJob: Boolean,
     val starting: Boolean,
-    val speedMultiplier: Double?,
+    val speedMultiplier: Int?,
     /** "최근 글부터 삭제" slows the server down, so it can't be combined with 초고속 삭제. */
     val newestFirstConflict: Boolean = false,
-    val regexConflict: Boolean = false,
     val pricing: ProxyCleanerPricing? = null,
     /** 충전 탭에 채워 넣을 갤로그 글·댓글 수. */
     val chargePostCount: Int = 0,
-    val chargeCommentCount: Int = 0
+    val chargeCommentCount: Int = 0,
+    /** 남은 삭제 개수를 다시 읽는 중. */
+    val refreshing: Boolean = false
 ) {
-    /** 충전 탭에 채우는 글·댓글 수 그대로의 예상 견적. 최소 결제 금액이 있어 개수가 더 늘 수 있다. */
+    /** 충전 탭이 채울 개수(계정 전체 − 잔고)의 견적. 잔고로 다 지울 수 있으면 null. 최소 결제 금액이 있어 개수가 더 늘 수 있다. */
     val chargeQuote: ProxyCleanerQuote?
-        get() = pricing?.calculateQuote(chargePostCount, chargeCommentCount)
+        get() = fastBudgetCounts(chargePostCount, chargeCommentCount, balance)
+            .takeIf { it.first + it.second > 0 }?.let { pricing?.calculateQuote(it.first, it.second) }
 }
-
-/** 초고속 삭제를 글부터 하려 할 때 권하는 방법: 댓글 삭제로 바꾸기(한 종류) 또는 순서를 댓글 먼저로(함께 지울 때). */
-enum class CommentFirstAdviceMode { SWITCH, REORDER }
 
 /** 글+댓글을 함께 지울 때 시작 확인 창의 한 단계. */
 data class DeleteDialogPhase(val label: String, val galleryNames: List<String>, val filters: List<String>)
 
 @Composable
-private fun PhaseSummary(index: Int, phase: DeleteDialogPhase, uiColors: UiColors) {
+private fun PhaseSummary(index: Int?, phase: DeleteDialogPhase, uiColors: UiColors, restrictedNote: Boolean = false) {
     var expanded by remember { mutableStateOf(false) }
     val summary = phase.galleryNames.take(2).joinToString(" · ") +
         if (phase.galleryNames.size > 2) " 외 ${phase.galleryNames.size - 2}개" else ""
+    // 갤러리 상자와 같은 이유로 글자색을 직접 정한다(다크에서 기본값이 파랑).
     Surface(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), color = uiColors.surfaceVariant,
-        shape = RoundedCornerShape(12.dp)) {
+        contentColor = MaterialTheme.colorScheme.onSurface, shape = RoundedCornerShape(12.dp)) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("${index + 1}. ${phase.label} · 갤러리 ${phase.galleryNames.size}개", fontWeight = FontWeight.SemiBold)
+                    Text("${index?.let { "${it + 1}. " }.orEmpty()}${phase.label} · 갤러리 ${phase.galleryNames.size}개", fontWeight = FontWeight.SemiBold)
                     if (!expanded) Text(summary, maxLines = 1, overflow = TextOverflow.Ellipsis, color = uiColors.textSecondary)
                 }
                 Icon(
@@ -102,10 +105,22 @@ private fun PhaseSummary(index: Int, phase: DeleteDialogPhase, uiColors: UiColor
             }
             if (expanded) phase.galleryNames.forEach { Text(it, modifier = Modifier.padding(top = 6.dp)) }
             Spacer(Modifier.height(8.dp))
-            phase.filters.ifEmpty { listOf("추가 조건 없음") }.forEach { Text("• $it", color = uiColors.textSecondary) }
+            phase.filters.ifEmpty { listOf("조건 없이 모두 지워요") }.forEach { ConditionBullet(it, uiColors) }
+            if (restrictedNote) RestrictedPostsNote(uiColors)
         }
     }
 }
+
+@Composable
+private fun RestrictedPostsNote(uiColors: UiColors) = ConditionBullet("삭제 제한 말머리 글: 작업 중에 물어봐요", uiColors)
+
+/** 조건 한 줄. 줄이 넘치면 글머리표 뒤에 맞춰 낱말 단위로 바꾼다(정규식·작성일 문장이 길어 좁은 창에서 두 줄이 된다). */
+@Composable
+internal fun ConditionBullet(text: String, uiColors: UiColors) = Text(
+    "• $text".keepWords(),
+    color = uiColors.textSecondary,
+    style = LocalTextStyle.current.copy(textIndent = TextIndent(restLine = 12.sp))
+)
 
 @Composable
 fun StartDeletionDialog(
@@ -123,15 +138,23 @@ fun StartDeletionDialog(
     useProxy: Boolean = false,
     onUseProxyChange: (Boolean) -> Unit = {},
     onDisableNewestFirst: () -> Unit = {},
-    /** 계정에 남은 댓글 수. 초고속 삭제로 글부터 지우려 할 때 댓글 먼저 지우기를 권한다. */
+    /** 계정에 남은 댓글 수. 없으면 댓글도 지우라고 권하지 않는다. */
     remainingCommentCount: Int = 0,
-    onSwitchToComments: () -> Unit = {},
-    /** 함께 지울 때 순서를 댓글 먼저로 바꾼다(창은 그대로). */
-    onReorderCommentFirst: () -> Unit = {},
-    /** 댓글부터 지우라고 권할지와 그 방법. null이면 권하지 않는다. */
-    commentFirstAdvice: CommentFirstAdviceMode? = if (deleteType == "posting") CommentFirstAdviceMode.SWITCH else null,
-    /** 글+댓글을 함께 지울 때 순서대로의 단계. 비어 있으면 한 종류만 지운다. */
-    phases: List<DeleteDialogPhase> = emptyList()
+    onAddComments: () -> Unit = {},
+    /** 글만 지우려 할 때 댓글도 함께 지우라고 권할지. */
+    adviseAddComments: Boolean = false,
+    /** 글+댓글을 함께 지울 때의 단계. 비어 있으면 한 종류만 지운다. */
+    phases: List<DeleteDialogPhase> = emptyList(),
+    /** 일반 삭제의 (로그인 때 글·댓글 수 합, 갤러리 일부·조건 때문에 더 적을 수 있는지). 모르면 null. */
+    directEstimate: Pair<Int, Boolean>? = null,
+    /** 2Captcha 키가 있어 캡챠를 자동으로 푸는지. 없으면 예상 시간에 "직접 풀면 더 걸린다"를 붙인다. */
+    twoCaptchaConfigured: Boolean = false,
+    /** [directEstimate] 중 조건 때문에 절반 속도로 지우는 개수. */
+    directHalvedCount: Int = 0,
+    /** 남은 삭제 개수를 못 읽었을 때 "다시 확인". null이면 버튼이 없다. */
+    onRetryBalance: (() -> Unit)? = null,
+    /** 중단한 작업을 이어하기로 연 창. 제목·버튼을 "이어서 삭제"로 보인다. */
+    resuming: Boolean = false
 ) {
     val activeProxy = proxy?.takeIf { useProxy }
     val needsCharge = activeProxy != null && !activeProxy.activeJob && activeProxy.balance != null &&
@@ -169,20 +192,21 @@ fun StartDeletionDialog(
                 ) {
                     if (phases.isNotEmpty()) {
                         item {
-                            Text("${phases.joinToString("과 ") { it.label }}을 차례로 삭제할까요?",
+                            // 좁은 창에서 "삭제할까/요?"로 끊기지 않게 어구 사이에서 줄을 바꾼다.
+                            Text("${phases.joinToString("과 ") { it.label }}을\n${if (resuming) "이어서" else if (useProxy) "함께" else "차례로"} 삭제할까요?",
                                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
                             Text("지운 글·댓글은 되돌릴 수 없어요", color = uiColors.danger, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(4.dp))
-                            Text("${phases.first().label}을 다 지우면 이어서 ${phases.last().label}을 자동으로 지워요",
+                            Text(if (useProxy) "글과 댓글을 동시에 지워요" else "${phases.first().label}을 다 지우면 이어서 ${phases.last().label}을 자동으로 지워요",
                                 style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
                         }
-                        phases.forEachIndexed { index, phase -> item { PhaseSummary(index, phase, uiColors) } }
-                        if (questionPostsMayBeExcluded) item {
-                            Text("질문글 등 일부 글은 빠질 수 있어요", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+                        // 삭제 제한 말머리 글 안내는 게시글 단계에만 해당하므로 그 상자 안 조건 목록에 붙인다.
+                        phases.forEachIndexed { index, phase ->
+                            item { PhaseSummary(index.takeUnless { useProxy }, phase, uiColors, questionPostsMayBeExcluded && phase.label == "게시글") }
                         }
                     } else item {
-                        Text("${targetLabel}을 삭제할까요?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text(if (resuming) "${targetLabel}을\n이어서 삭제할까요?" else "${targetLabel}을 삭제할까요?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
                         Text("지운 글·댓글은 되돌릴 수 없어요", color = uiColors.danger, fontWeight = FontWeight.Medium)
                     }
@@ -191,6 +215,8 @@ fun StartDeletionDialog(
                             onClick = { galleriesExpanded = !galleriesExpanded },
                             modifier = Modifier.fillMaxWidth(),
                             color = uiColors.surfaceVariant,
+                            // 이 회색은 다크에서 강조 상자 색과 같아 기본 글자색이 파랑이 된다(라이트는 검정). 직접 정한다.
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Row(
@@ -220,42 +246,44 @@ fun StartDeletionDialog(
                     if (phases.isEmpty()) item {
                         Spacer(Modifier.height(4.dp))
                         Text("적용 조건", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        activeFilters.ifEmpty { listOf("추가 조건 없음") }.forEach { filter ->
-                            Text("• $filter", color = uiColors.textSecondary)
-                        }
-                        if (questionPostsMayBeExcluded) {
-                            Spacer(Modifier.height(8.dp))
-                            Text("질문글 등 일부 글은 빠질 수 있어요", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+                        activeFilters.ifEmpty { listOf("조건 없이 모두 지워요") }.forEach { ConditionBullet(it, uiColors) }
+                        if (questionPostsMayBeExcluded) RestrictedPostsNote(uiColors)
+                    }
+                    // 일반 삭제도 얼마나 지우고 얼마나 걸릴지 시작 전에 보여 준다(초고속은 아래 카드가 개수를 보여 준다).
+                    directEstimateText(directEstimate, twoCaptchaConfigured, directHalvedCount)?.takeIf { activeProxy == null }?.let { text ->
+                        item {
+                            Text(text, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
                         }
                     }
                     if (proxy != null) item {
                         val shape = RoundedCornerShape(12.dp)
                         Surface(
-                            color = if (useProxy) ULTRA_COLORS[0].copy(alpha = 0.08f) else uiColors.surfaceVariant,
+                            color = if (useProxy) ultraAccent(uiColors).copy(alpha = 0.08f) else uiColors.surfaceVariant,
                             shape = shape,
+                            // 갤러리 상자와 같은 이유(다크에서 기본 글자색이 파랑)로 직접 정한다.
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             border = if (useProxy) BorderStroke(1.dp, rememberUltraBrush()) else null
                         ) {
                             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
                                     Modifier.fillMaxWidth().toggleable(
                                         useProxy,
-                                        enabled = !proxy.newestFirstConflict && !proxy.regexConflict,
+                                        enabled = !proxy.newestFirstConflict,
                                         role = Role.Switch,
                                         onValueChange = onUseProxyChange
                                     ),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(Modifier.weight(1f)) {
+                                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
                                         Text("⚡ 초고속 삭제 사용", fontWeight = FontWeight.Bold)
                                         val speed = proxy.speedMultiplier?.takeIf { it > 1 }
-                                            ?.let { "평균 ${it.toString().removeSuffix(".0")}배 빠르게" } ?: "더 빠르게"
+                                            ?.let { "평균 ${it}배 빠르게" } ?: "더 빠르게"
                                         Text(
                                             when {
-                                                proxy.regexConflict -> "정규식 조건은 직접 삭제에서만 사용할 수 있어요 · 조건을 해제한 뒤 켜 주세요"
-                                                proxy.newestFirstConflict -> "${newestFirstLabel}를 켜면 쓸 수 없어요 · 속도가 느려져 지원하지 않아요"
-                                                useProxy -> "캡챠 없이 $speed · 앱을 꺼도 서버에서 계속"
+                                                proxy.newestFirstConflict -> "${newestFirstLabel}와 함께 쓸 수 없어요"
+                                                useProxy -> "캡챠 없이 $speed".keepWords() + "\n" + "앱을 꺼도 계속 지워요".keepWords()
                                                 else -> "켜면 캡챠 없이 $speed 삭제해요"
-                                            },
+                                            }.keepWords(),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = uiColors.textSecondary
                                         )
@@ -263,35 +291,36 @@ fun StartDeletionDialog(
                                     Switch(
                                         checked = useProxy,
                                         onCheckedChange = null,
-                                        enabled = !proxy.newestFirstConflict && !proxy.regexConflict,
-                                        colors = SwitchDefaults.colors(checkedTrackColor = ULTRA_COLORS[0], checkedThumbColor = Color.White)
+                                        enabled = !proxy.newestFirstConflict,
+                                        colors = SwitchDefaults.colors(checkedTrackColor = ULTRA_STRONG, checkedThumbColor = Color.White)
                                     )
                                 }
-                                if (proxy.newestFirstConflict && !proxy.regexConflict) TextButton(onClick = onDisableNewestFirst, contentPadding = PaddingValues(0.dp)) {
+                                if (proxy.newestFirstConflict) TextButton(onClick = onDisableNewestFirst, contentPadding = PaddingValues(0.dp)) {
                                     Text("${newestFirstLabel} 끄고 초고속 삭제 쓰기")
                                 }
                                 if (useProxy) {
                                     val upTo = if (proxy.estimateIsUpperBound) "최대 " else ""
                                     val estimatedCount = proxy.estimatedCount.toLong()
                                     Text(
-                                        "삭제 대상: $upTo${formatNumber(estimatedCount)}개 · 사용 가능 ${proxy.balance?.let { "${formatNumber(it)}개" } ?: "확인하지 못함"}",
+                                        // 360dp에서 한 줄에 다 들어가지 않아 두 줄로 나눈다. 잔고를 못 읽었으면 아래 빨간 줄이 알린다.
+                                        "삭제 대상 $upTo${formatNumber(estimatedCount)}개" +
+                                            (proxy.balance?.let { "\n남은 삭제 개수 ${formatNumber(it)}개" } ?: ""),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = uiColors.textSecondary
                                     )
-                                    // 잔고가 없으면 어차피 충전부터 해야 하니 순서 안내는 하지 않는다.
-                                    if (commentFirstAdvice != null && remainingCommentCount > 0 && !proxy.activeJob &&
-                                        (proxy.balance ?: 0L) > 0) CommentFirstAdvice(
-                                        uiColors = uiColors,
-                                        commentCount = remainingCommentCount,
-                                        mode = commentFirstAdvice,
-                                        onAction = if (commentFirstAdvice == CommentFirstAdviceMode.REORDER) onReorderCommentFirst else onSwitchToComments
-                                    )
                                     val warning = when {
                                         proxy.activeJob -> "이 계정은 초고속 삭제가 진행 중이에요. 끝난 뒤 시작할 수 있어요."
-                                        proxy.balance == null -> "삭제 가능한 개수를 확인하지 못했어요. 충전 탭에서 새로고침해 주세요."
+                                        proxy.balance == null -> "남은 개수를 못 읽었어요"
                                         else -> null
                                     }
-                                    if (warning != null) Text(warning, color = uiColors.danger, fontWeight = FontWeight.Medium)
+                                    if (warning != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(warning.keepWords(), Modifier.weight(1f), color = uiColors.danger, fontWeight = FontWeight.Medium)
+                                        if (!proxy.activeJob && proxy.balance == null && onRetryBalance != null) {
+                                            TextButton(onClick = onRetryBalance, enabled = !proxy.refreshing) {
+                                                Text(if (proxy.refreshing) "확인 중…" else "다시 확인")
+                                            }
+                                        }
+                                    }
                                     val partial = !proxy.activeJob && !needsCharge && proxy.balance != null && proxy.balance < estimatedCount
                                     val quote = proxy.chargeQuote
                                     // 결제 전에 금액을 먼저 보여 준다. 잔고가 없는 건 오류가 아니라 다음 단계다.
@@ -303,7 +332,7 @@ fun StartDeletionDialog(
                                         Column(Modifier.padding(12.dp)) {
                                             Text(
                                                 if (needsCharge) "충전하면 바로 시작할 수 있어요"
-                                                else "지금은 충전된 ${formatNumber(proxy.balance ?: 0L)}개까지만 삭제하고 멈춰요",
+                                                else "지금은 남은 삭제 개수 ${formatNumber(proxy.balance ?: 0L)}개까지만 지우고 멈춰요",
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             if (quote != null) Text(
@@ -323,11 +352,14 @@ fun StartDeletionDialog(
                                     )
                                 }
                                 if (!useProxy && proxy.activeJob) Text(
-                                    "진행 중인 초고속 삭제가 끝나면 직접 삭제를 시작할 수 있어요", color = uiColors.danger
+                                    "진행 중인 초고속 삭제가 끝나면 일반 삭제를 시작할 수 있어요", color = uiColors.danger
                                 )
                             }
                         }
                     }
+                    // 초고속 카드의 잔고·충전 안내를 밀어내지 않게 카드 아래에 둔다. 잔고가 없으면 어차피 충전부터 해야 하니 안내하지 않는다.
+                    if (adviseAddComments && remainingCommentCount > 0 && activeProxy?.activeJob == false &&
+                        (activeProxy.balance ?: 0L) > 0) item { AddCommentsAdvice(uiColors, onAddComments) }
                 }
                 HorizontalDivider(color = uiColors.outline)
                 Column(
@@ -352,6 +384,7 @@ fun StartDeletionDialog(
                             when {
                                 needsCharge -> "삭제 개수 충전하기"
                                 checkingSession -> "로그인 상태 확인 중…"
+                                resuming -> "이어서 삭제"
                                 else -> "삭제 시작"
                             }
                         )
@@ -363,68 +396,47 @@ fun StartDeletionDialog(
     }
 }
 
-/** 초고속 삭제를 댓글부터 할 때 줄어드는 시간(최대 배수). */
-private const val COMMENT_FIRST_SPEEDUP = 3
-
-/**
- * 글부터 지우려는 사람에게 순서에 따른 속도 차이를 보여 주고 댓글부터 지우도록 권한다.
- * 고르는 건 사용자 몫이라 아래 '초고속 삭제 시작'은 그대로 둔다.
- */
+/** 초고속 삭제를 글만 하려는 사람에게 댓글도 함께 지우라고 권한다. 고르는 건 사용자 몫이라 아래 '초고속 삭제 시작'은 그대로 둔다. */
 @Composable
-private fun CommentFirstAdvice(
-    uiColors: UiColors,
-    commentCount: Int,
-    mode: CommentFirstAdviceMode,
-    onAction: () -> Unit
-) {
-    val ratio = COMMENT_FIRST_SPEEDUP
+private fun AddCommentsAdvice(uiColors: UiColors, onAddComments: () -> Unit) {
     Surface(
         color = uiColors.primary.copy(alpha = 0.08f),
         border = BorderStroke(1.dp, uiColors.primary.copy(alpha = 0.45f)),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("댓글부터 지우면 최대 ${ratio}배 빨라요", style = MaterialTheme.typography.titleMedium,
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("댓글도 동시에 지우면 더 빨라요", style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold, color = uiColors.primary)
-            Text(
-                "초고속 삭제는 댓글 → 글 순서로 지울 때 가장 빨리 끝나요.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            SpeedBar("댓글 먼저", "가장 빠름", 1f, uiColors.primary, uiColors)
-            SpeedBar("글 먼저", "최대 ${ratio}배 느림", 1f / ratio, uiColors.textSecondary, uiColors)
+            Text("글과 댓글을 동시에 지워서 따로 지우는 것보다 빨리 끝나요.",
+                style = MaterialTheme.typography.bodyMedium)
             Button(
-                onClick = onAction,
+                onClick = onAddComments,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text(
-                    if (mode == CommentFirstAdviceMode.REORDER) "댓글 먼저 지우도록 순서 바꾸기"
-                    else "댓글 ${formatNumber(commentCount.toLong())}개부터 지우기",
-                    fontWeight = FontWeight.Bold
-                )
+                Text("댓글도 동시에 지우기", fontWeight = FontWeight.Bold)
             }
-            Text(
-                if (mode == CommentFirstAdviceMode.REORDER) "글은 댓글을 다 지운 뒤 같은 작업에서 이어서 지워요"
-                else "댓글 삭제로 바꾼 뒤 갤러리를 골라 시작해요 · 글은 댓글이 끝난 다음에 지우면 돼요",
+            Text("댓글 갤러리와 조건을 확인한 뒤 시작해요",
                 style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
-            )
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         }
     }
 }
 
-@Composable
-private fun SpeedBar(label: String, value: String, fraction: Float, color: Color, uiColors: UiColors) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth()) {
-            Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            Text(value, style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold, color = color)
-        }
-        Box(Modifier.fillMaxWidth().height(8.dp).background(uiColors.outline.copy(alpha = 0.35f), RoundedCornerShape(4.dp))) {
-            Box(Modifier.fillMaxWidth(fraction.coerceIn(0.05f, 1f)).height(8.dp).background(color, RoundedCornerShape(4.dp)))
-        }
-    }
+/**
+ * 일반 삭제 시작 창의 개수·시간 한 줄. 시간은 비교 창과 같은 시간당 1,800개(캡챠를 자동으로 풀 때)로 세고,
+ * 그중 [halvedCount]개는 조건 카드의 "조건 때문에 절반"과 같은 속도로 센다.
+ * 키가 없으면 캡챠를 직접 풀어야 해 더 걸린다고 덧붙인다. 개수를 모르면 null.
+ */
+internal fun directEstimateText(estimate: Pair<Int, Boolean>?, twoCaptchaConfigured: Boolean, halvedCount: Int = 0): String? {
+    val (count, upperBound) = estimate?.takeIf { it.first > 0 } ?: return null
+    val halved = halvedCount.coerceIn(0, count).toLong()
+    val seconds = kotlin.math.ceil((count - halved) * 3_600.0 / directDeletionsPerHour(false) +
+        halved * 3_600.0 / directDeletionsPerHour(true)).toLong()
+    // "예상 약 3시간 30분"은 한 덩어리로 줄을 바꾼다.
+    val duration = "예상 약 ${formatQuoteDuration(seconds).removePrefix("약 ")}".replace(' ', '\u00A0')
+    val line = "삭제 대상 ${if (upperBound) "최대 " else ""}${formatNumber(count.toLong())}개".keepWords() + "\n" + duration.keepWords()
+    return line + if (twoCaptchaConfigured) "" else "\n" + "(캡챠를 직접 풀면 더 걸려요)".keepWords()
 }

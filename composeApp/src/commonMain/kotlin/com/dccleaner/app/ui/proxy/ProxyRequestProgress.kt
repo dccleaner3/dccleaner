@@ -83,23 +83,6 @@ fun RequestProgressBar(active: Boolean, modifier: Modifier = Modifier, color: Co
             .semantics { if (active) progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate })
 }
 
-/** 다음 자동 동기화까지 남은 시간. 동기화 요청이 5초를 넘기면 요청 막대처럼 반복한다. */
-@Composable
-fun SyncProgressBar(waitStartedAt: Long, intervalMillis: Long, syncing: Boolean, color: Color, modifier: Modifier = Modifier) {
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(waitStartedAt, intervalMillis, syncing) {
-        if (syncing) {
-            progress.snapTo(1f)
-            delay(REQUEST_CYCLE_MILLIS.toLong())
-            while (true) progress.fillOver(REQUEST_CYCLE_MILLIS.toLong())
-        }
-        val elapsed = (currentTimeMillis() - waitStartedAt).coerceIn(0L, intervalMillis)
-        progress.fillOver(intervalMillis, from = elapsed / intervalMillis.toFloat())
-    }
-    // 작업 진행 막대보다 눈에 덜 띄게 얇고 옅게 그린다.
-    ProgressTrack({ progress.value }, color.copy(alpha = 0.7f), modifier, thickness = 2.dp)
-}
-
 @Composable
 private fun ProgressTrack(progress: () -> Float, color: Color, modifier: Modifier, thickness: Dp = 4.dp) {
     // 진행률은 그리기 단계에서만 읽어 매 프레임 재구성을 피한다.
@@ -108,39 +91,8 @@ private fun ProgressTrack(progress: () -> Float, color: Color, modifier: Modifie
         .drawBehind { drawRect(color, size = size.copy(width = size.width * progress().coerceIn(0f, 1f))) })
 }
 
-/** 서버 작업 화면 상단: 중단 요청 중이면 요청 막대, 아니면 다음 업데이트까지의 막대. 화면을 가리지 않는다. */
-@Composable
-fun ProxySyncHeader(
-    uiColors: UiColors,
-    cancelling: Boolean,
-    syncing: Boolean,
-    syncFailed: Boolean,
-    waitStartedAt: Long,
-    intervalMillis: Long,
-    modifier: Modifier = Modifier
-) {
-    val (label, status, statusColor) = when {
-        cancelling -> Triple("중단 요청을 보내고 있어요", "", uiColors.danger)
-        syncFailed -> Triple("연결이 불안정해요", "다시 연결하는 중", uiColors.warningText)
-        syncing -> Triple("서버와 동기화", "업데이트 중…", uiColors.textSecondary)
-        else -> Triple("서버와 동기화", "${intervalMillis / 1_000}초마다 업데이트", uiColors.textSecondary)
-    }
-    Column(modifier.fillMaxWidth().padding(top = 12.dp).semantics(mergeDescendants = true) {
-        liveRegion = LiveRegionMode.Polite
-        contentDescription = listOf(label, status).filter(String::isNotBlank).joinToString(", ")
-    }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                color = if (cancelling) uiColors.danger else uiColors.textSecondary)
-            Text(status, style = MaterialTheme.typography.labelMedium, color = statusColor)
-        }
-        if (cancelling) RequestProgressBar(true, color = uiColors.danger)
-        else SyncProgressBar(waitStartedAt, intervalMillis, syncing,
-            if (syncFailed) uiColors.warningText else ULTRA_COLORS[0])
-    }
-}
 
-/** 초고속 삭제 시작 요청이 끝나 작업 화면으로 넘어가기 전까지 보여 준다. [stoppingLocal]이면 초고속으로 바꾸려고 직접 삭제를 끝내는 중이다. */
+/** 초고속 삭제 시작 요청이 끝나 작업 화면으로 넘어가기 전까지 보여 준다. [stoppingLocal]이면 초고속으로 바꾸려고 일반 삭제를 끝내는 중이다. */
 @Composable
 fun ProxyStartingCard(uiColors: UiColors, stoppingLocal: Boolean = false) {
     val startedAt = remember { currentTimeMillis() }
@@ -153,7 +105,7 @@ fun ProxyStartingCard(uiColors: UiColors, stoppingLocal: Boolean = false) {
             Column(Modifier.widthIn(max = 360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("⚡", style = MaterialTheme.typography.displaySmall)
                 Spacer(Modifier.height(16.dp))
-                Text(if (stoppingLocal) "직접 삭제를 멈추고 있어요" else "작업을 등록하고 있어요", style = MaterialTheme.typography.titleLarge,
+                Text(if (stoppingLocal) "일반 삭제를 멈추고 있어요" else "작업을 등록하고 있어요", style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -165,7 +117,7 @@ fun ProxyStartingCard(uiColors: UiColors, stoppingLocal: Boolean = false) {
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 )
                 Spacer(Modifier.height(24.dp))
-                RequestProgressBar(true, color = ULTRA_COLORS[0])
+                RequestProgressBar(true, color = ultraAccent(uiColors))
             }
         }
     }

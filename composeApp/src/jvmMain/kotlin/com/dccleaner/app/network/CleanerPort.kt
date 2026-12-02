@@ -5,6 +5,13 @@ import com.dccleaner.app.model.DeleteResult
 import com.dccleaner.app.model.PostDetails
 import com.dccleaner.app.model.PostListResult
 
+/** 댓글 자동 정리가 쓰는 디시 요청. 테스트에서 가짜로 바꿔 끼운다. */
+interface CommentMonitorPort {
+    suspend fun getRecentWrittenPosts(page: Int = 1): List<MonitoredWrittenPost>?
+    suspend fun getMonitoredPostComments(post: MonitoredWrittenPost): List<MonitoredPostComment>?
+    suspend fun deleteMonitoredPostComment(post: MonitoredWrittenPost, commentId: String): Boolean
+}
+
 interface CleanerPort {
     fun getPostListSize(): Int
     fun getFirstPost(): String?
@@ -15,6 +22,8 @@ interface CleanerPort {
     fun getPostUrl(postNo: String): String?
     fun isPostDccon(postNo: String): Boolean
     fun getPostText(postNo: String): String
+    /** 갤로그 목록에 적힌 그 글의 갤러리 이름. */
+    fun getPostGalleryName(postNo: String): String? = null
     fun getUserId(): String
     fun getPostAgeDays(postNo: String): Long?
     fun has2CaptchaKey(): Boolean
@@ -28,6 +37,12 @@ interface CleanerPort {
         solveCaptcha: Boolean = false,
         deleteQuestionPosts: Boolean = false
     ): DeleteResult
+    /**
+     * 캡챠 대기 중 자동 확인용 한 번 시도. [deletePost]의 실패 뒤 10초 재시도를 하지 않아 확인 간격이 지켜진다
+     * (삭제 확인 같은 디시와 주고받는 단계는 그대로 한다). 캡챠는 풀지 않는다.
+     */
+    suspend fun deletePostOnce(postNo: String, postType: String, deleteQuestionPosts: Boolean): DeleteResult =
+        deletePost(postNo, postType, solveCaptcha = false, deleteQuestionPosts = deleteQuestionPosts)
     suspend fun getPageCount(gno: String, postType: String): Int
     suspend fun getPostList(
         gno: String,

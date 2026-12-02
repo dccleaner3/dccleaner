@@ -2,74 +2,25 @@ package com.dccleaner.app.ui.dialog
 
 import com.dccleaner.app.model.*
 
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 
+/** 초고속 삭제 중지 창(ProxyCancelDialog)과 같은 모양으로 둔다. */
 @Composable
 fun StopDeleteDialog(
     uiColors: UiColors,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val cardColor = uiColors.card
-
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                Icons.Default.Warning,
-                contentDescription = "경고",
-                tint = uiColors.warningText
-            )
-        },
-        title = {
-            Text(
-                "삭제 정지",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Text(
-                "정말로 정지하겠습니다",
-                style = MaterialTheme.typography.bodyMedium
-            )
-        },
+        title = { Text("삭제를 중단할까요?") },
+        text = { Text("중단하면 이어서 할 수 없어요.") },
         confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = uiColors.warning,
-                    contentColor = uiColors.onWarning
-                ),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text("정지")
-            }
+            TextButton(onClick = onConfirm) { Text("삭제 중단", color = uiColors.danger) }
         },
-        dismissButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text("취소")
-            }
-        },
-        containerColor = cardColor,
-        shape = RoundedCornerShape(16.dp)
+        dismissButton = { TextButton(onClick = onDismiss) { Text("계속 지우기") } }
     )
 }

@@ -30,16 +30,22 @@ class DccleanerTaskController(
     val currentGallery = engine.currentGallery
     val currentGalleryEstimatedTimeLeft = engine.currentGalleryEstimatedTimeLeft
     val currentDeletionSpeedPerHour = engine.currentDeletionSpeedPerHour
+    val speedSampleCount = engine.speedSampleCount
+    val methodSpeedPerHour = engine.methodSpeedPerHour
     val nextCaptchaEstimatedTimeLeft = engine.nextCaptchaEstimatedTimeLeft
     val isTwoCaptchaConfigured = engine.isTwoCaptchaConfigured
     val currentTaskLoginId = engine.currentTaskLoginId
     val currentDeleteType = engine.currentDeleteType
     val itemCounts = engine.itemCounts
+    val runResult = engine.runResult
+    val stopReason = engine.stopReason
     val deletedCount = engine.deletedCount
     val totalCount = engine.totalCount
     val deleteLog = engine.deleteLog
     val errorMessage = engine.errorMessage
     val showCaptchaDialog = engine.showCaptchaDialog
+    val captchaEpisode = engine.captchaEpisode
+    val restrictedPending = engine.restrictedPending
     val captchaFlag = engine.captchaFlag
 
     fun setCleaner(cleaner: CleanerPort) = engine.setCleaner(cleaner)
@@ -69,7 +75,12 @@ class DccleanerTaskController(
         commentRegexFilter: String = "",
         minPostAgeDaysToDelete: Int = -1,
         recordGuestbookLog: Boolean = true,
-        followUp: DeletePhase? = null
+        followUp: DeletePhase? = null,
+        restrictedPostNumbers: List<String> = emptyList(),
+        continuesJob: Boolean = false,
+        dateRecentOnly: Boolean = false,
+        postContentRegexNegate: Boolean = false,
+        commentContentRegexNegate: Boolean = false
     ) = engine.startDeletion(
         selectedGalleries = selectedGalleries,
         deleteType = deleteType,
@@ -92,17 +103,25 @@ class DccleanerTaskController(
         commentRegexFilter = commentRegexFilter,
         minPostAgeDaysToDelete = minPostAgeDaysToDelete,
         recordGuestbookLog = recordGuestbookLog,
-        followUp = followUp
+        followUp = followUp,
+        restrictedPostNumbers = restrictedPostNumbers,
+        continuesJob = continuesJob,
+        dateRecentOnly = dateRecentOnly,
+        postContentRegexNegate = postContentRegexNegate,
+        commentContentRegexNegate = commentContentRegexNegate
     )
 
+    fun getCurrentTaskId(): String? = engine.getCurrentTaskId()
     fun resumeDeletion(task: DeleteTaskProgress) = engine.resumeDeletion(task)
     fun stopDeletion(preserveTask: Boolean = false) = engine.stopDeletion(preserveTask)
     fun interruptDeletion(
         state: DeleteTaskState = DeleteTaskState.INTERRUPTED,
-        message: String = "앱 종료로 삭제 작업이 중단되었습니다. 다음 실행 시 이어서 진행할 수 있습니다.",
+        message: String = "앱이 꺼져서 삭제 작업이 중단됐어요. 다음에 앱을 열면 이어서 할 수 있어요.",
         notify: Boolean = true
     ) = engine.pauseDeletion(state, message, notify = notify)
     fun resolveCaptcha() = engine.resolveCaptcha()
+    /** 삭제 제한 말머리 글 답. [gallery]가 RESTRICTED_ALL_GALLERIES면 이번 작업의 모든 갤러리. */
+    fun answerRestricted(gallery: String, delete: Boolean) = engine.answerRestricted(gallery, delete)
     fun useTwoCaptchaKey(key: String) = engine.useTwoCaptchaKey(key)
     suspend fun stopForHandOff() = engine.stopForHandOff()
 
@@ -110,7 +129,7 @@ class DccleanerTaskController(
         if (engine.isDeleting.value) {
             engine.pauseDeletion(
                 state = DeleteTaskState.INTERRUPTED,
-                message = "앱 종료로 삭제 작업이 중단되었습니다. 다음 실행 시 이어서 진행할 수 있습니다.",
+                message = "앱이 꺼져서 삭제 작업이 중단됐어요. 다음에 앱을 열면 이어서 할 수 있어요.",
                 notify = true
             )
         }
