@@ -77,7 +77,7 @@ jobs:
         with:
           cache-provider: basic
       - name: Build app
-        run: ./gradlew :composeApp:verifyDesktopRuntimeRestore
+        run: bash ./gradlew :composeApp:verifyDesktopRuntimeRestore
       - name: Create portable ZIP
         run: |
           app_bundle="composeApp/build/compose/binaries/main-release/app/DCCleaner Mobile.app"
@@ -107,7 +107,7 @@ jobs:
           cache-provider: basic
       - name: Build unsigned APK
         run: |
-          ./gradlew :app:assembleRelease
+          bash ./gradlew :app:assembleRelease
           mkdir -p out
           cp "$(ls app/build/outputs/apk/release/*-unsigned.apk | head -1)" out/app-release-unsigned.apk
       - uses: actions/upload-artifact@v7
