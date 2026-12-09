@@ -13,6 +13,7 @@ import com.dccleaner.app.model.DeleteTimeEstimator
 import com.dccleaner.app.model.formatWon
 import com.dccleaner.app.model.fastBudgetCounts
 import com.dccleaner.app.ui.dialog.ProxyStartSummary
+import com.dccleaner.app.ui.dialog.directDeletionsPerHour
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -80,24 +81,38 @@ class DeleteMethodPickerTest {
     }
 
     @Test fun fastRowDoesNotSendToChargeBeforeBalanceIsReadOrWhileAFastJobRuns() {
-        // 로그인 직후 잔고를 못 읽었으면 금액 대신 "—", 누르면 먼저 잔고를 확인한다(클리너 탭·삭제 중 모두).
-        assertEquals("—", fastPriceText(pricing, 41_402, balance = null, balanceChecked = false))
-        assertEquals("—", fastPriceText(pricing, 41_402, balance = 0, balanceChecked = false))
+        // 로그인 직후 잔고를 못 읽었으면 금액 대신 "확인 중", 누르면 먼저 잔고를 확인한다(클리너 탭·삭제 중 모두).
+        assertEquals("확인 중", fastPriceText(pricing, 41_402, balance = null, balanceChecked = false))
+        assertEquals("확인 중", fastPriceText(pricing, 41_402, balance = 0, balanceChecked = false))
+        // 읽다가 실패했으면 "확인 못 함"(다시 읽는 동안은 "확인 중").
+        assertEquals("확인 못 함", fastPriceText(pricing, 41_402, balance = null, balanceChecked = false, checkFailed = true))
         assertEquals(MethodAction.CHECK_BALANCE, methodAction(FAST, GENERAL, false, false, null, null, false, balanceChecked = false))
         assertEquals(MethodAction.CHECK_BALANCE, methodAction(FAST, GENERAL, true, false, null, 6_210, true, balanceChecked = false))
         // 초고속 작업이 도는 중이면 잔고가 0으로 읽혀도 "진행 중"이고 누르면 진행 화면(삭제 중이면 바꿀 수 없는 이유).
         assertEquals("진행 중", fastPriceText(pricing, 41_402, balance = 0, fastRunning = true))
         assertEquals(MethodAction.OPEN_FAST_PROGRESS, methodAction(FAST, FAST, false, false, 0, null, false, fastRunning = true))
         assertEquals(MethodAction.CANT_SWITCH, methodAction(FAST, GENERAL, true, false, 0, 6_210, false, fastRunning = true))
-        // 일반·2Captcha 줄은 영향 없음.
-        assertEquals(MethodAction.USE_GENERAL, methodAction(GENERAL, FAST, false, false, 0, null, false, balanceChecked = false, fastRunning = true))
+        // 클리너 탭에서 초고속이 도는 중에 다른 줄을 누르면 진행 화면처럼 초고속을 먼저 멈출지 묻는다.
+        assertEquals(MethodAction.STOP_FAST_FIRST, methodAction(GENERAL, FAST, false, false, 0, null, false, balanceChecked = false, fastRunning = true))
+        // 정산을 기다리면 "마무리 중"이고, 다른 줄은 멈출 게 없어 기다리라고 알린다.
+        assertEquals("마무리 중", fastPriceText(pricing, 41_402, balance = 0, fastRunning = true, fastSettling = true))
+        // 중단을 요청해 멈추는 중이면 "중단하는 중"(화면은 정산 대기처럼 다른 줄을 막는다).
+        assertEquals("중단하는 중", fastPriceText(pricing, 41_402, balance = 0, fastRunning = true, fastSettling = true, fastStopping = true))
+        assertEquals(MethodAction.FAST_FINISHING, methodAction(GENERAL, FAST, false, false, 0, null, false, fastRunning = true, fastSettling = true))
+        assertEquals(MethodAction.OPEN_FAST_PROGRESS, methodAction(FAST, FAST, false, false, 0, null, false, fastRunning = true, fastSettling = true))
     }
 
-    @Test fun cleanerTabModeMatchesWhatStartActuallyRuns() {
-        // 초고속 스위치가 켜져 있어도 최근 글부터 삭제면 일반으로 시작하므로 3줄도 일반(또는 2Captcha)이 "사용 중".
-        assertEquals(GENERAL, currentDeleteMethod(startsOnServer(true, newestFirstAny = true), hasTwoCaptchaKey = false, twoCaptchaOff = false))
-        assertEquals(TWO_CAPTCHA, currentDeleteMethod(startsOnServer(true, newestFirstAny = true), hasTwoCaptchaKey = true, twoCaptchaOff = false))
-        assertEquals(FAST, currentDeleteMethod(startsOnServer(true, newestFirstAny = false), hasTwoCaptchaKey = true, twoCaptchaOff = false))
+    @Test fun newestFirstHalvesOnlyTheFastEstimate() {
+        val pricing = ProxyCleanerPricing(0.3, 3_000, 10.0, emptyList(), "")
+        // 최근부터면 초고속 예상 속도만 낮추고(시간당 36,000 → 18,000) 금액은 그대로다.
+        assertEquals(36_000, fastDeletionsPerHour(pricing.forFastEstimate(false)))
+        assertEquals(18_000, fastDeletionsPerHour(pricing.forFastEstimate(true)))
+        assertEquals(pricing.calculateQuote(5_000, 0).finalPrice, pricing.forFastEstimate(true).calculateQuote(5_000, 0).finalPrice)
+        assertEquals(pricing.calculateQuote(5_000, 0).estimatedSeconds * 2, pricing.forFastEstimate(true).calculateQuote(5_000, 0).estimatedSeconds)
+        // 3줄·시작 창 배수도 같이 낮아진다.
+        val base = directDeletionsPerHour(false)
+        assertEquals(speedTimes(36_000, base, minimum = 2), methodSpeedTexts(null, pricing)[FAST]?.removePrefix("×")?.toIntOrNull())
+        assertEquals(speedTimes(18_000, base, minimum = 2), methodSpeedTexts(null, pricing.forFastEstimate(true))[FAST]?.removePrefix("×")?.toIntOrNull())
     }
 
     @Test fun engineGetsTheTwoCaptchaKeyOnlyWhenTheRowShowsTwoCaptcha() {
@@ -146,12 +161,12 @@ class DeleteMethodPickerTest {
         // 새 계정 잔고를 읽기 전이면 작업이 돌아 보여도 먼저 잔고를 확인하고 금액 자리는 "—".
         assertEquals(MethodAction.CHECK_BALANCE, methodAction(FAST, GENERAL, false, false, 0, null, false, balanceChecked = false, fastRunning = true))
         assertEquals(MethodAction.CHECK_BALANCE, methodAction(FAST, GENERAL, true, false, 0, 6_210, true, balanceChecked = false, fastRunning = true))
-        assertEquals("—", fastPriceText(pricing, 41_402, balance = 0, balanceChecked = false, fastRunning = true))
+        assertEquals("확인 중", fastPriceText(pricing, 41_402, balance = 0, balanceChecked = false, fastRunning = true))
     }
 
     @Test fun startDialogChargeQuoteIsTheAccountMinusBalance() {
         fun summary(balance: Long?) = ProxyStartSummary(estimatedCount = 4_812, estimateIsUpperBound = false, balance = balance,
-            activeJob = false, starting = false, speedMultiplier = null, newestFirstConflict = false, pricing = pricing, chargePostCount = 4_812, chargeCommentCount = 36_590)
+            activeJob = false, starting = false, speedMultiplier = null, pricing = pricing, chargePostCount = 4_812, chargeCommentCount = 36_590)
         // 잔고 없음: 계정 전체 41,402개 = 3줄 금액과 같은 11,200원.
         assertEquals(fastPriceText(pricing, 41_402, null), formatWon(summary(0).chargeQuote!!.finalPrice.toDouble()))
         // 잔고 10,000개: 31,402개 견적.
@@ -315,10 +330,10 @@ class DeleteMethodPickerTest {
     }
 
     @Test fun stopFastDialogClosesWhenJobEndsOrProgressCloses() {
-        assertTrue(stopFastDialogStillValid(showProgress = true, jobForCurrentAccount = true, jobActive = true))
-        assertFalse(stopFastDialogStillValid(showProgress = true, jobForCurrentAccount = true, jobActive = false))
-        assertFalse(stopFastDialogStillValid(showProgress = false, jobForCurrentAccount = true, jobActive = true))
-        assertFalse(stopFastDialogStillValid(showProgress = true, jobForCurrentAccount = false, jobActive = true))
+        assertTrue(stopFastDialogStillValid(pickerVisible = true, jobForCurrentAccount = true, jobActive = true))
+        assertFalse(stopFastDialogStillValid(pickerVisible = true, jobForCurrentAccount = true, jobActive = false))
+        assertFalse(stopFastDialogStillValid(pickerVisible = false, jobForCurrentAccount = true, jobActive = true))
+        assertFalse(stopFastDialogStillValid(pickerVisible = true, jobForCurrentAccount = false, jobActive = true))
     }
 
     @Test fun fastProgressAsksToStopBeforeSwitching() {
@@ -331,10 +346,36 @@ class DeleteMethodPickerTest {
             methodAction(TWO_CAPTCHA, FAST, false, hasTwoCaptchaKey = false, 0, null, false, balanceChecked = false, fastDeleting = true))
         assertEquals(MethodAction.OPEN_FAST_PROGRESS,
             methodAction(FAST, FAST, false, false, 0, null, false, fastRunning = true, fastDeleting = true))
-        // 멈춘 뒤 다시 판단하면(진행 화면 밖) 그 방식으로 모드만 바꾼다.
-        assertEquals(MethodAction.USE_GENERAL, methodAction(GENERAL, FAST, false, false, 0, null, false, fastRunning = true))
-        assertEquals(MethodAction.USE_TWO_CAPTCHA, methodAction(TWO_CAPTCHA, FAST, false, true, 0, null, false, fastRunning = true))
-        assertEquals(MethodAction.OPEN_TWO_CAPTCHA_SETUP, methodAction(TWO_CAPTCHA, FAST, false, false, 0, null, false, fastRunning = true))
+        // 클리너 탭도 같다(이 계정 초고속이 도는 동안).
+        assertEquals(MethodAction.STOP_FAST_FIRST, methodAction(GENERAL, FAST, false, false, 0, null, false, fastRunning = true))
+        assertEquals(MethodAction.STOP_FAST_FIRST, methodAction(TWO_CAPTCHA, FAST, false, true, 0, null, false, fastRunning = true))
+        assertEquals(MethodAction.STOP_FAST_FIRST, methodAction(TWO_CAPTCHA, FAST, false, false, 0, null, false, fastRunning = true))
+        // 초고속이 돌지 않으면 그 방식으로 모드만 바꾼다.
+        assertEquals(MethodAction.USE_GENERAL, methodAction(GENERAL, FAST, false, false, 0, null, false))
+        assertEquals(MethodAction.USE_TWO_CAPTCHA, methodAction(TWO_CAPTCHA, FAST, false, true, 0, null, false))
+    }
+
+    @Test fun cleanerTabShowsFastWhileItRunsOrTheBalanceIsUnknown() {
+        // 이 계정 초고속이 돌면 고른 방식과 상관없이 초고속 "사용 중".
+        assertTrue(fastShownInCleaner(runOnServer = false, fastRunning = true, fastPicked = false, balanceChecked = true))
+        // 초고속을 골랐는데 잔고를 아직 모르면 초고속(일반으로 보이지 않게).
+        assertTrue(fastShownInCleaner(runOnServer = false, fastRunning = false, fastPicked = true, balanceChecked = false))
+        // 잔고 0으로 확인된 사람은 지금처럼 일반.
+        assertFalse(fastShownInCleaner(runOnServer = false, fastRunning = false, fastPicked = true, balanceChecked = true))
+        // 일반을 골랐으면 잔고를 몰라도 일반.
+        assertFalse(fastShownInCleaner(runOnServer = false, fastRunning = false, fastPicked = false, balanceChecked = false))
+        assertTrue(fastShownInCleaner(runOnServer = true, fastRunning = false, fastPicked = true, balanceChecked = true))
+    }
+
+    @Test fun startButtonOpensFastProgressOrRechecksTheBalance() {
+        assertEquals("진행 상황 보기" to StartButtonOverride.OPEN_FAST_PROGRESS,
+            startButtonOverride(fastRunning = true, fastSettling = false, fastPicked = false, balanceChecked = true))
+        assertEquals("진행 상황 보기" to StartButtonOverride.OPEN_FAST_PROGRESS,
+            startButtonOverride(fastRunning = true, fastSettling = true, fastPicked = true, balanceChecked = false))
+        assertEquals("남은 개수 다시 확인" to StartButtonOverride.CHECK_BALANCE,
+            startButtonOverride(fastRunning = false, fastSettling = false, fastPicked = true, balanceChecked = false))
+        assertNull(startButtonOverride(fastRunning = false, fastSettling = false, fastPicked = true, balanceChecked = true))
+        assertNull(startButtonOverride(fastRunning = false, fastSettling = false, fastPicked = false, balanceChecked = false))
     }
 
     @Test

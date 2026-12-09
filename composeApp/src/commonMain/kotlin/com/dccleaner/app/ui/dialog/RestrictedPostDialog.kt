@@ -14,7 +14,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -27,16 +26,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,15 +70,7 @@ fun RestrictedPostDialog(
     val count = formatNumber(gallery.postNumbers.size.toLong())
     AlertDialog(
         onDismissRequest = {},
-        icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = uiColors.warningText) },
-        title = {
-            Text(
-                "삭제 제한 말머리 글을 삭제할까요?".keepWords(),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-        },
+        title = { Text("삭제 제한 말머리 글을 삭제할까요?".keepWords()) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -101,8 +88,8 @@ fun RestrictedPostDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = uiColors.warningText
                 )
-                Text(
-                    (if (running) "답하기 전에도 다른 글은 계속 지워요." else "작업은 끝났어요. 삭제하면 이 ${count}개만 따로 지워요.").keepWords(),
+                if (!running) Text(
+                    "작업은 끝났어요. 삭제하면 이 ${count}개만 따로 지워요.".keepWords(),
                     style = MaterialTheme.typography.bodySmall,
                     color = uiColors.textSecondary
                 )
@@ -145,24 +132,15 @@ fun RestrictedPostDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onAnswer(true, dontAskAgain) },
-                colors = ButtonDefaults.buttonColors(containerColor = uiColors.warning, contentColor = uiColors.onWarning),
-                shape = RoundedCornerShape(8.dp)
-            ) { Text(if (dontAskAgain) "모두 삭제" else "삭제") }
+            TextButton(onClick = { onAnswer(true, dontAskAgain) }) {
+                Text(if (dontAskAgain) "모두 삭제" else "삭제", color = uiColors.danger)
+            }
         },
         dismissButton = {
-            Button(
-                onClick = { onAnswer(false, dontAskAgain) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                shape = RoundedCornerShape(8.dp)
-            ) { Text(if (dontAskAgain) "모두 건너뛰기" else "건너뛰기") }
-        },
-        containerColor = uiColors.card,
-        shape = RoundedCornerShape(16.dp)
+            TextButton(onClick = { onAnswer(false, dontAskAgain) }) {
+                Text(if (dontAskAgain) "모두 건너뛰기" else "건너뛰기", fontWeight = FontWeight.SemiBold)
+            }
+        }
     )
 }
 

@@ -14,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import kotlin.test.Test
@@ -66,7 +67,13 @@ class ProxyCleanerControllerTest {
             purchaseFailure?.let { throw ProxyCleanerException(it) }
             return CreditPurchase("purchase", requestedCount, 20_000L, 5_999, "v1", expiresAtMillis = purchaseExpiresAt)
         }
-        override suspend fun ledger() = ledger
+        /** 있으면 다음 장부 읽기 한 번을 붙잡는다(읽기에 들어오면 [ledgerReached]를 채운다). */
+        var ledgerGate: CompletableDeferred<Unit>? = null
+        val ledgerReached = CompletableDeferred<Unit>()
+        override suspend fun ledger(): List<CreditLedgerEntry> {
+            ledgerGate?.let { gate -> ledgerGate = null; ledgerReached.complete(Unit); gate.await() }
+            return ledger
+        }
         override suspend fun latestJob(accountId: String?): ProxyJob? {
             if (jobReadFails) throw IOException("test job read failure")
             return job
@@ -286,6 +293,161 @@ class ProxyCleanerControllerTest {
     }
 
     @Test
+    fun aChargeDuringARunningJobShowsTheRequestedCount(): Unit = runBlocking {
+        val backend = FakeBackend()
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        val purchase = controller.createPurchase(20_000).first!!
+        backend.statuses[purchase.id] = "pending"
+        assertEquals(0L, controller.refreshBalance())
+        // 도는 작업이 충전분 대부분을 바로 떼어 가 잔고는 조금만 늘었다. 장부 맨 앞도 충전이 아니다.
+        backend.statuses[purchase.id] = "credited"
+        backend.balance = 300L
+        backend.ledger = listOf(CreditLedgerEntry(-19_700L, "reserve", "", ""), CreditLedgerEntry(20_000L, "charge", "", ""))
+        assertEquals(purchase.creditedCount, controller.refreshBalance())
+        assertEquals(purchase.creditedCount, controller.justCharged)
+        assertEquals(null, controller.purchase)
+        // 다음 확인·새로고침이 같은 충전을 또 세지 않는다.
+        backend.balance = 400L
+        assertEquals(0L, controller.refreshBalance())
+        controller.refresh()
+        assertEquals(purchase.creditedCount, controller.justCharged)
+    }
+
+    @Test
+    fun aChargeHiddenBySettlementIsStillNoticedFromTheRequestStatus(): Unit = runBlocking {
+        val backend = FakeBackend().apply { balance = 1_000L }
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        val purchase = controller.createPurchase(20_000).first!!
+        backend.statuses[purchase.id] = "pending"
+        backend.seenIds += purchase.id
+        controller.refreshBalance()
+        assertTrue(controller.requestSeen, "확인 표시도 신청 상태에서 읽는다")
+        // 충전 직후 작업이 끝나 정산이 겹쳤다: 작업 끝 처리가 잔고를 먼저 다시 읽어(장부 맨 앞은 반환) 다음 확인에는 잔고 차이가 없다.
+        backend.statuses[purchase.id] = "credited"
+        backend.balance = 21_500L
+        backend.ledger = listOf(CreditLedgerEntry(500L, "refund", "", ""), CreditLedgerEntry(20_000L, "charge", "", ""))
+        controller.refresh()
+        assertEquals(purchase.creditedCount, controller.justCharged)
+        assertEquals(null, controller.purchase)
+        assertFalse(controller.requestSeen)
+        assertEquals(0L, controller.refreshBalance())
+    }
+
+    @Test
+    fun aChargeSeenFromTheStatusBeforeTheBalanceIsNotCountedTwice(): Unit = runBlocking {
+        val backend = FakeBackend().apply { balance = 100L }
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        val purchase = controller.createPurchase(5_000).first!!
+        // 잔고를 읽은 직후 충전돼 상태만 credited로 보였다(이번 확인의 잔고는 그대로).
+        backend.statuses[purchase.id] = "credited"
+        backend.ledger = listOf(CreditLedgerEntry(purchase.creditedCount, "charge", "", "t1"))
+        assertEquals(purchase.creditedCount, controller.refreshBalance())
+        // 다음 확인은 잔고가 늘어 보이지만 같은 충전이다.
+        backend.balance = 100L + purchase.creditedCount
+        assertEquals(0L, controller.refreshBalance())
+        assertEquals(purchase.creditedCount, controller.justCharged)
+        // 그 뒤 새 충전은 다시 센다.
+        backend.balance += 300L
+        backend.ledger = listOf(CreditLedgerEntry(300L, "charge", "", "t2")) + backend.ledger
+        assertEquals(300L, controller.refreshBalance())
+    }
+
+    @Test
+    fun aCheckThatOverlapsTheLedgerReadAfterAStatusChargeDoesNotCountItAgain(): Unit = runBlocking {
+        val backend = FakeBackend().apply { balance = 100L }
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        val purchase = controller.createPurchase(5_000).first!!
+        // 주기 확인 A: 잔고는 충전 전 값으로 읽고, 상태는 credited라 충전을 끝낸 뒤 장부 읽기에서 멈춘다.
+        backend.statuses[purchase.id] = "credited"
+        val gate = CompletableDeferred<Unit>()
+        backend.ledgerGate = gate
+        val first = async { controller.refreshBalance() }
+        backend.ledgerReached.await()
+        // 그 사이 확인 B: 잔고가 늘었고 장부 맨 앞이 그 충전이다(신청은 이미 비었다).
+        backend.balance = 100L + purchase.creditedCount
+        backend.ledger = listOf(CreditLedgerEntry(purchase.creditedCount, "charge", "", "t1"))
+        assertEquals(0L, controller.refreshBalance())
+        gate.complete(Unit)
+        assertEquals(purchase.creditedCount, first.await())
+        assertEquals(purchase.creditedCount, controller.justCharged)
+        // 장부 읽기가 실패한 겹침도 같다: 다음 잔고 차이로 또 세지 않는다.
+        val second = controller.createPurchase(7_000).first!!
+        backend.statuses[second.id] = "credited"
+        val failing = CompletableDeferred<Unit>()
+        backend.ledgerGate = failing
+        val third = async { controller.refreshBalance() }
+        while (backend.ledgerGate != null) kotlinx.coroutines.yield()
+        backend.balance += second.creditedCount
+        backend.ledger = listOf(CreditLedgerEntry(second.creditedCount, "charge", "", "t2")) + backend.ledger
+        assertEquals(0L, controller.refreshBalance())
+        failing.completeExceptionally(IOException("ledger"))
+        assertEquals(second.creditedCount, third.await())
+        // 새 신청을 만들 때 충전 안내를 비우므로 두 번째 충전 한 번만 남는다.
+        assertEquals(second.creditedCount, controller.justCharged)
+    }
+
+    @Test
+    fun anotherChargeIsNoticedWhileTheCurrentRequestIsStillPending(): Unit = runBlocking {
+        val backend = FakeBackend().apply { balance = 100L }
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        val purchase = controller.createPurchase(5_000).first!!
+        backend.statuses[purchase.id] = "pending"
+        // 운영자가 이전 신청(또는 직접 지급)을 충전했다. 지금 신청은 대기 그대로.
+        backend.balance = 3_100L
+        backend.ledger = listOf(CreditLedgerEntry(3_000L, "charge", "", ""))
+        assertEquals(3_000L, controller.refreshBalance())
+        assertEquals(null, controller.purchase)
+    }
+
+    @Test
+    fun anOldServerWithoutRequestStatusStillUsesTheBalanceDifference(): Unit = runBlocking {
+        val backend = FakeBackend().apply { balance = 100L }
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        controller.createPurchase(5_000)
+        backend.seenIds += "purchase"
+        controller.refreshBalance()
+        assertTrue(controller.requestSeen)
+        backend.balance = 5_100L
+        backend.ledger = listOf(CreditLedgerEntry(5_000L, "charge", "", ""))
+        assertEquals(5_000L, controller.refreshBalance())
+        assertEquals(null, controller.purchase)
+    }
+
+    @Test
+    fun ensureBalanceReadsBeforeOpeningTheChargeSheet(): Unit = runBlocking {
+        val backend = FakeBackend().apply { balance = 40_000L; balanceReadFails = true }
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        assertEquals(null, controller.balance)
+        assertFalse(controller.ensureBalance())
+        backend.balanceReadFails = false
+        assertTrue(controller.ensureBalance())
+        assertEquals(40_000L, controller.balance)
+        // 이미 읽었으면 다시 묻지 않는다.
+        backend.balanceReadFails = true
+        assertTrue(controller.ensureBalance())
+    }
+
+    @Test
+    fun aStopRequestedJobIsStopping(): Unit = runBlocking {
+        val backend = FakeBackend()
+        backend.job = ProxyJob("j", "running", "posting", 100L, null, 0, 0, 0f, 0, 0, "", 0, 0, 0L, "", emptyList(), false, null)
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        assertFalse(controller.jobStopping)
+        backend.job = backend.job!!.copy(cancelRequested = true)
+        controller.cancel()
+        assertTrue(controller.jobStopping)
+        assertTrue(controller.jobBusy)
+    }
+
+    @Test
     fun startingOrRecoveringAJobEndsTheJustChargedNotice(): Unit = runBlocking {
         val config = ProxyJobConfig(
             listOf("g"), false, false, false, 1, false, 1, false, 1,
@@ -326,8 +488,8 @@ class ProxyCleanerControllerTest {
         // 같은 개수로 다시 충전하기를 눌러도 새로 만들지 않는다. 다른 개수면 새로 만든다.
         assertEquals("old", restarted.createPurchase(100).first?.id)
         assertTrue(backend.purchaseRequests.isEmpty())
-        // 화면 복원은 만료 전이면 되고, 다시 쓸 신청은 만료까지 1시간 넘게 남아야 한다.
-        assertEquals(listOf(0L, 60 * 60_000L), backend.pendingMargins)
+        // 화면 복원은 만료 전이면 되고, 다시 쓸 신청은 서버에서 만료 10분 넘게 남은 것만 받아 화면과 같은 기준으로 고른다.
+        assertEquals(listOf(0L, 10 * 60_000L), backend.pendingMargins)
         assertEquals("purchase", restarted.createPurchase(200).first?.id)
         assertFalse(restarted.requestSeen)
         assertEquals(listOf(200), backend.purchaseRequests.map { it.first })
@@ -352,10 +514,74 @@ class ProxyCleanerControllerTest {
         assertEquals(first.expiresAtMillis, again.expiresAtMillis)
         assertEquals(listOf(FunnelStep.PURCHASE_CREATED), backend.steps)
         // 앱을 다시 켜 서버의 대기 신청을 이어 쓰면 새로 만든 게 아니다.
-        backend.pending = CreditPurchase("old", 300, 300L, 1_000, "v1", "K7Q3", expiresAtMillis = 123L)
+        // 서버는 이어 쓸 만큼 남은 신청만 돌려준다(만료 2시간 전).
+        val pendingExpiry = System.currentTimeMillis() + 2 * 3_600_000L
+        backend.pending = CreditPurchase("old", 300, 300L, 1_000, "v1", "K7Q3", expiresAtMillis = pendingExpiry)
         val restarted = ProxyCleanerController(backend, NoStorage)
-        assertEquals(123L, restarted.createPurchase(300).first?.expiresAtMillis)
+        assertEquals(pendingExpiry, restarted.createPurchase(300).first?.expiresAtMillis)
         assertEquals(listOf(FunnelStep.PURCHASE_CREATED), backend.steps)
+    }
+
+    @Test
+    fun aRequestThatCanNoLongerBeReusedGetsANewRequestId(): Unit = runBlocking {
+        val backend = FakeBackend()
+        val controller = ProxyCleanerController(backend, NoStorage)
+        // 만료까지 1시간이 안 남은 신청(충전 탭·3줄 모두 "새로 충전"으로 본다).
+        backend.purchaseExpiresAt = System.currentTimeMillis() + 30 * 60_000L
+        controller.createPurchase(100)
+        assertEquals(null, controller.reusablePurchase())
+        backend.purchaseExpiresAt = null
+        // 같은 개수로 다시 충전해도 그 신청의 요청 ID를 다시 보내지 않는다(보내면 서버가 같은 신청을 돌려준다).
+        controller.createPurchase(100)
+        assertTrue(backend.purchaseRequests[0].second != backend.purchaseRequests[1].second)
+        // 이어 쓸 수 있는 신청의 같은 요청 ID 재사용은 countsOnlyNewPurchasesAndKeepsTheirExpiry가 본다.
+    }
+
+    @Test
+    fun aSeenRequestNearExpiryIsContinuedAfterARestart(): Unit = runBlocking {
+        val backend = FakeBackend()
+        // 앱을 다시 켜 요청 ID를 잊었고, 운영자가 확인한 신청이 만료 30분 전이다(확인 안 된 신청이면 새로 만들 때).
+        backend.pending = CreditPurchase("old", 300, 300L, 1_000, "v1", "K7Q3",
+            expiresAtMillis = System.currentTimeMillis() + 30 * 60_000L)
+        backend.seenIds += "old"
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        assertTrue(controller.requestSeen)
+        assertEquals("old", controller.createPurchase(300).first?.id)
+        assertTrue(backend.purchaseRequests.isEmpty())
+    }
+
+    @Test
+    fun anUnseenRequestNearExpiryIsNotContinuedAfterARestart(): Unit = runBlocking {
+        val backend = FakeBackend()
+        // 서버는 만료 10분 넘게 남은 대기 신청을 돌려주지만, 확인 안 된 신청은 1시간 넘게 남아야 이어 쓴다.
+        backend.pending = CreditPurchase("old", 300, 300L, 1_000, "v1", "K7Q3",
+            expiresAtMillis = System.currentTimeMillis() + 30 * 60_000L)
+        val controller = ProxyCleanerController(backend, NoStorage)
+        assertEquals("purchase", controller.createPurchase(300).first?.id)
+        assertEquals(listOf(300), backend.purchaseRequests.map { it.first })
+        // 확인된 신청도 만료 10분 안이면 새로 만든다.
+        backend.pending = CreditPurchase("old2", 400, 400L, 1_000, "v1", "K7Q4",
+            expiresAtMillis = System.currentTimeMillis() + 5 * 60_000L)
+        backend.seenIds += "old2"
+        val restarted = ProxyCleanerController(backend, NoStorage)
+        assertEquals("purchase", restarted.createPurchase(400).first?.id)
+    }
+
+    @Test
+    fun aLostResponseAfterDroppingAStaleRequestReusesTheNewId(): Unit = runBlocking {
+        val backend = FakeBackend()
+        val controller = ProxyCleanerController(backend, NoStorage)
+        backend.purchaseExpiresAt = System.currentTimeMillis() + 30 * 60_000L
+        controller.createPurchase(100)
+        backend.purchaseExpiresAt = null
+        // 새 신청의 응답을 놓치면(purchase는 여전히 옛 신청) 다시 누를 때 방금 만든 요청 ID를 그대로 보낸다(중복 신청 방지).
+        backend.purchaseFailure = "network"
+        assertEquals(null, controller.createPurchase(100).first)
+        backend.purchaseFailure = null
+        controller.createPurchase(100)
+        assertTrue(backend.purchaseRequests[0].second != backend.purchaseRequests[1].second)
+        assertEquals(backend.purchaseRequests[1].second, backend.purchaseRequests[2].second)
     }
 
     @Test
@@ -429,6 +655,39 @@ class ProxyCleanerControllerTest {
         assertEquals("a", controller.checkedAccountId)
         // 작업도 같이 읽어, 초고속이 도는 계정에서 초고속 줄이 충전으로 보내지 않는다.
         assertTrue(controller.hasActiveJob)
+    }
+
+    @Test
+    fun jobStateIsOnlyForTheCurrentAccountAndSettlementBlocksAStart(): Unit = runBlocking {
+        val config = ProxyJobConfig(
+            emptyList(), false, false, false, 1, false, 1, false, 1,
+            false, "", false, "", false, false, false, 5, emptyList(), false
+        )
+        val backend = FakeBackend()
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.accountId = "a"
+        backend.job = ProxyJob(
+            id = "j", status = "running", deleteType = "posting", reservedCount = 100L, consumedCount = null,
+            deletedCount = 0, skippedCount = 0, progress = 0f, galleriesDone = 0, galleriesTotal = 0, currentGallery = "",
+            speedPerHour = 0, recentSpeedPerHour = 0, etaSeconds = 0L, statusMessage = "", logTail = emptyList(),
+            cancelRequested = false, error = null
+        )
+        controller.refresh()
+        assertTrue(controller.hasActiveJob && controller.jobBusy && controller.runOnServer)
+        // 계정을 바꾸고 아직 읽지 않았으면 예전 계정 작업은 이 계정 작업이 아니다(잔고 풀이용 anyJobActive만 본다).
+        controller.accountId = "b"
+        assertFalse(controller.hasActiveJob)
+        assertFalse(controller.jobBusy)
+        assertFalse(controller.runOnServer, "잔고 0 + 예전 계정 작업이면 초고속으로 시작하지 않는다")
+        assertTrue(controller.anyJobActive)
+        // 중단 뒤 정산을 기다리면 도는 것과 같게 막는다(서버도 job_already_active로 거절한다).
+        controller.accountId = "a"
+        backend.job = backend.job!!.copy(status = "cancelled")
+        controller.refresh()
+        assertFalse(controller.hasActiveJob)
+        assertTrue(controller.jobSettling && controller.jobBusy)
+        assertTrue(controller.start("posting", config, "a", "pw") != null)
+        assertEquals(0, backend.startRequests)
     }
 
     @Test
@@ -639,5 +898,40 @@ class ProxyCleanerControllerTest {
             assertEquals(2, controller.job?.deletedCount)
             assertEquals(98L, controller.balance)
         }
+    }
+
+    @Test
+    fun finishedNoticeOpensThatJobsResultOnceTheAccountIsRead(): Unit = runBlocking {
+        val done = ProxyJob("done-job", "completed", "posting", 0L, 5L, 5, 0, 1f, 1, 1, "", 0, 0, 0L, "", emptyList(), false, null)
+        // 앱을 새로 켜 알림으로 들어옴: 로그인 전엔 기다리고, 로그인해 그 작업을 읽으면 결과 창을 연다.
+        val backend = FakeBackend().apply { job = done }
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.requestJobResult("done-job")
+        assertFalse(controller.showProgress)
+        assertEquals("done-job", controller.jobResultRequest)
+        controller.accountId = "a"
+        controller.openRequestedJobResult()
+        assertEquals("done-job", controller.jobResultRequest) // 아직 이 계정 작업을 읽지 않았다
+        controller.refresh()
+        controller.openRequestedJobResult()
+        assertTrue(controller.showProgress)
+        assertEquals(null, controller.jobResultRequest)
+
+        // 읽어 보니 다른 작업이면(다른 계정·새 작업) 열지 않고 요청을 버린다.
+        val other = ProxyCleanerController(FakeBackend().apply { job = done.copy(id = "newer-job") }, NoStorage)
+        other.accountId = "a"
+        other.refresh()
+        other.requestJobResult("done-job")
+        assertFalse(other.showProgress)
+        assertEquals(null, other.jobResultRequest)
+
+        // 누른 지 2분이 지나서야 작업을 읽었으면 뜻밖에 띄우지 않고 버린다.
+        val late = ProxyCleanerController(FakeBackend().apply { job = done }, NoStorage)
+        late.requestJobResult("done-job", nowMillis = 0L)
+        late.accountId = "a"
+        late.refresh()
+        late.openRequestedJobResult(nowMillis = 2 * 60_000L + 1)
+        assertFalse(late.showProgress)
+        assertEquals(null, late.jobResultRequest)
     }
 }

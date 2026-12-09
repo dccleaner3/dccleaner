@@ -46,9 +46,11 @@ class DccleanerTaskController(
     val showCaptchaDialog = engine.showCaptchaDialog
     val captchaEpisode = engine.captchaEpisode
     val restrictedPending = engine.restrictedPending
+    val restrictedSnapshot = engine.restrictedSnapshot
     val captchaFlag = engine.captchaFlag
 
     fun setCleaner(cleaner: CleanerPort) = engine.setCleaner(cleaner)
+    fun restoreRestricted(snapshot: com.dccleaner.app.model.RestrictedSnapshot) = engine.restoreRestricted(snapshot)
     fun clearError() = engine.clearError()
     fun clearLogs() = engine.clearLogs()
     fun getCurrentTaskLoginId(): String = engine.getCurrentTaskLoginId()
@@ -116,7 +118,7 @@ class DccleanerTaskController(
     fun stopDeletion(preserveTask: Boolean = false) = engine.stopDeletion(preserveTask)
     fun interruptDeletion(
         state: DeleteTaskState = DeleteTaskState.INTERRUPTED,
-        message: String = "앱이 꺼져서 삭제 작업이 중단됐어요. 다음에 앱을 열면 이어서 할 수 있어요.",
+        message: String = APP_CLOSED_PAUSE_MESSAGE,
         notify: Boolean = true
     ) = engine.pauseDeletion(state, message, notify = notify)
     fun resolveCaptcha() = engine.resolveCaptcha()
@@ -129,7 +131,7 @@ class DccleanerTaskController(
         if (engine.isDeleting.value) {
             engine.pauseDeletion(
                 state = DeleteTaskState.INTERRUPTED,
-                message = "앱이 꺼져서 삭제 작업이 중단됐어요. 다음에 앱을 열면 이어서 할 수 있어요.",
+                message = APP_CLOSED_PAUSE_MESSAGE,
                 notify = true
             )
         }

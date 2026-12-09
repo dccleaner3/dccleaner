@@ -13,8 +13,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -103,15 +107,15 @@ fun ProxyStartingCard(uiColors: UiColors, stoppingLocal: Boolean = false) {
     Surface(Modifier.fillMaxSize(), color = uiColors.background) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(Modifier.widthIn(max = 360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("⚡", style = MaterialTheme.typography.displaySmall)
+                Icon(Icons.Default.Bolt, contentDescription = null, tint = ultraAccent(uiColors), modifier = Modifier.size(44.dp))
                 Spacer(Modifier.height(16.dp))
                 Text(if (stoppingLocal) "일반 삭제를 멈추고 있어요" else "작업을 등록하고 있어요", style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (stoppingLocal) "보내던 삭제 요청이 끝나면\n삭제 시작 화면을 열어요.\n초고속 삭제로 다시 시작해 주세요."
+                    if (stoppingLocal) "멈추면 삭제 시작 화면을 열어요.\n초고속 삭제로 다시 시작해 주세요."
                     else if (slow) "응답이 늦어지고 있어요. 요청은 한 번만 접수되니 잠시만 기다려 주세요."
-                    else "초고속 삭제를 서버에 맡기는 중이에요.\n보통 5초 안에 끝나요.",
+                    else "보통 5초 안에 끝나요.",
                     style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }

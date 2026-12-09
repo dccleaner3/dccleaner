@@ -7,6 +7,8 @@ import com.dccleaner.app.model.UserInfo
 import com.dccleaner.app.network.Cleaner
 import com.dccleaner.app.network.CleanerLogSink
 import com.dccleaner.app.network.GalleryKinds
+import com.dccleaner.app.service.DcCleanerService
+import com.dccleaner.app.service.sessionToAdopt
 import com.dccleaner.app.ui.screen.CommentDccons
 import com.dccleaner.app.storage.DeleteTaskStore
 import com.dccleaner.app.util.LogManager
@@ -18,15 +20,18 @@ class DccleanerSession(application: Application) : AndroidViewModel(application)
     // Preserve the order of blocking credential reads, saves and removals off Main.
     val storageDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val logManager = LogManager(application)
-    val cleaner = Cleaner(CleanerLogSink { tag, message -> logManager.addLog(tag, message) }).also {
+    // 앱을 밀었다 다시 열었는데 댓글 자동 정리가 로그인된 세션으로 돌고 있으면 그 세션(같은 객체)을 이어받아 로그인 창을 건너뛴다.
+    // 내 정보는 화면이 열리며 다시 읽는다(DcinsideScreen의 첫 requestUserDataRefresh).
+    private val adopted = sessionToAdopt(DcCleanerService.commentCleanerSession, Cleaner::getUserId)
+    val cleaner = (adopted ?: Cleaner(CleanerLogSink { tag, message -> logManager.addLog(tag, message) })).also {
         GalleryKinds.storeFile = File(application.filesDir, "gallery_kinds.tsv")
         com.dccleaner.app.runtime.KeptPosts.storeFile = File(application.filesDir, "kept_posts.tsv")
         CommentDccons.cleaner = it
     }
     val deleteTaskStore = DeleteTaskStore(application)
-    val id = mutableStateOf("")
+    val id = mutableStateOf(adopted?.getUserId().orEmpty())
     val password = mutableStateOf("")
-    val loginInfo = mutableStateOf<UserInfo?>(null)
+    val loginInfo = mutableStateOf(adopted?.let { UserInfo(nickname = "", article_num = "0", comment_num = "0", userId = it.getUserId()) })
     val postingGalleries = mutableStateOf<Map<String, String>>(emptyMap())
     val commentGalleries = mutableStateOf<Map<String, String>>(emptyMap())
     val guestbookUsers = mutableStateOf("")

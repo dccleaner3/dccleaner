@@ -61,8 +61,7 @@ internal fun ProxyJobConfig.toJson(): JsonObject = buildJsonObject {
         put("follow_up", buildJsonObject {
             put("delete_type", next.deleteType)
             put("galleries", JsonArray(next.galleries.map(::JsonPrimitive)))
-            // 최근부터 삭제는 초고속 삭제가 지원하지 않아 늘 끈다.
-            put("delete_newest_first", false)
+            put("delete_newest_first", next.deleteNewestFirst)
             put("date_filter_enabled", next.dateFilterEnabled)
             put("min_post_age_days", next.minPostAgeDays)
             // 서버는 2단계에 값이 없으면 1단계 값을 물려받는다. 어느 단계든 켜져 있으면 2단계 값을 분명히 적는다.

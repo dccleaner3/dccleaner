@@ -4,14 +4,17 @@ import com.dccleaner.app.ui.screen.COMMENT_CLEANER_TAB
 import com.dccleaner.app.ui.screen.DccleanerScreenState
 import com.dccleaner.app.ui.screen.GUESTBOOK_TAB
 import com.dccleaner.app.ui.screen.RANKING_TAB
+import com.dccleaner.app.ui.screen.RECAP_TAB
 import com.dccleaner.app.ui.screen.deleteBlocksScreen
+import com.dccleaner.app.ui.screen.shownTab
+import com.dccleaner.app.ui.screen.visibleTab
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * 알림을 보내는 일. 그 일을 보여 주는 화면을 보고 있으면 결과가 화면에 이미 나오므로 알림을 보내지 않는다.
  * [CAPTCHA]는 알림을 눌렀을 때 열 곳으로만 쓴다(클리너 탭 + 닫아 둔 캡챠 화면). 보고 있는지는 [CLEANER]로 본다.
  */
-enum class NoticeScreen { CLEANER, GUESTBOOK, RANKING, FAST_DELETE, CHARGE, COMMENT_CLEANER, CAPTCHA }
+enum class NoticeScreen { CLEANER, GUESTBOOK, RANKING, FAST_DELETE, CHARGE, COMMENT_CLEANER, CAPTCHA, RECAP }
 
 /**
  * 사용자가 지금 보고 있는 화면. 화면(UI)이 바꾸고, 알림을 보내는 쪽(삭제 엔진·서비스, 다른 스레드)이 읽는다.
@@ -24,8 +27,20 @@ object ScreenInView {
             if (value && !field) returns.incrementAndGet()
             field = value
             foregroundFlow.value = value
+            com.dccleaner.app.platform.AppForeground.state.value = value
             if (!value) sendDeferred()
         }
+    private var foregroundOwner: Any? = null
+
+    /**
+     * 화면([owner], 안드로이드는 액티비티마다)이 맨 앞인지 알린다. 새 화면이 맨 앞이 된 뒤 늦게 멈추거나 닫히는 옛 화면의 false는
+     * 무시한다(안드로이드 로그아웃은 새 화면을 띄운 다음 옛 화면을 닫는다. 그대로 받으면 보고 있는데도 "뒤에 있음"으로 남는다).
+     */
+    @Synchronized fun setForeground(owner: Any, value: Boolean) {
+        if (value) foregroundOwner = owner else if (foregroundOwner != null && foregroundOwner !== owner) return
+        foreground = value
+    }
+
     /** [foreground]를 지켜볼 때(앱으로 돌아온 순간 할 일). */
     val foregroundFlow = MutableStateFlow(false)
     /**
@@ -67,18 +82,20 @@ fun tabOf(screen: NoticeScreen): Int = when (screen) {
     NoticeScreen.RANKING -> RANKING_TAB
     NoticeScreen.CHARGE -> CHARGE_TAB
     NoticeScreen.COMMENT_CLEANER -> COMMENT_CLEANER_TAB
+    NoticeScreen.RECAP -> RECAP_TAB
 }
 
 /**
- * 탭과 떠 있는 창으로 지금 보이는 일을 정한다. 삭제·방명록·초고속 진행 창은 어느 탭에서든 떠서 그 일을 보여 준다.
- * 로그인 전에는 탭 대신 로그인 화면이라 진행 창만 센다.
+ * 보이는 탭 화면과 떠 있는 창으로 지금 보이는 일을 정한다. 삭제·방명록·초고속 진행 창은 어느 탭에서든 떠서 그 일을 보여 준다.
+ * [shownTab]은 [visibleTab]: 로그인 화면·"삭제 작업" 화면이면 null이라 진행 창만 세고, 로그인 전에 연 갤창랭킹은 그 화면을 센다.
  */
-internal fun screensInView(loggedIn: Boolean, tab: Int, deleteShown: Boolean, guestbookShown: Boolean,
+internal fun screensInView(shownTab: Int?, deleteShown: Boolean, guestbookShown: Boolean,
                            proxyShown: Boolean): Set<NoticeScreen> = buildSet {
-    fun onTab(t: Int) = loggedIn && tab == t
+    fun onTab(t: Int) = shownTab == t
     if (deleteShown || onTab(0)) add(NoticeScreen.CLEANER)
     if (guestbookShown || onTab(GUESTBOOK_TAB)) add(NoticeScreen.GUESTBOOK)
     if (onTab(RANKING_TAB)) add(NoticeScreen.RANKING)
+    if (onTab(RECAP_TAB)) add(NoticeScreen.RECAP)
     // 초고속 삭제는 클리너 탭에 진행 버튼이 있고, 진행 창은 어느 탭에서든 뜬다.
     if (proxyShown || onTab(0)) add(NoticeScreen.FAST_DELETE)
     if (onTab(CHARGE_TAB)) add(NoticeScreen.CHARGE)
@@ -87,7 +104,7 @@ internal fun screensInView(loggedIn: Boolean, tab: Int, deleteShown: Boolean, gu
 
 /** 이 화면 상태에서 보이는 일들을 [ScreenInView]에 알린다. [proxyProgressShown]은 초고속 진행 창이 떠 있는지. */
 fun DccleanerScreenState.publishScreensInView(proxyProgressShown: Boolean) {
-    ScreenInView.screens = screensInView(loginInfo != null, selectedTab,
+    ScreenInView.screens = screensInView(shownTab,
         deleteShown = showDeleteProgressDialog || deleteBlocksScreen, guestbookShown = showGuestbookProgressDialog,
         proxyShown = proxyProgressShown)
 }

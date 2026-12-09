@@ -57,5 +57,8 @@ class DeleteFilterOptionEditorTest {
         kotlin.test.assertTrue("대상: 디시인사이드 글 제목" in post && "‘맞지 않는 글만’" in post && "역참조 \\1" in post, post)
         val comment = aiRegexPrompt(DeleteFilterType.COMMENT_CONTENT_REGEX)
         kotlin.test.assertTrue(comment.endsWith("예: ‘ㅋㅋ’만 있는 짧은 댓글)") && "‘맞지 않는 댓글만’" in comment, comment)
+        // 댓글 자동 정리용은 줄 머리 ‘정규식:’을 붙이게 하고, 없는 선택지(맞지 않는 것만)를 말하지 않는다.
+        val auto = aiRegexPrompt(DeleteFilterType.COMMENT_CONTENT_REGEX, autoClean = true)
+        kotlin.test.assertTrue("‘정규식:’" in auto && "역참조 \\1" in auto && "맞지 않는" !in auto && "내 글에 달린 댓글" in auto, auto)
     }
 }

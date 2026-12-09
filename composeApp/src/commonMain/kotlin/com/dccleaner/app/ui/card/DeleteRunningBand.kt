@@ -69,7 +69,8 @@ fun DeleteRunningBand(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     // 초고속 진행 띠처럼 좁은 폭에서는 잘라 내지 않고 글자를 조금 줄인다("지움"까지 보이게).
-                    autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = MaterialTheme.typography.bodyMedium.fontSize)
+                    // 하한 11sp는 시스템 글씨를 키우면(1.3배) 너무 커서 "지움"이 잘렸다. 9sp까지 줄인다.
+                    autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = MaterialTheme.typography.bodyMedium.fontSize)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(if (finished) "결과 보기 ›" else if (waitingCaptcha) "캡챠 풀기 ›" else "진행 보기 ›", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = uiColors.primary)

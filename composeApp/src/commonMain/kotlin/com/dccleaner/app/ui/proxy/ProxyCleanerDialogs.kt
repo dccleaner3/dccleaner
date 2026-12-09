@@ -33,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.text.withStyle
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -128,7 +130,7 @@ fun ProxyConsentDialog(
     onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ProxySheetDialog(onDismiss) {
+    ProxySheetDialog(onDismiss) { ScrollBodyWithButtons(uiColors, body = {
         IconBadge(Icons.Rounded.Shield, uiColors.primary)
         Spacer(Modifier.height(20.dp))
         Text("앱 대신\n서버가 지워요", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -145,19 +147,24 @@ fun ProxyConsentDialog(
         }
         Spacer(Modifier.height(24.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("개인정보처리방침에 동의하고 진행해요 · ", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+            // 큰 글씨에서 앞 문장이 줄을 다 차지해 "보기"가 눌리지 않게, 앞 문장만 줄바꿈한다.
+            Text("개인정보처리방침에 동의하고 진행해요 · ".keepWords(), Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
             Text(
                 "보기",
                 style = MaterialTheme.typography.bodySmall,
                 color = uiColors.textSecondary,
                 textDecoration = TextDecoration.Underline,
-                modifier = Modifier.clickable { onOpenUrl(PRIVACY_POLICY_URL) }
+                // 글자는 작게 두고 누르는 자리만 48dp로 넓힌다.
+                modifier = Modifier.minimumInteractiveComponentSize().clickable { onOpenUrl(PRIVACY_POLICY_URL) }
             )
         }
-        Spacer(Modifier.height(16.dp))
+        // 버튼 위 간격 16dp = 여기 4 + 버튼 칸 12.
+        Spacer(Modifier.height(4.dp))
+    }) {
         PrimaryButton("동의하고 계속하기", uiColors, onClick = onAgree)
         SecondaryButton("다음에 할게요", uiColors, onDismiss)
-    }
+    } }
 }
 
 @Composable
@@ -174,7 +181,7 @@ fun ProxyPasswordDialog(
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val submit = { if (password.isNotEmpty()) onConfirm(password) }
-    ProxySheetDialog(onDismiss) {
+    ProxySheetDialog(onDismiss) { ScrollBodyWithButtons(uiColors, body = {
         Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -186,7 +193,7 @@ fun ProxyPasswordDialog(
                 Spacer(Modifier.width(6.dp))
                 Text(userId, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             }
-            Text(" 계정으로 대신 로그인해요", color = uiColors.textSecondary)
+            Text(" 계정으로 대신 로그인해요".keepWords(), color = uiColors.textSecondary)
         }
         Spacer(Modifier.height(20.dp))
         OutlinedTextField(
@@ -214,13 +221,15 @@ fun ProxyPasswordDialog(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Lock, null, Modifier.size(14.dp), tint = uiColors.textSecondary)
             Spacer(Modifier.width(6.dp))
-            Text("암호화해서 보내고, 작업이 끝나면 바로 폐기해요",
+            Text("암호화해서 보내고, 작업이 끝나면 바로 폐기해요".keepWords(),
                 style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
         }
-        Spacer(Modifier.height(24.dp))
+        // 버튼 위 간격 24dp = 여기 12 + 버튼 칸 12.
+        Spacer(Modifier.height(12.dp))
+    }) {
         PrimaryButton(confirmLabel, uiColors, enabled = password.isNotEmpty(), onClick = submit)
         SecondaryButton("취소", uiColors, onDismiss)
-    }
+    } }
 }
 
 /**
@@ -260,8 +269,9 @@ internal expect fun qrModules(text: String): List<BooleanArray>?
 @Composable
 internal expect fun rememberSystemToast(): (String) -> Unit
 
-/** 충전 버튼 아래 결제 방법 한 줄(초고속 충전 시트·충전 탭). 좁은 폭에서는 " · "에서만 줄이 바뀐다. */
-internal const val PAY_METHOD_NOTE = "카카오톡\u00A0오픈채팅\u00A0송금 · 실명\u00A0안\u00A0보여요 · 2분이면\u00A0끝나요"
+/** 충전 버튼 아래 안심 한 줄(초고속 충전 시트·충전 탭). 결제 방법은 버튼("카카오톡으로 … 충전하기")이 말한다(사용자 2026-12-03).
+ * 좁은 폭에서는 " · "에서만 줄이 바뀐다. */
+internal const val PAY_METHOD_NOTE = "송금 전엔 돈이 안 나가요\u00A0· 실명 안 보여요"
 
 /** 휴대폰에서 시트의 결제 버튼이 신청서를 복사하고 카카오톡을 열기 직전에 띄우는 알림. */
 internal const val KAKAO_HANDOFF_TOAST = "메시지를 복사했어요 · 붙여넣고 보내 주세요"
@@ -284,14 +294,17 @@ fun ChargeRequestDialog(
     /** PC에서 휴대폰 카메라로 찍을 오픈채팅 주소. */
     kakaoUrl: String? = null,
     /** 신청서를 클립보드에 다시 넣는다(1단계 "메시지 다시 복사"). null이면 버튼을 숨긴다. */
-    onCopyRequest: (() -> Unit)? = null
+    onCopyRequest: (() -> Unit)? = null,
+    /** 신청이 끝나는 시각. 송금 단계 아래 줄이 남은 시간을 보여 준다. */
+    expiresAtMillis: Long? = null
 ) {
     ProxySheetDialog(onDismiss) {
         ChargeRequestContent(uiColors, amountWon, creditedCount, code, stage, onOpenKakao, onDismiss, onStartDelete, kakaoUrl,
-            onCopyRequest = onCopyRequest)
+            onCopyRequest = onCopyRequest, expiresAtMillis = expiresAtMillis)
     }
 }
 
+/** 충전 신청 창 내용. 단계별 안내는 스스로 스크롤하고 버튼(카카오톡·닫기·한 줄)은 창 아래에 둔다. */
 @Composable
 internal fun ColumnScope.ChargeRequestContent(
     uiColors: UiColors,
@@ -305,7 +318,8 @@ internal fun ColumnScope.ChargeRequestContent(
     kakaoUrl: String? = null,
     /** 휴대폰이면 복사한 신청서를 붙여넣고, PC면 QR로 휴대폰 오픈채팅에 들어가 신청 코드를 보내거나 PC 카카오톡에 붙여넣는다. */
     onPhone: Boolean = currentPlatform.family == PlatformFamily.Android,
-    onCopyRequest: (() -> Unit)? = null
+    onCopyRequest: (() -> Unit)? = null,
+    expiresAtMillis: Long? = null
 ) {
     val amount = formatWon(amountWon.toDouble())
     @Suppress("DEPRECATION")
@@ -317,6 +331,7 @@ internal fun ColumnScope.ChargeRequestContent(
     val accent by animateColorAsState(if (done) uiColors.success else uiColors.primary, tween(300), label = "chargeAccent")
     // 머리(진행 막대)와 버튼은 그대로 두고, 단계별 안내만 바꿔 끼운다. 창 높이는 부드럽게 맞춰진다.
     // 단계 아이콘은 두지 않는다(진행 막대·"3단계 중"·제목과 같은 말을 한 번 더 했다).
+    ScrollBodyWithButtons(uiColors, body = {
     ChargeProgress(uiColors, stage, accent)
     Spacer(Modifier.height(12.dp))
     AnimatedContent(
@@ -351,7 +366,7 @@ internal fun ColumnScope.ChargeRequestContent(
                         code != null -> "보낼 메시지를 복사해 뒀어요."
                         else -> "보낼 메시지를 복사해 뒀어요.\n카카오톡 오픈채팅에 붙여넣어 보내 주세요."
                     }
-                    ChargeStage.TRANSFER -> "$count 충전 메시지를 확인했어요.\n채팅방 왼쪽 아래 + → 송금을 누르고 이\u00A0금액을 넣어 주세요."
+                    ChargeStage.TRANSFER -> "$count 충전 메시지를 확인했어요.\n채팅방 왼쪽 아래 + → 송금에서 이\u00A0금액을 붙여넣어 주세요."
                     ChargeStage.CHARGED -> "${count} 지울 수 있어요."
                 }.keepWords(),
                 style = MaterialTheme.typography.bodyLarge, color = uiColors.textSecondary
@@ -373,23 +388,23 @@ internal fun ColumnScope.ChargeRequestContent(
                     onCopyRequest?.let { CopyAgainButton(uiColors, it) }
                 }
             }
-            // 송금 단계: 보낼 금액과 복사 버튼. 송금 화면에 금액이 채워지지 않으니 복사해 붙여넣으라고 알린다.
+            // 송금 단계: 보낼 금액과 복사 버튼. 붙여넣으라는 말은 위 본문에 한 번만(사용자 2026-12-03).
             if (s == ChargeStage.TRANSFER) {
                 Spacer(Modifier.height(16.dp))
                 TransferAmountRow(uiColors, amount) { clipboard.setText(AnnotatedString(amountWon.toString())) }
-                Text("송금 화면에 금액이 안 채워져요\n금액 복사 뒤 붙여넣기", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
-                    modifier = Modifier.padding(top = 6.dp))
             }
             if (s != ChargeStage.CHARGED) {
                 Spacer(Modifier.height(20.dp))
                 ChargeWaitingRow(uiColors, s)
             }
-            // 1단계에서 다음 단계(메시지가 오면 송금 안내)와 돈을 먼저 보내지 않는다는 것을 한 줄로.
-            if (s == ChargeStage.SEND_REQUEST) Text(CHARGE_REASSURANCE.replace(" · ", "\n"), Modifier.padding(start = 24.dp, top = 4.dp),
+            // 1단계: 다음 단계는 위 대기 줄이 말하고, 돈을 먼저 보내지 않는다는 것만 한 줄로.
+            if (s == ChargeStage.SEND_REQUEST) Text(CHARGE_REASSURANCE, Modifier.padding(start = 24.dp, top = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
         }
     }
-    Spacer(Modifier.height(24.dp))
+    // 버튼 위 간격 24dp = 여기 12 + 버튼 칸 12.
+    Spacer(Modifier.height(12.dp))
+    }) {
     // 충전을 마친 사람의 다음 할 일은 삭제다. 창을 닫은 뒤 충전 탭의 큰 "충전하기"를 다음 단계로 알고 또 누르지 않게 한다.
     if (done && onStartDelete != null) {
         PrimaryButton("삭제 시작하기", uiColors, onClick = onStartDelete)
@@ -405,11 +420,13 @@ internal fun ColumnScope.ChargeRequestContent(
         SecondaryButton("닫기", uiColors, onDismiss)
         Crossfade(stage, animationSpec = tween(250), label = "chargeNote") { s ->
             Text(
-                if (s == ChargeStage.SEND_REQUEST) "닫아도 충전 탭에서 이어서 할 수 있어요" else TRANSFER_DEADLINE_NOTE.keepWords(),
+                if (s == ChargeStage.SEND_REQUEST) "닫아도 충전 탭에서 이어서 할 수 있어요"
+                else transferDeadlineNote(expiresAtMillis?.let { it - rememberTickingNow().value }),
                 style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp)
             )
         }
+    }
     }
 }
 
@@ -435,10 +452,10 @@ private fun ChargeWaitingRow(uiColors: UiColors, stage: ChargeStage) {
         Text(
             when {
                 stage == ChargeStage.SEND_REQUEST && slow -> "확인이 늦어지고 있어요. 메시지를 보냈는지 오픈채팅을 확인해 주세요."
-                stage == ChargeStage.SEND_REQUEST -> "메시지가 오면 이 화면이 바로 바뀌어요"
+                stage == ChargeStage.SEND_REQUEST -> "보통 1분 안에 송금 안내로 바뀌어요"
                 slow -> "확인이 늦어지고 있어요. 송금했다면 오픈채팅에 알려 주세요."
                 else -> "송금을 받으면 이 화면이 바로 바뀌어요"
-            },
+            }.keepWords(),
             style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary
         )
     }
@@ -446,12 +463,16 @@ private fun ChargeWaitingRow(uiColors: UiColors, stage: ChargeStage) {
 
 private const val CHARGE_SLOW_MILLIS = 3 * 60_000L
 
-/** 충전 창 1단계 안심 한 줄. 송금 안내는 메시지가 확인된 뒤에 나온다. */
-// 좁은 폭에서는 " · "에서만 줄이 바뀌게 덩어리 안 띄어쓰기를 붙인다.
-internal const val CHARGE_REASSURANCE = "보통\u00A01분\u00A0안에\u00A0송금\u00A0안내로\u00A0바뀌어요 · 송금\u00A0전엔\u00A0돈이\u00A0안\u00A0나가요"
+/** 충전 창 1단계 안심 한 줄. 다음 단계("보통 1분 안에 송금 안내로 바뀌어요")는 대기 줄이 말한다(사용자 2026-12-03). */
+internal const val CHARGE_REASSURANCE = "송금\u00A0전엔\u00A0돈이\u00A0안\u00A0나가요"
 
-/** 송금 단계 창 아래·충전 탭 진행 카드의 기한 한 줄. */
-internal const val TRANSFER_DEADLINE_NOTE = "24시간\u00A0안에\u00A0송금하면\u00A0돼요 · 그\u00A0전엔\u00A0돈이\u00A0안\u00A0나가요"
+/**
+ * 송금 단계 창 아래 한 줄: 실제 남은 시간(충전 탭 진행 카드와 같은 [chargeTimeLeftText]) · 송금 전엔 돈이 안 나가요.
+ * 남은 시간은 한 덩어리로 붙여 "남음"만 다음 줄로 가지 않게 한다. 시각을 모르면 안심 문구만.
+ */
+internal fun transferDeadlineNote(remainingMillis: Long?): String =
+    (if (remainingMillis == null) CHARGE_REASSURANCE
+    else chargeTimeLeftText(remainingMillis).replace(' ', '\u00A0') + "\u00A0· " + CHARGE_REASSURANCE).keepWords()
 
 /** PC에서 휴대폰 채팅방에 손으로 칠 신청 코드와, 운영자가 대조할 개수·금액([detail]). */
 @Composable
@@ -506,9 +527,10 @@ private fun TransferAmountRow(uiColors: UiColors, amount: String, onCopy: () -> 
 private fun CodeFallbackLine(uiColors: UiColors, code: String) {
     Text(
         buildAnnotatedString {
-            append("붙여넣기가 안 되면 ")
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = uiColors.primary, letterSpacing = 2.sp)) { append(code) }
-            append("만 보내도 돼요")
+            append("붙여넣기가 안 되면 ".keepWords())
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = uiColors.primary, letterSpacing = 2.sp)) { append(code.keepWords()) }
+            // 코드와 "만"이 줄 끝에서 떨어지지 않게 붙인다.
+            append("\u2060만 보내도 돼요".keepWords())
         },
         style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
         // 한 글자씩 읽어 줘야 받아 적을 수 있다.
@@ -529,8 +551,7 @@ private fun SendRequestGuide(uiColors: UiColors, text: String?) {
             .semantics(mergeDescendants = true) {}
     ) {
         if (text != null) {
-            Text("오픈채팅에 이렇게 보내면 돼요", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
-            Spacer(Modifier.height(8.dp))
+            // 위 "보낼 메시지를 복사해 뒀어요"가 이 말풍선의 이름이다(따로 머리글을 두지 않는다).
             // 내가 보낸 말풍선처럼 오른쪽에 붙인다. 꼬리 쪽(오른쪽 위) 모서리만 덜 둥글게.
             Text(
                 text,
@@ -572,7 +593,8 @@ private fun QrSendGuide(uiColors: UiColors, modules: List<BooleanArray>, code: S
             Spacer(Modifier.width(16.dp))
             // QR을 찍으면 무엇이 열리는지와 실제 주소(가격 파일의 오픈채팅 주소)를 보여 줘 낯선 QR로 보이지 않게 한다(운영자 2026-11-25).
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("휴대폰\u00A0카메라로\u00A0찍으면\n카카오톡\u00A0오픈채팅이\u00A0열려요", style = MaterialTheme.typography.bodySmall,
+                // 줄 전체를 붙이면(빈칸 없음) PC 최소 창 폭에서 낱말 가운데가 끊겼다. 낱말 단위로만 줄을 바꾼다.
+                Text("휴대폰 카메라로 찍으면\n카카오톡 오픈채팅이 열려요".keepWords(), style = MaterialTheme.typography.bodySmall,
                     color = uiColors.textSecondary)
                 Text(buildAnnotatedString {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = uiColors.primary, letterSpacing = 1.sp)) { append(code) }
@@ -600,17 +622,37 @@ private fun SendWay(uiColors: UiColors, title: String, how: AnnotatedString, mod
 }
 
 @Composable
-private fun ProxySheetDialog(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun ProxySheetDialog(
+    onDismiss: () -> Unit,
+    /** 창 전체는 스크롤하지 않는다. 내용이 [ScrollBodyWithButtons]로 본문만 스크롤하고 버튼은 창 아래에 둔다. */
+    content: @Composable ColumnScope.() -> Unit
+) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.padding(horizontal = 20.dp).widthIn(max = 420.dp).fillMaxWidth()
         ) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 16.dp),
-                content = content)
+            Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 16.dp), content = content)
         }
     }
+}
+
+/**
+ * 본문만 스크롤하고 [buttons]는 늘 창·시트 맨 아래에 보인다(낮은 화면에서 결제 버튼이 스크롤 아래로 숨지 않게, 삭제 시작 창과 같은 방식).
+ * 버튼 위 12dp는 여기서 둔다. 본문이 버튼 아래로 더 이어질 때만 그 사이에 선을 그린다(자리는 바뀌지 않는다).
+ */
+@Composable
+private fun ColumnScope.ScrollBodyWithButtons(
+    uiColors: UiColors,
+    body: @Composable ColumnScope.() -> Unit,
+    buttons: @Composable ColumnScope.() -> Unit
+) {
+    val scroll = rememberScrollState()
+    Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), content = body)
+    Column(Modifier.fillMaxWidth().drawBehind {
+        if (scroll.canScrollForward) drawLine(uiColors.outline, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx())
+    }.padding(top = 12.dp), content = buttons)
 }
 
 @Composable
@@ -628,9 +670,9 @@ private fun ConsentRow(uiColors: UiColors, icon: ImageVector, title: String, bod
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(title.keepWords(), fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(2.dp))
-            Text(body, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
+            Text(body.keepWords(), style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
         }
     }
 }
@@ -660,17 +702,20 @@ fun FastChargeSheet(
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !busy })
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, sheetGesturesEnabled = false, dragHandle = SheetTopSpacer,
             containerColor = uiColors.card) {
-            // 바텀시트는 스스로 스크롤하지 않는다. 후기·개수 칸까지 있으면 낮은 폰에서 결제 버튼이 잘리지 않게 본문을 스크롤한다.
-            // 개수 칸에 키보드가 올라오면 그만큼 올린다.
+            // 바텀시트는 스스로 스크롤하지 않는다. 본문은 시트 안에서 스크롤하고 결제 버튼은 늘 아래에 보인다.
+            // 개수 칸에 키보드가 올라오면 시트 전체를 그만큼 올린다(버튼은 키보드 바로 위, 본문은 줄어든 칸에서 스크롤).
             FastChargeSheetContent(uiColors, pricing, defaultCounts, balance, busy, onCharge, onDismiss, dismissLabel, reviews, activity,
             onStartDelete = onStartDelete, pendingCount = pendingCount,
-                modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding()
+                modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
                     .padding(start = 20.dp, end = 20.dp, bottom = 12.dp))
         }
     }
 }
 
-/** [FastChargeSheet] 본문. 시트는 화면 캡처에 안 그려져 따로 둔다. [startEditing]이면 개수 칸을 펼친 채로 연다. */
+/**
+ * [FastChargeSheet] 본문. 시트는 화면 캡처에 안 그려져 따로 둔다. [startEditing]이면 개수 칸을 펼친 채로 연다.
+ * 본문은 스스로 스크롤하고 버튼(결제·안내 한 줄·닫기)은 아래에 둔다. [modifier]에 스크롤을 넣지 않는다.
+ */
 @Composable
 internal fun FastChargeSheetContent(
     uiColors: UiColors, pricing: ProxyCleanerPricing, defaultCounts: Pair<Int, Int>, balance: Long, busy: Boolean,
@@ -698,13 +743,16 @@ internal fun FastChargeSheetContent(
     // 잔고로 계정 전체를 지울 수 있다(개수를 아직 넣지 않았다). 제목이 그 소식을 말하고, 접힌 동안은 개수·금액 줄을 숨긴다.
     val coversAll = balanceCoversAccount(balance, defaultCounts) && count == 0L
     val primary = fastSheetPrimary(balance, defaultCounts, count, onStartDelete != null)
-    Column(modifier) {
+    Column(modifier) { ScrollBodyWithButtons(uiColors, body = {
         Text("초고속 삭제", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = uiColors.primary)
         Spacer(Modifier.height(4.dp))
         // 결과(다 지우는 시간)를 먼저, 그 바로 아래 초고속의 방법(캡챠 없음·앱을 꺼도 계속), 일반 삭제 비교는 그 아래 줄.
         // ("5분마다 캡챠" 바로 다음 줄이 "캡챠 없이"로 시작하면 두 줄이 한 방법의 설명처럼 엇갈려 읽혔다.) 개수를 고치면 바로 다시 계산한다.
         // 좁은 창(시작 창 위 창)에서 "지워요"만 다음 줄로 가지 않게 "다 지워요"를 붙인다.
-        if (count > 0) Text("약 ${formatProxyDuration(quote.estimatedSeconds).removePrefix("약 ")}이면 다\u00A0지워요".keepWords(),
+        // 다 지우는 시간은 충전할 개수(모자란 만큼)가 아니라 남은 개수까지 더한 전체다(기본값이면 계정 전체). 금액·충전 개수는 모자란 만큼.
+        val allCount = count + balance.coerceAtLeast(0L)
+        val allSeconds = pricing.calculateQuote(allCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), 0).estimatedSeconds
+        if (count > 0) Text("약 ${formatProxyDuration(allSeconds).removePrefix("약 ")}이면 다\u00A0지워요".keepWords(),
             style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { heading() })
         else Text(if (coversAll) "남은 ${formatNumber(balance)}개로 계정 전체를 지울 수 있어요".keepWords() else "지울 개수를 넣어 주세요", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
             modifier = Modifier.semantics { heading() })
@@ -712,7 +760,7 @@ internal fun FastChargeSheetContent(
         Text("캡챠 없이 · 앱을 꺼도 서버가 계속 지워요".keepWords(), color = uiColors.textSecondary)
         if (count > 0) {
             // 일반 삭제 시간은 시작 창·계산 페이지(docs/estimate.html)와 같은 시간당 개수에 10분 반올림.
-            val generalTime = formatQuoteDuration(count * 3_600 / directDeletionsPerHour(false), stepMinutes = 10L).removePrefix("약 ")
+            val generalTime = formatQuoteDuration(allCount * 3_600 / directDeletionsPerHour(false), stepMinutes = 10L).removePrefix("약 ")
             // 좁은 창에서 "캡챠"만 다음 줄로 가지 않게 " · "에서만 줄이 바뀐다.
             Text(("일반 삭제로는 약 $generalTime".replace(' ', '\u00A0') + " · " + "${CAPTCHA_INTERVAL_MINUTES}분마다 캡챠".replace(' ', '\u00A0'))
                 .keepWords(), style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
@@ -731,7 +779,7 @@ internal fun FastChargeSheetContent(
             pendingCount != null -> "진행 중인 충전 신청이 있어요" + (if (editing) " · " else "\n") + "개수를 바꾸면 새로 신청해요".replace(' ', '\u00A0')
             counts != defaultCounts -> null
             balance > 0 -> "계정 전체에서 남은 ${formatNumber(balance)}개를 뺐어요"
-            // "개수 바꾸기" 옆(좁은 칸)에서는 두 줄로 나눠 줄 끝이 "·"로 끝나지 않게 한다. 칸을 펼치면 한 줄.
+            // 칸을 펼치면 한 줄. "개수 바꾸기" 옆 좁은 칸에서는 " · "로 이으면 폰 폭에서 줄 끝에 "·"만 남아 두 줄로 나눈다.
             else -> "계정 전체 글·댓글 수예요" + (if (editing) " · " else "\n") + "일부만 지우면 줄일 수 있어요".replace(' ', '\u00A0')
         }
         if (note != null || !editing) Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).layout { m, c ->
@@ -766,25 +814,25 @@ internal fun FastChargeSheetContent(
         // 최소 결제 금액 때문에 더 충전되면 그 자리에서 알린다.
         if (count > 0 && quote.creditedCount > count) Text(minimumBonusText(pricing.minimumPrice, quote.creditedCount, count).keepWords(),
             style = MaterialTheme.typography.bodySmall, color = uiColors.success)
-        Text("지운 만큼만 빠지고, 남은 개수는 기한 없이 써요".keepWords(),
-            style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+        // "기한 없이"는 충전 탭 잔고 카드로 옮겼다(사용자 2026-12-03).
         // 실제 이용 후기(운영자가 확인한 글만, 5개 모이기 전엔 아무것도 안 그림)와 실제 충전 한 줄(충전 탭과 같은 줄).
         FastReviewsBlock(reviews, uiColors, Modifier.padding(top = 16.dp))
         activity?.takeIf { it.hasSummary }?.let { PurchaseActivityLine(uiColors, it, Modifier.fillMaxWidth().padding(top = 12.dp)) }
-        Spacer(Modifier.height(20.dp))
+        // 버튼 위 간격 20dp = 여기 8 + 버튼 칸 12.
+        Spacer(Modifier.height(8.dp))
+    }) {
         // 누르면 신청을 만들고(휴대폰은 메시지 복사 + 카카오톡 열기까지) 신청 창이 남는다. 돈은 송금할 때 나간다(아래 줄).
         if (primary == FastSheetPrimary.START_DELETE && onStartDelete != null) PrimaryButton("삭제 시작하기", uiColors, enabled = !busy, onClick = onStartDelete)
         else PrimaryButton(if (busy) "금액 확인 중…" else if (count > 0) "카카오톡으로 ${formatWon(quote.finalPrice.toDouble())} 충전하기".keepWords()
             else "카카오톡으로 충전하기", uiColors,
             enabled = !busy && count > 0, onClick = { onCharge(quote.totalCount, quote.finalPrice) })
-        // 결제 방법 세 마디와 안심 한 마디를 두 줄로 고정한다(폰에서 "실명 안 보여요 ·" 뒤 "2분이면 끝나요"만 한 줄로 떨어졌다).
         // 결제 안내는 충전 버튼일 때만.
-        if (primary == FastSheetPrimary.CHARGE) Text(PAY_METHOD_NOTE.substringBeforeLast(" · ") + "\n" + PAY_METHOD_NOTE.substringAfterLast(" · ") + " · " + "송금 전엔 돈이 안 나가요".replace(' ', '\u00A0'),
+        if (primary == FastSheetPrimary.CHARGE) Text(PAY_METHOD_NOTE.keepWords(),
             style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary,
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp), textAlign = TextAlign.Center)
         // 신청을 만드는 중에는 닫지 않는다(닫은 뒤 신청 창이 저절로 뜨지 않게, 바깥 터치·뒤로 가기도 같다).
         SecondaryButton(dismissLabel, uiColors) { if (!busy) onDismiss() }
-    }
+    } }
 }
 
 /** 최소 결제 금액 때문에 더 충전될 때 "최소 3,000원이라 10,000개를 드려요 (7,000개 더)". 손해가 아니라 덤으로 읽히게. */
@@ -832,8 +880,9 @@ private fun PrimaryButton(text: String, uiColors: UiColors, enabled: Boolean = t
         onClick = onClick,
         enabled = enabled,
         // 긴 글("카카오톡으로 102,300원 충전하기")이 좁은 창에서 두 줄이 돼도 잘리지 않게 높이는 최소만 둔다.
-        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-        shape = RoundedCornerShape(16.dp),
+        // 앱의 다른 주 버튼(탭 아래 고정 버튼·진행 화면)과 같은 높이·모서리.
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)
     ) { Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) }
 }
@@ -850,7 +899,7 @@ fun ProxyCancelDialog(uiColors: UiColors, onConfirm: () -> Unit, onDismiss: () -
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("초고속 삭제를 중단할까요?") },
-        text = { Text("서버에서 몇 초 안에 작업을 멈추고, 사용하지 않은 개수는 다시 사용할 수 있어요.") },
+        text = { Text("몇 초 안에 멈추고, 안 쓴 개수는\u00A0돌려드려요.".keepWords()) },
         confirmButton = {
             TextButton(onClick = onConfirm) { Text("삭제 중단", color = uiColors.danger) }
         },
@@ -864,27 +913,30 @@ fun ProxyCancelDialog(uiColors: UiColors, onConfirm: () -> Unit, onDismiss: () -
  * [remainingCount]는 로그인 때 받은 글·댓글 수로 낸 추정치라 모르면(0) 줄을 숨긴다.
  */
 @Composable
-internal fun ProxyHandOffDialog(uiColors: UiColors, remainingCount: Long, balance: Long, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    ProxySheetDialog(onDismiss) {
+internal fun ProxyHandOffDialog(uiColors: UiColors, remainingCount: Long, balance: Long, onConfirm: () -> Unit, onDismiss: () -> Unit,
+                                /** 이번 작업의 실제 남은 대상(갤러리 일부·조건이면 그 대상, 모르면 0). 경고·"N개만" 버튼은 이것과 잔고로 정한다. */
+                                taskRemaining: Long = remainingCount) {
+    ProxySheetDialog(onDismiss) { ScrollBodyWithButtons(uiColors, body = {
         IconBadge(Icons.Rounded.Bolt, uiColors.primary)
         Spacer(Modifier.height(20.dp))
         // 동의 창처럼 두 줄로 나눠 큰 글씨에서도 단어 중간에 끊기지 않게 한다.
         Text("초고속 삭제로\n바꿀까요?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
             modifier = Modifier.semantics { heading() })
         // 잔고가 모자라면(또는 남은 대상을 모르면) 일부만 지우고 멈춘다는 걸 제목 바로 아래에서 먼저 알린다.
-        val partial = remainingCount <= 0L || balance < remainingCount
+        val partial = handOffPartial(taskRemaining, balance)
         if (partial) {
             Spacer(Modifier.height(12.dp))
             Text(
-                (if (remainingCount <= 0L) "남은 삭제 개수 ${formatNumber(balance)}개를 다 쓰면 초고속 삭제가 멈춰요."
-                else "남은 ${formatNumber(balance)}개만큼 초고속으로 지우고 멈춰요.") +
-                    " 나머지는 더 충전하거나 일반 삭제로 이어서 지울 수 있어요.",
+                // 넘기기 전에 나머지를 이어 지울 길이 있다는 걸 알아야 정할 수 있다(멈춘 화면의 버튼은 넘긴 뒤에야 보인다).
+                ((if (taskRemaining <= 0L) "남은 삭제 개수 ${formatNumber(balance)}개를 다 쓰면 초고속 삭제가\u00A0멈춰요."
+                else "남은 ${formatNumber(balance)}개만큼 초고속으로 지우고\u00A0멈춰요.") +
+                    " 나머지는 충전하거나 일반 삭제로 이어서\u00A0지워요.").keepWords(),
                 style = MaterialTheme.typography.bodyMedium, color = uiColors.warningText,
                 modifier = Modifier.fillMaxWidth().background(uiColors.warning.copy(alpha = 0.14f), RoundedCornerShape(12.dp)).padding(12.dp)
             )
         }
         Spacer(Modifier.height(12.dp))
-        Text("지금 하던 일반 삭제를 끝내고 삭제 시작 화면에서 초고속 삭제로 다시 시작해요. 이미 지운 글·댓글은 다시 지우지 않아요.",
+        Text("일반 삭제를 끝내고 시작 화면에서 초고속으로 이어서 지워요.".keepWords(),
             style = MaterialTheme.typography.bodyLarge, color = uiColors.textSecondary)
         Spacer(Modifier.height(20.dp))
         Column(Modifier.fillMaxWidth().background(uiColors.surfaceVariant, RoundedCornerShape(16.dp)).padding(16.dp),
@@ -892,13 +944,21 @@ internal fun ProxyHandOffDialog(uiColors: UiColors, remainingCount: Long, balanc
             if (remainingCount > 0) HandOffCountRow("남은 대상", "약 ${formatNumber(remainingCount)}개", uiColors)
             HandOffCountRow("남은 삭제 개수", "${formatNumber(balance)}개", uiColors)
         }
-        Spacer(Modifier.height(24.dp))
+        // 버튼 위 간격 24dp = 여기 12 + 버튼 칸 12.
+        Spacer(Modifier.height(12.dp))
+    }) {
         // 남은 대상을 알 때만 "N개만"이라고 쓴다(모르면 잔고가 남은 대상보다 많을 수도 있다).
-        PrimaryButton(if (remainingCount > 0 && balance < remainingCount) "${formatNumber(balance)}개만 초고속으로 지우기"
+        PrimaryButton(if (taskRemaining > 0 && balance < taskRemaining) "${formatNumber(balance)}개만 초고속으로 지우기"
             else "초고속으로 바꾸기", uiColors, onClick = onConfirm)
         SecondaryButton("일반 삭제 계속하기", uiColors, onDismiss)
-    }
+    } }
 }
+
+/**
+ * 넘기기 창이 "남은 N개만큼 지우고 멈춰요"를 알릴지. 보이는 개수(계정 기준, 시작 창과 같은 수)가 아니라 이번 작업의 실제 남은 대상
+ * [taskRemaining] 대비 잔고가 모자랄 때만(결정 기록 "모자란 채로 넘길 때"). 남은 대상을 모르면(0) 알린다.
+ */
+internal fun handOffPartial(taskRemaining: Long, balance: Long): Boolean = taskRemaining <= 0L || balance < taskRemaining
 
 @Composable
 private fun HandOffCountRow(label: String, value: String, uiColors: UiColors) {

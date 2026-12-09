@@ -2,7 +2,6 @@ package com.dccleaner.app.network
 
 import kotlin.test.Test
 import kotlin.test.assertFalse
-import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -20,8 +19,30 @@ class CommentAutoCleanerTest {
         assertTrue(commentContainsBlockedKeyword("홍보123 댓글", listOf("광고"), patterns))
         assertTrue(commentContainsBlockedKeyword("SPAM 댓글", emptyList(), commentCleanerPatterns(listOf("정규식:spam"))))
         assertFalse(commentContainsBlockedKeyword("광고123 댓글", listOf("광고\\d+"), emptyList()))
-        assertFailsWith<IllegalArgumentException> { commentCleanerPatterns(listOf("정규식:")) }
-        assertFailsWith<IllegalArgumentException> { commentCleanerPatterns(listOf("정규식:[")) }
+    }
+
+    @Test
+    fun skipsRegexLinesThatRe2CannotUseAndKeepsTheRest() {
+        // 앞뒤 확인·되돌려 쓰기(예전 판에서 저장된 줄)·빈 식·틀린 식·빈 글자에 맞는 식·너무 큰 식은 그 줄만 건너뛴다.
+        val bad = listOf("정규식:", "정규식:[", "정규식:(?<=광고)홍보", "정규식:광고(?=\\d)", "정규식:(ㅋ)\\1",
+            "정규식:광고|", "정규식:.*", "정규식:(a{100}){100}")
+        bad.forEach { assertTrue(commentCleanerRuleProblem(it) != null, it) }
+        assertNull(commentCleanerRuleProblem("광고"))
+        assertNull(commentCleanerRuleProblem("정규식:홍보\\d+"))
+        val rules = CommentRules(bad + listOf("정규식:홍보\\d+", "도배"))
+        assertTrue(rules.matches(MonitoredPostComment("1", "홍보12")))
+        assertTrue(rules.matches(MonitoredPostComment("1", "도배 댓글")))
+        assertFalse(rules.matches(MonitoredPostComment("1", "광고홍보 그냥 댓글")))
+        assertEquals(1, commentCleanerPatterns(bad + "정규식:홍보\\d+").size)
+    }
+
+    @Test
+    fun regexIgnoresCaseAndReadsKorean() {
+        val patterns = commentCleanerPatterns(listOf("정규식:open\\.kakao", "정규식:ㅋ{5,}", "정규식:(광고|홍보)\\d+"))
+        assertTrue(commentContainsBlockedKeyword("OPEN.KAKAO.com/o/abc", emptyList(), patterns))
+        assertTrue(commentContainsBlockedKeyword("ㅋㅋㅋㅋㅋㅋ", emptyList(), patterns))
+        assertTrue(commentContainsBlockedKeyword("지금 홍보777", emptyList(), patterns))
+        assertFalse(commentContainsBlockedKeyword("ㅋㅋㅋ 광고 아님", emptyList(), patterns))
     }
 
     @Test
@@ -111,5 +132,37 @@ class CommentAutoCleanerTest {
         assertEquals(listOf("aaa", "bbb"), page.comments.single().dccons.map { it.path })
         // 이름·IP가 비어 있는 댓글은 유동 규칙에 걸리지 않는다.
         assertFalse(CommentRules(listOf("유저:ㅇㅇ(118.235)")).matches(MonitoredPostComment("1", "")))
+    }
+
+    /** 리뷰 12-05: 업데이트만으로 저장된 줄이 더 많은 댓글에 맞으면 안 된다. */
+    @Test
+    fun savedRulesDoNotMatchMoreAfterTheEngineChange() {
+        // `/…/`는 예전 판처럼 글자 그대로(삭제 조건의 `/식/플래그` 모양으로 읽지 않는다).
+        val slash = commentCleanerPatterns(listOf("정규식:/[0-9]+/", "정규식:/o/abc"))
+        assertEquals(2, slash.size)
+        assertTrue(commentContainsBlockedKeyword("주소 /123/ 보세요", emptyList(), slash))
+        assertTrue(commentContainsBlockedKeyword("open.kakao.com/o/abc", emptyList(), slash))
+        assertFalse(commentContainsBlockedKeyword("123번 글 좋네요", emptyList(), slash))
+        assertFalse(commentContainsBlockedKeyword("오늘 좋은 하루", emptyList(), slash))
+        // 앞에 붙인 대소문자 무시가 틀린 식을 맞는 식으로 바꾸지 않는다.
+        assertTrue(commentCleanerRuleProblem("정규식:광고)|(.") != null)
+        assertTrue(commentCleanerPatterns(listOf("정규식:광고)|(.")).isEmpty())
+        // 안드로이드 예전 판과 뜻이 달라 넓어지는 \W·\B는 건너뛴다. 글자 그대로의 역슬래시(\\W)는 괜찮다.
+        assertEquals(COMMENT_REGEX_WIDENS, commentCleanerRuleProblem("정규식:^\\W+$"))
+        // `정규식:` 줄은 앞에 (?i)를 붙여 읽어 `/…/꼬리`로 보지 않는다(애매한 꼬리 검사도 안 탄다).
+        assertNull(commentCleanerRuleProblem("정규식:/board/view"))
+        assertNull(commentCleanerRuleProblem("정규식:/공지|일기/x"))
+        assertEquals(COMMENT_REGEX_WIDENS, commentCleanerRuleProblem("정규식:광고\\B"))
+        assertNull(commentCleanerRuleProblem("정규식:a\\\\W"))
+        assertTrue(commentCleanerPatterns(listOf("정규식:^\\W+$")).isEmpty())
+        // \w를 넣은 반대 글자 모음도 \W와 같다. 그냥 글자 모음 안의 \w·첫 ]·[:alpha:] 뒤는 괜찮다.
+        assertEquals(COMMENT_REGEX_WIDENS, commentCleanerRuleProblem("정규식:[^\\w\\s]{5,}"))
+        assertEquals(COMMENT_REGEX_WIDENS, commentCleanerRuleProblem("정규식:[^]\\w]"))
+        assertEquals(COMMENT_REGEX_WIDENS, commentCleanerRuleProblem("정규식:[^[:digit:]\\w]"))
+        assertNull(commentCleanerRuleProblem("정규식:[\\w.]+@"))
+        assertNull(commentCleanerRuleProblem("정규식:[^0-9]\\w+"))
+        assertNull(commentCleanerRuleProblem("정규식:\\w{3,}"))
+        // 자바의 글자 모음 겹치기([a-z&&[^aeiou]])는 RE2에서 뜻이 달라진다.
+        assertEquals(COMMENT_REGEX_WIDENS, commentCleanerRuleProblem("정규식:[a-z&&[^aeiou]]"))
     }
 }

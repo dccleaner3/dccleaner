@@ -1,13 +1,28 @@
 package com.dccleaner.app.runtime
 
 /**
- * 삭제 조건 정규식을 쓸 수 없는 이유("syntax"·"too_large"·"matches_empty"), 쓸 수 있으면 null.
+ * 삭제 조건 정규식을 쓸 수 없는 이유("syntax"·"too_large"·"matches_empty"·"ambiguous_flags"), 쓸 수 있으면 null.
  * 앱과 초고속 삭제 서버가 같은 엔진(RE2)과 같은 규칙으로 판정한다. 빈칸·길이는 따로 본다.
  */
 expect fun deletionRegexProblemCode(text: String): String?
 
 /** 정규식 조건 길이 한도. 초고속 삭제 서버와 같은 값이라 일반 삭제도 같이 묶는다. */
 const val MAX_DELETION_REGEX_LENGTH = 200
+
+/**
+ * `/board/view`처럼 끝 `/꼬리`가 설정(플래그)인지 글자인지 애매할 때("ambiguous_flags") 안내. 조건 시트는 그대로, 시작 창은 앞에 이름을 붙인다.
+ * 고침법 둘: 지금까지와 같은 뜻(예전엔 꼬리의 i·m·s만 설정으로 썼다 → `/board/i`)과 글자 그대로(앞 `/`를 뺀 `board/view`).
+ * "꼬리만 지우기"나 `\/`는 권하지 않는다: `/board`는 "/board" 글자가 되고 `\/`는 뜻이 바뀌어 "맞지 않는 것만"에서 넓게 지운다(리뷰 12-09).
+ */
+fun ambiguousFlagsHint(text: String): String {
+    val tail = text.substringAfterLast('/')
+    val pattern = text.substring(1, text.length - tail.length - 1)
+    val flags = "ims".filter { it in tail }
+    fun short(s: String) = if (s.length > 24) "…" + s.takeLast(16) else s
+    val same = short("/$pattern/$flags")
+    val literal = short(text.drop(1))
+    return "끝의 ‘/$tail’ 부분이 설정인지 글자인지 애매해요. 지금처럼 지우려면 ‘$same’, 글자 그대로 찾으려면 ‘$literal’처럼 써\u00A0주세요"
+}
 
 /**
  * 삭제 조건의 글 제목·댓글 내용 정규식을 검사한다. `/패턴/플래그`도 받는다. 시작할 때·조건 시트가 이걸로 본다.
@@ -26,6 +41,8 @@ fun String.validateDeletionRegex(enabled: Boolean, label: String) {
             val hint = if (".*" in this) " · .*는 .+로 바꿔 주세요" else ""
             throw IllegalArgumentException("아무 글자 없이도 맞아 모든 ${target}에 걸려요$hint")
         }
+        // 예전에 저장한 `/공지|일기/x`가 업데이트로 뜻이 바뀌어 "맞지 않는 것만"에서 거의 다 지우지 않게, 고칠 때까지 막는다.
+        "ambiguous_flags" -> throw IllegalArgumentException("$label 정규식 ${ambiguousFlagsHint(this)}.")
         else -> throw IllegalArgumentException("$label 정규식이 올바르지 않아요. 전후방 탐색 (?=…)·(?!…)과 역참조 \\1은 쓸 수 없어요. ‘~가 없는 것’은 그 말만 쓰고 ‘맞지 않는 것만’을 골라 주세요.")
     }
 }

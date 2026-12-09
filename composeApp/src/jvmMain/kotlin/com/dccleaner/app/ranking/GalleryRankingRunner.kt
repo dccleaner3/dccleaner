@@ -147,18 +147,23 @@ internal class EtaClock(private val now: () -> Long = System::nanoTime) {
     private var startFraction: Float? = null
 
     @Synchronized fun estimate(progress: CrawlProgress): Long? {
-        val stageKey = progress.stage to progress.seeking
-        if (stageKey != key) {
-            key = stageKey
-            startFraction = null
-        }
         val fraction = when {
             // 글 목록을 한 장이라도 받은 뒤부터 잰다. 시작 직후 알리는 빈 진행(0)을 기준으로 잡으면 오늘이 낀 기간이 다시 짧게 나온다.
             progress.stage == CrawlProgress.Stage.POSTS && !progress.seeking && progress.reachedDate != null -> progress.listFraction
             progress.stage == CrawlProgress.Stage.COMMENTS && progress.commentRequestsTotal > 0 ->
                 progress.commentRequestsDone.toFloat() / progress.commentRequestsTotal
             else -> return null
-        }.coerceIn(0f, 1f)
+        }
+        return estimate(progress.stage to progress.seeking, fraction)
+    }
+
+    /** [stageKey]가 바뀌면 처음부터 잰다. 내 디시 리캡도 이것으로 남은 시간을 어림한다. */
+    @Synchronized fun estimate(stageKey: Any, rawFraction: Float): Long? {
+        if (stageKey != key) {
+            key = stageKey
+            startFraction = null
+        }
+        val fraction = rawFraction.coerceIn(0f, 1f)
         val from = startFraction ?: fraction.also { startFraction = it; startedAt = now() }
         val elapsed = (now() - startedAt) / 1_000_000_000.0
         val done = fraction - from

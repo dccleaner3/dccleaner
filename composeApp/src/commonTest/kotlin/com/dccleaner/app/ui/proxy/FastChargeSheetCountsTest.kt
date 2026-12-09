@@ -75,5 +75,28 @@ class FastChargeSheetCountsTest {
         // 가격을 모르면 금액은 보지 않는다(신청 만들 때와 같다).
         assertEquals("p", reusablePendingPurchase(request(2 * hour, won = 4_000), null, now)?.id)
         assertNull(reusablePendingPurchase(null, pricing, now))
+        // 충전 탭은 같은 기준으로, 이어 쓸 수 없는 신청에 새로 충전하라는 한 줄을 붙인다.
+        assertNull(pendingNotReusableNote(request(2 * hour), pricing, now))
+        assertEquals(StaleRequestNote("이전 신청이 곧 자동 취소돼요", "운영자 확인까지 시간이 모자라 이어서 송금할 수 없어요", false), pendingNotReusableNote(request(hour - 1), pricing, now))
+        assertEquals(StaleRequestNote("더 싸게 새로 충전할 수 있어요", "같은 10,000개가 이제 3,000원이에요", false, priceChanged = true), pendingNotReusableNote(request(2 * hour, won = 4_000), pricing, now))
+        assertEquals(StaleRequestNote("가격이 바뀌어 새로 충전해야 해요", "같은 10,000개가 이제 3,000원이에요", true, priceChanged = true), pendingNotReusableNote(request(2 * hour, won = 2_000), pricing, now))
+        // 운영자가 확인해 송금만 남은 신청은 만료 전까지 가격이 바뀌었거나 1시간 안이어도 이어 쓴다.
+        assertEquals("p", reusablePendingPurchase(request(hour - 1), pricing, now, seen = true)?.id)
+        assertEquals("p", reusablePendingPurchase(request(2 * hour, won = 4_000), pricing, now, seen = true)?.id)
+        assertNull(reusablePendingPurchase(request(0), pricing, now, seen = true))
+        // 만료 10분 안이면 확인된 신청도 송금·승인 여유가 없어 새로 충전한다.
+        assertNull(reusablePendingPurchase(request(10 * 60_000L - 1), pricing, now, seen = true))
+        assertNull(pendingNotReusableNote(request(hour - 1), pricing, now, seen = true))
+        // 이미 만료됐으면 만료 카드가 따로 알린다.
+        assertNull(pendingNotReusableNote(request(0), pricing, now))
+        assertNull(pendingNotReusableNote(null, pricing, now))
+    }
+
+    @Test fun aStoppedDeletionRecordIsDroppedOnlyWhenTheServerTookThisStart() {
+        assertEquals("t", taskToDiscardAfterProxyStart(ProxyStartResult.Started, "t"))
+        assertNull(taskToDiscardAfterProxyStart(ProxyStartResult.Started, null))
+        // 응답을 놓쳐 찾은 작업·시작 실패면 이어하기 기록을 남긴다.
+        assertNull(taskToDiscardAfterProxyStart(ProxyStartResult.Recovered, "t"))
+        assertNull(taskToDiscardAfterProxyStart(ProxyStartResult.Failed("x", maybeStarted = true), "t"))
     }
 }

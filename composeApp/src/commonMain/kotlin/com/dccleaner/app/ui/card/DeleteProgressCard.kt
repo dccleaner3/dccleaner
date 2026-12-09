@@ -2,11 +2,16 @@ package com.dccleaner.app.ui.card
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.dccleaner.app.model.USER_STOPPED_REASON
@@ -115,11 +120,14 @@ fun DeleteProgressCard(
     val close = if (isCompleted) onComplete else onClose
     // 오른쪽 위 X는 늘 닫기만 한다(초고속 끝 화면의 아래 버튼은 충전 같은 다른 일을 할 수 있다). 끝난 일반 삭제는 결과를 정리해야 해 완료와 같다.
     val closeX = if (isCompleted && !proxyMode) onComplete else onClose
+    // 일반 삭제는 로그 맨 아래 줄이 없어서, 그 줄에서만 보이던 2Captcha 재시도·방명록 기록을 상태 줄에 올린다.
+    val liveNote = if (!proxyMode && isDeleting && !waitingCaptcha) deleteLog.deleteLiveNote() else null
     // 상태 줄 하나: 모든 경우 같은 자리·모양(점 + 글자)이고 색과 문구만 바뀐다. 할 말이 없으면 줄을 두지 않는다.
     val status: Pair<Color, AnnotatedString>? = when {
         statusOverride != null -> statusOverride.first to AnnotatedString(statusOverride.second)
         waitingCaptcha -> uiColors.warning to AnnotatedString("캡챠를 풀면 이어서 지워요")
         isDeleting && proxyMode -> uiColors.success to AnnotatedString("초고속으로 지우는 중")
+        liveNote != null -> (if (liveNote.warning) uiColors.warning else uiColors.success) to AnnotatedString(liveNote.text)
         isDeleting && isTwoCaptchaConfigured -> uiColors.success to AnnotatedString("2Captcha가 캡챠를 풀어요")
         isDeleting -> {
             val nextCaptcha = when {
@@ -147,7 +155,7 @@ fun DeleteProgressCard(
             else (if (failed > 0) uiColors.danger else uiColors.textSecondary) to buildAnnotatedString {
                 if (failed > 0) withStyle(SpanStyle(color = uiColors.danger)) { append("못 지움 ${formatCompactNumber(failed)}개") }
                 // 상태 줄 문구는 마침표 없이 끝낸다(다른 상태 줄과 같게).
-                resultSummary.forEachIndexed { i, line -> if (i > 0 || failed > 0) append("\n"); append(line.removeSuffix(".")) }
+                resultSummary.forEachIndexed { i, line -> if (i > 0 || failed > 0) append("\n"); append(line.removeSuffix(".").keepWords()) }
             }
         }
         resultCounts == null -> null
@@ -156,14 +164,17 @@ fun DeleteProgressCard(
                 listOf("네트워크" to f.network, "디시 거절" to f.refused, "캡챠" to f.captcha)
                     .filter { it.second > 0 }.joinToString("") { " · ${it.first} ${formatCompactNumber(it.second)}개" }
             } ?: ""
-            uiColors.danger to AnnotatedString("못 지움 ${formatCompactNumber(resultCounts.failed)}개$reasons")
+            // 360dp에서도 "19개"의 "개"만 다음 줄로 떨어졌다. 낱말 단위로 줄을 바꾼다.
+            uiColors.danger to AnnotatedString("못 지움 ${formatCompactNumber(resultCounts.failed)}개$reasons".keepWords())
         }
         else -> uiColors.success to AnnotatedString("모두 처리했어요")
     }
     Surface(modifier = Modifier.fillMaxSize(), color = uiColors.background) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        val listState = rememberLazyListState()
+        Column(Modifier.fillMaxSize()) {
             // 끝난 화면은 내용이 짧아 버튼을 맨 아래에 붙이면 가운데가 비었다. 버튼을 결과 바로 아래에 둔다(길면 그대로 스크롤).
-            LazyColumn(Modifier.weight(1f, fill = isDeleting), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+            LazyColumn(Modifier.weight(1f, fill = isDeleting), state = listState, verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
                 item {
                     // 닫기는 방명록 진행 창처럼 제목 오른쪽 X로 둔다. 닫아도 삭제는 계속된다.
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -179,7 +190,7 @@ fun DeleteProgressCard(
                     Text(subtitle ?: if (deleteType == "posting") "게시글 정리" else "댓글 정리", color = uiColors.textSecondary)
                 }
                 item {
-                    Card(colors = CardDefaults.cardColors(containerColor = uiColors.card)) {
+                    Card(colors = CardDefaults.cardColors(containerColor = uiColors.card), shape = RoundedCornerShape(16.dp)) {
                         status?.let { (dot, text) ->
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
@@ -192,9 +203,11 @@ fun DeleteProgressCard(
                                     Box(Modifier.padding(top = 7.dp).size(8.dp).background(dot, CircleShape))
                                     Spacer(Modifier.width(10.dp))
                                 }
-                                Text(text, Modifier.weight(1f),
+                                // 일반 삭제 중에는 한 줄로 둔다(문구가 바뀌어도 카드 높이가 그대로).
+                                Text(text, Modifier.weight(1f), maxLines = if (isDeleting && !proxyMode) 1 else Int.MAX_VALUE,
+                                    overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyMedium.tabularNums, fontWeight = FontWeight.Medium,
-                                    color = if (dot == uiColors.danger && !proxyMode) uiColors.danger else if (stopNote != null) uiColors.warningText
+                                    color = if (dot == uiColors.danger && !proxyMode) uiColors.danger else if (stopNote != null || liveNote?.warning == true) uiColors.warningText
                                         // 점을 뺀 "모두 처리했어요"는 초록 점 대신 글자를 초록으로.
                                         else if (!showDot && dot == uiColors.success) uiColors.success else Color.Unspecified)
                             }
@@ -229,15 +242,25 @@ fun DeleteProgressCard(
                                     label to value
                                 } else null
                                 // 남은 시간은 값 길이가 바뀌어도 한 줄로 둔다. 좁으면 이름("갤러리 남은 시간")만 말줄임하고 값은 다 보인다.
+                                // 초고속을 큰 글씨로 보면 말줄임에 뜻이 다 가려 두 줄까지 허용한다(보통 글씨는 흔들림 없게 한 줄, 12-01 결정).
+                                val lines = if (proxyMode && LocalDensity.current.fontScale >= 1.2f) 2 else 1
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text("${(currentProgress.coerceIn(0f, 1f) * 100).toInt()}%", Modifier.alignByBaseline(),
                                         style = MaterialTheme.typography.headlineMedium.tabularNums)
                                     timeLeft?.let { (label, value) ->
-                                        Text(label, Modifier.weight(1f).alignByBaseline().padding(start = 8.dp, end = 4.dp),
-                                            style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary, textAlign = TextAlign.End,
-                                            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                        Text(value, Modifier.alignByBaseline(), style = MaterialTheme.typography.bodyMedium.tabularNums,
-                                            fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                        if (lines > 1) Column(Modifier.weight(1f).alignByBaseline().padding(start = 8.dp), horizontalAlignment = Alignment.End) {
+                                            // 큰 글씨: 이름 아래 값. 한 줄에 두면 이름이 값 양옆으로 갈라져 읽힌다.
+                                            Text(label.keepWords(), style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary,
+                                                textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            Text(value, style = MaterialTheme.typography.bodyMedium.tabularNums,
+                                                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                        } else {
+                                            Text(label, Modifier.weight(1f).alignByBaseline().padding(start = 8.dp, end = 4.dp),
+                                                style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary, textAlign = TextAlign.End,
+                                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                            Text(value, Modifier.alignByBaseline(), style = MaterialTheme.typography.bodyMedium.tabularNums,
+                                                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                        }
                                     }
                                 }
                                 if (totalPosts > 0) {
@@ -258,9 +281,9 @@ fun DeleteProgressCard(
                                 // 끝난 초고속은 "전체"만 남아 뜻이 없으므로 줄을 두지 않는다.
                                 // 속도 글자 길이가 바뀌어도 줄 수가 바뀌지 않게 한 줄로 두고, 좁으면 왼쪽 글만 말줄임한다.
                                 if (running || countText != null) Row {
-                                    Text(listOfNotNull(scope, countText).joinToString(" · "), Modifier.weight(1f),
+                                    Text(listOfNotNull(scope, countText).joinToString(" · ").let { if (lines > 1) it.keepWords() else it }, Modifier.weight(1f),
                                         style = MaterialTheme.typography.bodySmall.tabularNums, color = uiColors.textSecondary,
-                                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis)
                                     speed?.let {
                                         Text(it, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodySmall.tabularNums,
                                             color = uiColors.textSecondary, maxLines = 1, softWrap = false)
@@ -274,11 +297,13 @@ fun DeleteProgressCard(
                                     ProgressStatCell("못 지움", c.failed, if (c.failed > 0) uiColors.danger else uiColors.textSecondary)
                                 ).toTypedArray())
                             }
-                            // 일반 삭제의 현재 갤러리 진행("412/980")은 갤러리 이름 오른쪽에 둔다. 전체 수를 모르면 로그 줄 그대로.
+                            // 일반 삭제의 현재 갤러리 진행은 갤러리 이름 오른쪽에 둔다: 목록을 모으는 중이면 "목록 12/40쪽", 지우는 중이면 "412/980개".
+                            // 둘은 같은 진행 줄이 바뀌는 것이라 함께 있지 않다. 전체 수를 모르면 숫자를 두지 않는다.
                             val galleryTick = if (!proxyMode && isDeleting && !combinedProgress && currentGallery.isNotBlank())
-                                deleteLog.currentGalleryProgress()?.let { (done, total) -> total?.let { "${formatCompactNumber(done)}/${formatCompactNumber(it)}개" } }
+                                deleteLog.currentListCollectingPages()?.let { (page, pages) -> "목록 ${formatCompactNumber(page)}/${formatCompactNumber(pages)}쪽" }
+                                    ?: deleteLog.currentGalleryProgress()?.let { (done, total) -> total?.let { "${formatCompactNumber(done)}/${formatCompactNumber(it)}개" } }
                             else null
-                            // 지우는 동안 갤러리 줄과 그 아래 로그 줄은 늘 한 줄씩 자리를 잡아 둔다. 글 길이·로그 종류가 바뀌어도
+                            // 지우는 동안 갤러리 줄은 늘 한 줄 자리를 잡아 둔다(위 상태 줄도 한 줄). 글 길이·진행 종류가 바뀌어도
                             // 카드 높이가 그대로라 아래 "어떻게 지울까요"가 흔들리지 않는다. 긴 갤러리 이름은 말줄임하고 개수는 늘 보인다.
                             if (currentGallery.isNotBlank() && !isCompleted) {
                                 if (combinedProgress) Text(currentGallery, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary,
@@ -295,11 +320,10 @@ fun DeleteProgressCard(
                                     }
                                 }
                             } else if (running && !combinedProgress) Text("", style = MaterialTheme.typography.bodyMedium)
-                            // 현재 상태(캡챠 대기·오류 등)를 갤러리 이름 바로 아래에 붙인다. 진행 숫자뿐인 줄은 이름 옆에 있으니 숨긴다(상세 로그에는 남는다).
-                            // 멈춘 뒤 마지막 줄은 대개 "삭제 시작"이라 헷갈리므로 숨긴다(까닭은 상태 줄에 있다).
-                            // 갤러리 이름 줄이 있으면 "🚀 갤러리 삭제 시작"도 같은 말이라 숨긴다.
+                            // 초고속은 서버가 보낸 지금 상태를 갤러리 이름 바로 아래에 붙인다. 일반 삭제는 이 줄을 두지 않는다(사용자 2026-12-07:
+                            // 필요한 것은 위 상태 줄·갤러리 줄에 올렸고, 전체 로그는 "로그 ›"). 갤러리 이름 줄이 있으면 "🚀 갤러리 삭제 시작"도 같은 말이라 숨긴다.
                             val galleryShown = currentGallery.isNotBlank() && !isCompleted
-                            if (running) deleteLog.lastOrNull()?.takeIf { (galleryTick == null || !it.isDeleteProgressLog()) && !(galleryShown && it.isDeleteGalleryStartLog()) }
+                            if (running && proxyMode) deleteLog.lastOrNull()?.takeIf { !(galleryShown && it.isDeleteGalleryStartLog()) }
                                 .let { if (it != null) DeleteLogLine(it, showProgress = isDeleting, singleLine = true)
                                     else Text("", style = MaterialTheme.typography.bodySmall) }
                             if (isCompleted && !proxyMode) {
@@ -316,12 +340,24 @@ fun DeleteProgressCard(
                         // 맨 아래 줄: 창을 닫아도 계속된다는 안내와 상세 로그. 일반 삭제는 이 기기에서 돌아 앱을 끄면 멈춘다(안드로이드도 최근 앱에서 밀어 끄면 중단). 서버는 상세 로그를 보내지 않으므로 초고속에는 로그가 없다.
                         // 캡챠를 기다리는 동안은 멈춰 있어 "계속돼요"가 틀린 말이라 두지 않는다(위 상태 줄이 캡챠를 풀면 이어진다고 알린다).
                         val reassurance = if (!isDeleting || waitingCaptcha) null else if (proxyMode) "앱을 꺼도 서버가 계속 지워요" else "이 창을 닫아도\u00A0계속돼요 · 앱은\u00A0켜\u00A0두세요"
-                        if (reassurance != null || !proxyMode) {
+                        if (reassurance == null && !proxyMode) {
+                            // 안내가 없으면(끝남·중단·캡챠 대기) 줄 전체를 "상세 로그 ⌄" 목록 줄로 둔다(사용자 2026-12-09: 오른쪽 "로그 ›"만 남아
+                            // 왼쪽이 비어 어색했음, 시안 채점 1등). 아래로 펼쳐지므로 ›가 아닌 ⌄/⌃.
+                            HorizontalDivider(color = uiColors.outline)
+                            val label = if (showLogs) "상세 로그 접기" else "상세 로그 보기"
+                            Row(Modifier.fillMaxWidth().clickable(onClickLabel = label, role = Role.Button) { showLogs = !showLogs }
+                                .semantics { contentDescription = label }
+                                .heightIn(min = 48.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("상세 로그", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Icon(if (showLogs) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null,
+                                    Modifier.size(20.dp), tint = uiColors.textSecondary)
+                            }
+                        } else if (reassurance != null) {
                             HorizontalDivider(color = uiColors.outline)
                             // 초고속은 로그 버튼이 없어 위아래를 넓혀 일반 진행 화면의 아래 칸과 높이를 맞춘다.
                             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = if (proxyMode) 14.dp else 8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Text((reassurance ?: "").keepWords(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+                                Text(reassurance.keepWords(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
                                 if (!proxyMode) LogToggle(showLogs) { showLogs = !showLogs }
                             }
                         }
@@ -336,7 +372,10 @@ fun DeleteProgressCard(
                 if (methodPicker != null && isDeleting) item { methodPicker() }
                 if (finishedExtra != null && !isDeleting) item { finishedExtra() }
             }
-            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 본문이 버튼 아래로 더 이어질 때만 경계선(클리너 탭 고정 버튼·캡챠 화면의 아래 칸과 같은 모양). 그리기만 해 높이는 그대로다.
+            Column(Modifier.fillMaxWidth().drawBehind {
+                if (listState.canScrollForward) drawLine(uiColors.outline, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx())
+            }.padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isDeleting) {
                     if (waitingCaptcha) Button(onClick = onOpenCaptcha!!, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
                         Text("캡챠 풀기")
@@ -364,7 +403,7 @@ fun DeleteProgressCard(
 /** "[시각] ✅ 갤 게시글 삭제 완료 (삭제 5개 · 남김 1개)"를 갤러리 이름과 "지움 5개 · 남김 1개" 두 줄로 보여 준다. 모양이 다르면 로그 그대로. */
 @Composable
 private fun GalleryResultRow(log: String, uiColors: UiColors) {
-    val message = log.deleteLogDisplayText().substringAfter("] ").removePrefix("✅ ")
+    val message = log.deleteLogDisplayText().substringAfter("] ")
     val name = message.substringBefore(" 삭제 완료 (", "")
     if (name.isEmpty()) return DeleteLogLine(log, showProgress = false)
     // 진행 창의 숫자 칸과 같은 이름(지움·남김·못 지움)으로 보여 준다.
@@ -381,7 +420,7 @@ private fun GalleryResultRow(log: String, uiColors: UiColors) {
     }
 }
 
-private class ProgressStatCell(val label: String, value: Int, val color: Color = Color.Unspecified) {
+internal class ProgressStatCell(val label: String, value: Int, val color: Color = Color.Unspecified) {
     val text = "${formatCompactNumber(value)}개"
 }
 
@@ -390,7 +429,7 @@ private class ProgressStatCell(val label: String, value: Int, val color: Color =
  * 모든 칸에 같이 쓴다(칸마다 따로 줄이면 크기가 제각각이 된다).
  */
 @Composable
-private fun ProgressStatRow(modifier: Modifier, vararg cells: ProgressStatCell) {
+internal fun ProgressStatRow(modifier: Modifier, vararg cells: ProgressStatCell) {
     val gap = 8.dp
     // 숫자 폭을 고르게 해 값이 늘 때 글자 크기·위치가 자릿수가 바뀔 때만 바뀐다.
     val base = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold).tabularNums
@@ -448,7 +487,7 @@ private fun LogToggle(open: Boolean, onClick: () -> Unit) {
  * 진행률 아래 한 줄. 진행률이 개수 기준이면([itemCounts] = 처리한 개수, 전체) "약 X / Y개"(로그인 때 개수라 어림),
  * 아니면 엔진 진행률과 같은 기준인 "N / M 갤러리 완료".
  */
-internal fun progressCountText(itemCounts: Pair<Int, Int>?, galleriesDone: Int, galleriesTotal: Int): String =
+fun progressCountText(itemCounts: Pair<Int, Int>?, galleriesDone: Int, galleriesTotal: Int): String =
     itemCounts?.takeIf { it.second > 0 }?.let { (done, total) ->
         "약 ${formatCompactNumber(done.coerceIn(0, total))} / ${formatCompactNumber(total)}개"
     } ?: "$galleriesDone / $galleriesTotal 갤러리 완료"

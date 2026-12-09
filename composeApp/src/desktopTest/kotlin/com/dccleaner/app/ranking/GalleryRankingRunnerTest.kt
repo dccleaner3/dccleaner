@@ -51,7 +51,7 @@ class GalleryRankingRunnerTest {
             url.queryParameter("page") == "1" -> "<html><head><title>테스트 갤러리 - 마이너 갤러리</title></head><body>" +
                 """<table class="gall_list"><tbody class="listwrap2">""" +
                 row(2, "글쓴이", "writer", "10:30:00") + row(1, "글쓴이", "writer", "10:00:00") + "</tbody></table></body></html>"
-            else -> "<html><title>테스트 갤러리 - 마이너 갤러리</title></html>" // 마지막 페이지 너머: 글 없음
+            else -> """<html><title>테스트 갤러리 - 마이너 갤러리</title><table class="gall_list"><tbody class="listwrap2"></tbody></table></html>""" // 글 없는 목록
         }
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body.toResponseBody()).build()
     }.build()

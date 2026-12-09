@@ -521,7 +521,8 @@ class ServiceManager(context: Context) {
     }
 
     /** 초고속 삭제로 바꾸려고 일반 삭제를 끝낸다(이어하기 기록도 지운다). 서비스 연결을 기다리는 삭제는 아직 끝낼 게 없어 그대로 둔다. */
-    suspend fun stopForHandOff(): Boolean = dcCleanerService?.stopForHandOff() ?: false
+    /** 초고속으로 넘기려고 일반 삭제를 멈춘다. 남긴 이어하기 기록 ID, 멈출 게 없으면 null. */
+    suspend fun stopForHandOff(): String? = dcCleanerService?.stopForHandOff()
 
     fun getCurrentTaskLoginId(): String = _currentTaskLoginId.value
 

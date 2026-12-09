@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.card
 
+import com.dccleaner.app.ui.dialog.formatNumber
 import com.dccleaner.app.model.*
 
 import androidx.compose.foundation.layout.Arrangement
@@ -43,8 +44,12 @@ fun UserInfoCard(
         }
         Column(Modifier.weight(1f)) {
             Text(loginInfo.nickname, style = MaterialTheme.typography.titleMedium)
-            Text("게시글 ${loginInfo.article_num} · 댓글 ${loginInfo.comment_num}",
+            Text("게시글 ${withCommas(loginInfo.article_num)} · 댓글 ${withCommas(loginInfo.comment_num)}",
                 style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
         }
     }
 }
+
+/** 디시가 주는 개수 글자("15204")에 쉼표를 넣는다. 숫자가 아니면 그대로. */
+internal fun withCommas(count: String): String =
+    count.trim().toLongOrNull()?.let { formatNumber(it) } ?: count

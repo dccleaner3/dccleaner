@@ -79,11 +79,11 @@ internal fun SheetLayout(
 }
 
 @Composable
-internal fun SheetHeader(title: String, subtitle: String, onClose: () -> Unit) {
+internal fun SheetHeader(title: String, subtitle: String?, onClose: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "닫기") }
     }

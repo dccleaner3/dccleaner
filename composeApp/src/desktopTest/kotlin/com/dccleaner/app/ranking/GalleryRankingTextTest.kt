@@ -33,11 +33,13 @@ class GalleryRankingTextTest {
         assertTrue("기본 닉 유동" in full && "내 글에 내가 단 댓글" in full && "개념글·실베 글" in full)
         assertTrue("글이 3개 미만인 사람" in full && "남의 댓글이 10개 미만인 사람" in full)
         assertFalse("댓글이 필요한 기준" in full)
+        // 활동시간 계산법은 활동시간 순위가 있을 때만(댓글을 건너뛰면 없다).
+        assertTrue("활동시간" in full && "고닉·반고닉" in full)
         // 댓글을 건너뛰면 답한 비율 조건은 빠지고, 받은 댓글은 목록 숫자라고 알린다.
         val skipped = weekResult.copy(commentsSkipped = true, rankings = weekResult.rankings.filterKeys { !it.needsComments })
         val rules = titles(skipped)
-        assertTrue("받은 댓글" in rules && "댓글이 필요한 기준" in rules)
-        assertFalse("내 글에 내가 단 댓글" in rules || "남의 댓글이 10개 미만인 사람" in rules)
+        assertTrue("받은 댓글" in rules && "댓글이 필요한 기준" in rules && "고닉·반고닉" in rules)
+        assertFalse("내 글에 내가 단 댓글" in rules || "남의 댓글이 10개 미만인 사람" in rules || "활동시간" in rules)
         // 글 3개 조건은 고를 수 있는 평균 기준만 적는다(글댓비는 댓글이 필요해 빠진다).
         val average = skipped.countingRules().flatMap { it.second }.single { it.first == "글이 3개 미만인 사람" }.second
         assertEquals("글 1개당 받은 댓글·평균 조회수는 개념글이 아닌 글이 3개 이상인 사람만 순위에 넣어요. 글이 적으면 값이 들쭉날쭉해서예요.", average)
@@ -49,6 +51,8 @@ class GalleryRankingTextTest {
         assertTrue(gallery.getValue("맨 위 글·댓글 수").endsWith("순위와 갤 요약은 기본 닉 유동을 빼고 세요."))
         // 삭제된 글은 무엇 중 몇 %인지 시트에서 알린다(이미지에는 숫자만 있다).
         assertTrue("그 사이에 쓰였던 글 전체 중" in gallery.getValue("갤 요약의 삭제된 글"))
+        // 인기글은 추천을 보지 않는다고 알린다(디시의 '인기'는 보통 추천 순이라).
+        assertTrue(gallery.getValue("인기글·키워드").startsWith("인기글은 조회수 순위와 댓글 순위를 합쳐 골라요(추천 수는 보지 않아요)."))
     }
 
     private fun section(text: String, sort: RankingSort): String =

@@ -69,7 +69,7 @@ object ChargeReminder {
                     // 알림 권한·채널이 꺼져 있으면 보이지 않으니 "보냄"으로 저장하지도, 세지도 않는다.
                     canNotify = DcCleanerNotifier(context).canShowCompletionNotification())) return
             prefs.edit().putString(KEY_REMINDED, addSeenJobId(reminded, id).joinToString(",")).apply()
-            DcCleanerNotifier(context).showChargeReminderNotification(CHARGE_REMINDER_MESSAGE)
+            DcCleanerNotifier(context).showChargeNotification(CHARGE_REMINDER_MESSAGE)
             try { backend.sendStep(FunnelStep.CHARGE_REMINDER) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         } finally {
             backend.close()

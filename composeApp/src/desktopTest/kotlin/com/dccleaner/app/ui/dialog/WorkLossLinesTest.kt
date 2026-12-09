@@ -20,4 +20,11 @@ class WorkLossLinesTest {
             workLossLines(guestbookSending = false, ranking = SubpageWork.RUNNING,
                 userPosts = SubpageWork.RESULT))
     }
+
+    @Test fun listsTheRecap() {
+        assertEquals(listOf("만들던 리캡이 멈춰요"), workLossLines(guestbookSending = false, ranking = SubpageWork.NONE,
+            userPosts = SubpageWork.NONE, recap = SubpageWork.RUNNING))
+        assertEquals(listOf("갤창랭킹 결과가 지워져요", "리캡 결과가 지워져요"), workLossLines(guestbookSending = false,
+            ranking = SubpageWork.RESULT, userPosts = SubpageWork.NONE, recap = SubpageWork.RESULT))
+    }
 }

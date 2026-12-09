@@ -1,3 +1,6 @@
 <resources>
-    <string name="app_name">디시 클리너</string>
+    <string name="app_name">디시클리너</string>
+    <string name="shortcut_resume_delete">이어서 삭제</string>
+    <string name="shortcut_gallery_ranking">갤창랭킹 만들기</string>
+    <string name="shortcut_user_posts">반고닉 글 찾기</string>
 </resources>

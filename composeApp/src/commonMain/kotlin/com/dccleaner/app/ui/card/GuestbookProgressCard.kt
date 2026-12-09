@@ -1,6 +1,5 @@
 package com.dccleaner.app.ui.card
 
-import com.dccleaner.app.ui.dialog.keepWords
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +15,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import com.dccleaner.app.ui.theme.tabularNums
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.ui.dialog.GuestbookResultSummary
+import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.ui.dialog.guestbookFailReasonLines
 
 @Composable
@@ -76,8 +77,8 @@ fun GuestbookProgressCard(
             autoStopReason != null -> "보내기를 멈췄어요"
             stopped -> "보내기를 중단했어요"
             failCount == 0 -> "모두 보냈어요"
-            else -> "${successCount}명에게 보냈어요"
-        },
+            else -> "${"%,d".format(successCount)}명에게 보냈어요"
+        }.keepWords(),
         icon = Icons.AutoMirrored.Filled.Send,
         iconTint = uiColors.primary,
         primaryColor = uiColors.primary,
@@ -92,8 +93,9 @@ fun GuestbookProgressCard(
         progressContent = {
             Column {
                 Text(
-                    "$progressDone / ${progressTotal}명",
-                    style = MaterialTheme.typography.titleMedium,
+                    "${"%,d".format(progressDone)} / ${"%,d".format(progressTotal)}명",
+                    // 보내는 동안 늘어나는 숫자 폭을 고르게(삭제 진행 숫자와 같게).
+                    style = MaterialTheme.typography.titleMedium.tabularNums,
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(Modifier.height(10.dp))
@@ -109,7 +111,7 @@ fun GuestbookProgressCard(
                 if (reasonLines.isNotEmpty()) Column(Modifier.padding(start = 10.dp, top = 6.dp)) {
                     reasonLines.forEach { (reason, count) ->
                         Text(
-                            "${count}명 · $reason",
+                            "${"%,d".format(count)}명 · $reason",
                             style = MaterialTheme.typography.bodySmall,
                             color = uiColors.textSecondary,
                             maxLines = 1,
@@ -119,20 +121,20 @@ fun GuestbookProgressCard(
                     }
                 }
                 if (stopped) Text(
-                    if (autoStopReason != null) "연달아 실패해 남은 ${progressTotal - progressDone}명에게는 안 보냈어요"
-                    else "남은 ${progressTotal - progressDone}명에게는 보내지 않았어요",
+                    (if (autoStopReason != null) "연달아 실패해 남은 ${"%,d".format(progressTotal - progressDone)}명에게는 안 보냈어요"
+                    else "남은 ${"%,d".format(progressTotal - progressDone)}명에게는 보내지 않았어요").keepWords(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = uiColors.textSecondary,
                     modifier = Modifier.padding(top = if (reasonLines.isEmpty()) 4.dp else 6.dp)
                 )
                 if (autoStopReason != null && !isSending) Text(
-                    "로그인과 인터넷 연결을 확인해 주세요",
+                    "로그인과 인터넷 연결을 확인해 주세요".keepWords(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = uiColors.danger,
                     modifier = Modifier.padding(top = 10.dp)
                 )
                 if (isSending) Text(
-                    "닫아도 계속 보내요 · 더보기 > 방명록에서 다시 봐요".keepWords(),
+                    "닫아도 계속 보내요",
                     style = MaterialTheme.typography.bodySmall,
                     color = uiColors.textSecondary,
                     modifier = Modifier.padding(top = 12.dp)
@@ -155,7 +157,7 @@ fun GuestbookProgressCard(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 52.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text(if (failCount > failedIds.size) "막아 둔 사람 빼고 ${failedIds.size}명 다시 보내기" else "실패한 ${failedIds.size}명 다시 보내기", textAlign = TextAlign.Center, color = uiColors.primary)
+                    Text(if (failCount > failedIds.size) "막아 둔 사람 빼고 ${"%,d".format(failedIds.size)}명 다시 보내기" else "실패한 ${"%,d".format(failedIds.size)}명 다시 보내기", textAlign = TextAlign.Center, color = uiColors.primary)
                 }
                 if (failedIds.isNotEmpty()) TextButton(
                     onClick = {
@@ -172,7 +174,7 @@ fun GuestbookProgressCard(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 52.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("보내지 않은 ${progressTotal - progressDone}명만 명단에 남기기", textAlign = TextAlign.Center, color = uiColors.primary)
+                    Text("보내지 않은 ${"%,d".format(progressTotal - progressDone)}명만 명단에 남기기", textAlign = TextAlign.Center, color = uiColors.primary)
                 }
                 Button(
                     onClick = onClose,

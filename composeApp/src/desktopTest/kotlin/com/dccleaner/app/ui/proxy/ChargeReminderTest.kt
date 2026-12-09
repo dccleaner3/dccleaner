@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.proxy
 
+import com.dccleaner.app.ui.dialog.keepWords
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -44,5 +45,15 @@ class ChargeReminderTest {
         assertEquals("3시간 12분 남음", chargeTimeLeftText((3 * 60 + 11) * 60_000L + 1))
         assertEquals("59분 남음", chargeTimeLeftText(59 * 60_000L))
         assertEquals("신청 시간이 지났어요", chargeTimeLeftText(0))
+    }
+
+    @Test
+    fun transferNoteShowsTheRealTimeLeftAndKeepsTheNoChargeLine() {
+        // 남은 시간은 한 덩어리(가운데 빈칸도 줄바꿈 안 되는 칸), "송금 전엔 돈이 안 나가요"는 늘 남는다.
+        assertEquals("3시간\u00A012분\u00A0남음\u00A0· $CHARGE_REASSURANCE".keepWords(),
+            transferDeadlineNote((3 * 60 + 11) * 60_000L + 1))
+        assertEquals(CHARGE_REASSURANCE.keepWords(), transferDeadlineNote(null))
+        // 줄은 가운뎃점 뒤 한 곳에서만 바뀐다.
+        assertEquals(1, transferDeadlineNote(23 * 3_600_000L).count { it == ' ' })
     }
 }

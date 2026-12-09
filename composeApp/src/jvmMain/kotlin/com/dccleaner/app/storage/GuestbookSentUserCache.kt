@@ -1,6 +1,7 @@
 package com.dccleaner.app.storage
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -14,7 +15,6 @@ import java.security.MessageDigest
  */
 class GuestbookSentUserCache(private val cacheDirectory: File) {
     companion object {
-        const val WRITE_BATCH_SIZE = 50
         const val DIRECTORY_NAME = "guestbook-sent-users"
 
         private val fileMutex = Mutex()
@@ -65,6 +65,24 @@ class GuestbookSentUserCache(private val cacheDirectory: File) {
 
     private fun cacheFile(senderId: String): File =
         File(cacheDirectory, "${senderId.sha256()}.txt")
+}
+
+/**
+ * 방명록을 보낼 때마다 받은 사람을 바로 적는다(앱이 죽어도 이미 받은 사람에게 다시 보내지 않게). 한 줄 덧붙이기라 비용은 작다.
+ * 적지 못한 사람은 남겨 두었다가 다음 성공 때·[flush]에서 다시 적는다.
+ */
+class GuestbookSentRecorder(private val cache: GuestbookSentUserCache, private val senderId: String) {
+    private val unsaved = ArrayList<String>()
+
+    suspend fun record(userId: String, success: Boolean) {
+        if (!success || senderId.isBlank()) return
+        unsaved += userId
+        flush()
+    }
+
+    suspend fun flush() = withContext(NonCancellable) {
+        if (unsaved.isNotEmpty() && cache.append(senderId, unsaved)) unsaved.clear()
+    }
 }
 
 internal fun completeCacheLines(content: String): Set<String> {

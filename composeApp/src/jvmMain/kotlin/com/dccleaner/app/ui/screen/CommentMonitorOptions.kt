@@ -81,7 +81,14 @@ import com.dccleaner.app.network.COMMENT_CLEANER_REGEX_PREFIX
 import com.dccleaner.app.network.blockedIdRule
 import com.dccleaner.app.network.blockedIpRule
 import com.dccleaner.app.network.blockedNickRule
-import com.dccleaner.app.network.commentCleanerPatterns
+import com.dccleaner.app.network.commentCleanerRuleProblem
+import com.dccleaner.app.network.COMMENT_REGEX_WIDENS
+import com.dccleaner.app.runtime.REGEX_MATCHES_EMPTY
+import com.dccleaner.app.runtime.REGEX_TOO_LARGE
+import com.dccleaner.app.ui.cleaner.AiRegexHelpDialog
+import com.dccleaner.app.ui.cleaner.DeleteFilterType
+import com.dccleaner.app.ui.cleaner.aiRegexPrompt
+import androidx.compose.foundation.layout.PaddingValues
 import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
 import com.dccleaner.app.runtime.CommentCleanerActivity
 import com.dccleaner.app.runtime.CommentCleanerLog
@@ -104,7 +111,7 @@ internal class PersonField(val key: String, val label: String, val example: Stri
                            val rule: (String) -> String?)
 
 internal val PERSON_FIELDS = listOf(
-    PersonField("blocked_ids", "식별코드", "예) abc1234\ngallog.dcinside.com/abc1234", "고닉·반고닉의 식별코드나 갤로그 주소를 써요", ::blockedIdRule),
+    PersonField("blocked_ids", "식별코드", "예) abc1234\ngallog.dcinside.com/abc1234", "", ::blockedIdRule),
     PersonField("blocked_ips", "IP", "예) 118.235\nㅇㅇ(118.235)", "유동 IP 앞 두 자리를 써요\n‘닉(IP)’로 쓰면 둘 다 맞아야 지워요", ::blockedIpRule),
     PersonField("blocked_nicks", "닉네임", "예) 광고봇", "", ::blockedNickRule)
 )
@@ -146,7 +153,17 @@ internal fun commentCleanerRules(keywords: String, people: List<String>, dccons:
         (dccons.map { it.path } + packs.flatMap { it.paths }).map { COMMENT_CLEANER_DCCON_PREFIX + it }).distinct()
 
 /** 틀린 패턴 줄은 빼고 나머지로 지킨다(켜기 버튼이 없어 막을 때가 없으므로 칸 아래에 빨갛게만 알린다). */
-private fun validKeyword(line: String) = runCatching { commentCleanerPatterns(listOf(line)) }.isSuccess
+private fun validKeyword(line: String) = commentCleanerRuleProblem(line) == null
+
+/** 건너뛰는 `정규식:` 줄 안내. 이유는 삭제 조건 정규식과 같은 RE2 규칙에서 온다. */
+internal fun badKeywordMessage(line: String): String = when (commentCleanerRuleProblem(line)) {
+    REGEX_TOO_LARGE -> "‘$line’ 줄은 반복이 너무 많아 건너뛰어요"
+    // ".+"로 바꾸라고 하면 글자 있는 댓글 전부에 맞아 모두 지워지므로 고칠 식은 권하지 않는다.
+    REGEX_MATCHES_EMPTY -> "‘$line’ 줄은 아무 글자 없이도 맞아 모든 댓글에 걸려서 건너뛰어요"
+    COMMENT_REGEX_WIDENS -> "‘$line’ 줄은 \\W·\\B·[^\\w]·&&를 쓸\u00A0수\u00A0없어 건너뛰어요"
+    // 이유와 못 쓰는 문법을 줄을 나눠 보이고, "쓸 수 없어요"는 줄 끝에서 끊기지 않게 붙인다. 앞 줄은 삭제 조건 칸과 같은 말("정규식"은 따온 줄에 이미 보인다).
+    else -> "‘$line’ 줄은 문법이 맞지 않아 건너뛰어요\n전후방 탐색 (?=…)·(?<=…)과 역참조 \\1은 쓸\u00A0수\u00A0없어요"
+}
 
 /** 저장된 댓글 자동 정리 설정. 차단할 것이 하나도 없으면 비어 있고 감시를 안 한다. */
 data class SavedCommentCleanerSettings(
@@ -412,6 +429,7 @@ fun CommentCleanerScreen(
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // 사람 탭도 식별코드·IP·닉네임 중 칸 하나만 펼친다(한 칸이 길어져도 다른 칸이 밀려나지 않게, 사용자 2026-11-12).
     var personTab by rememberSaveable { mutableIntStateOf(0) }
+    var aiHelpOpen by rememberSaveable { mutableStateOf(false) }
     // 켜기 스위치 없이 고친 것을 바로 저장하고 감시에 넘긴다(사용자 2026-11-12). 반쯤 쓴 단어("광")로 지우지 않게
     // 손을 멈추고 1초 뒤에 넘기고, 화면을 처음 열 때와 떠날 때는 바로 넘긴다(멈춰 있던 감시도 이때 다시 켜진다).
     val start by rememberUpdatedState(onStartCommentCleaner)
@@ -442,7 +460,7 @@ fun CommentCleanerScreen(
     }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        DescriptionWithHelp("새로 쓴 내 글에 차단할 단어·사람·디시콘이 든 댓글이 달리면 자동으로 지워요. 고친 내용은 바로 저장돼요",
+        DescriptionWithHelp("새로 쓴 내 글에 달린 차단할 댓글을 자동으로 지워요. 고친 내용은 바로 저장돼요",
             "comment-auto-delete", uiColors)
         CommentCleanerCard(uiColors) {
             val applied = state.applied
@@ -495,7 +513,7 @@ fun CommentCleanerScreen(
             // 앱·서비스가 다시 켜지며 멈췄으면 바로 다시 시작한다. 이때 할 일은 이것뿐이라 꽉 찬 버튼으로.
             if (hasRules && !running) Button(
                 onClick = { state.apply(start, stop) },
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 52.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)
             ) { Text("다시 시작", fontWeight = FontWeight.SemiBold) }
@@ -530,8 +548,11 @@ fun CommentCleanerScreen(
                         shape = RoundedCornerShape(12.dp),
                         colors = fieldColors
                     )
-                    state.badKeyword?.let { BadLine("‘$it’ 줄은 패턴이 틀려서 건너뛰어요", uiColors) }
-                    FieldHint("고급: ‘${COMMENT_CLEANER_REGEX_PREFIX}’으로 시작하면 패턴으로 찾아요", uiColors)
+                    // 틀린 줄이 있으면 이미 '정규식:'을 쓴 것이라 사용법 안내 대신 그 줄의 문제만 보인다.
+                    state.badKeyword?.let { BadLine(badKeywordMessage(it).keepWords(), uiColors) }
+                        ?: FieldHint("고급: ‘${COMMENT_CLEANER_REGEX_PREFIX}’으로 시작하면 패턴으로 찾아요", uiColors)
+                    // 안내 글자(왼쪽 0dp)와 줄을 맞춘다.
+                    TextButton(onClick = { aiHelpOpen = true }, contentPadding = PaddingValues(0.dp)) { Text("정규식이 어렵다면 AI에게 물어보기") }
                 }
                 1 -> {
                     val badPeople = state.badPeople
@@ -554,8 +575,12 @@ fun CommentCleanerScreen(
                     if (field.hint.isNotEmpty()) FieldHint(field.hint, uiColors)
                 }
                 else -> Column(Modifier.fillMaxWidth()) {
-                    if (dcconCount == 0 && undo == null) Text("아직 없어요 · 내 글에 달린 디시콘에서 골라요", style = MaterialTheme.typography.bodyMedium,
-                        color = uiColors.textSecondary)
+                    // 차단한 콘이 많으면 목록 끝이 화면 밖으로 밀리므로 고르기 버튼을 목록 위에 둔다.
+                    OutlinedButton(onClick = { picking = true },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp)) { Text("디시콘 고르기") }
+                    if (dcconCount == 0 && undo == null) Text("아직 없어요", style = MaterialTheme.typography.bodyMedium,
+                        color = uiColors.textSecondary, modifier = Modifier.padding(top = 4.dp))
                     // 눌러서 바로 풀리니 몇 초 동안 되돌릴 수 있게 한다.
                     fun unblock(title: String, action: () -> Unit) {
                         val next = UndoUnblock(title, state.dccons, state.packs)
@@ -582,9 +607,6 @@ fun CommentCleanerScreen(
                             undo = null
                         }
                     }
-                    OutlinedButton(onClick = { picking = true },
-                        modifier = Modifier.fillMaxWidth().padding(top = if (dcconCount == 0) 12.dp else 8.dp).heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp)) { Text("디시콘 고르기") }
                 }
             }
             // 디시 앱에 이미 만들어 둔 차단 목록을 한 번에 옮긴다(사용자 2026-11-22). 세 탭을 다 채우므로 탭과 상관없이 보인다.
@@ -639,7 +661,7 @@ fun CommentCleanerScreen(
                 if (state.badInterval) BadLine("5초보다 짧아서 ${now.intervalSeconds}초마다 확인하고 있어요", uiColors)
                 if (state.badDuration) BadLine("1분보다 짧아서 ${now.monitorMinutes}분 동안 지켜보고 있어요", uiColors)
             }
-            FieldHint("확인 간격마다 새 글을 찾고, 글마다 지켜볼 시간 동안 댓글을 봐요", uiColors)
+            FieldHint("확인 간격마다 새 글을 찾고, 글마다 지켜볼 시간 동안 댓글을 봐요".keepWords(), uiColors)
         }
     }
     if (picking) DcconPickerSheet(source, state, uiColors) { picking = false }
@@ -656,6 +678,7 @@ fun CommentCleanerScreen(
             backupDialog = null
         }, onDismiss = { backupDialog = null })
     }
+    if (aiHelpOpen) AiRegexHelpDialog(uiColors, aiRegexPrompt(DeleteFilterType.COMMENT_CONTENT_REGEX, autoClean = true)) { aiHelpOpen = false }
 }
 
 /** 고른 백업 파일(읽지 못했으면 [backup]이 null). 같은 파일을 다시 골라도 창이 다시 뜨게 감싼다. */

@@ -41,6 +41,10 @@ private class AndroidRankingPlatform(private val context: Context) : RankingPlat
         ContextCompat.startForegroundService(context, Intent(context, GalleryRankingService::class.java))
     }
 
+    override fun onRecapStarted() {
+        ContextCompat.startForegroundService(context, Intent(context, com.dccleaner.app.recap.MyRecapService::class.java))
+    }
+
     override val options: KeyValueStore by lazy { androidRankingOptionsStorage(context) }
 
     // 안드로이드 Font는 파일에서만 읽어서 리소스를 캐시 폴더에 한 번 풀어 둔다.
@@ -65,25 +69,9 @@ private class AndroidRankingPlatform(private val context: Context) : RankingPlat
     override fun decodeImage(bytes: ByteArray): ImageBitmap? =
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 
-    override suspend fun saveImage(name: String, write: (OutputStream) -> Unit): String = withContext(Dispatchers.IO) {
+    override suspend fun saveImage(name: String, folder: String, write: (OutputStream) -> Unit): String = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM")
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-                put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
-            }
-            val uri = requireNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
-            // 다 쓰기 전에는 갤러리에 안 보이게 두고, 실패하면 반쯤 쓴 사진을 지운다.
-            try {
-                requireNotNull(resolver.openOutputStream(uri)).buffered().use { write(it) }
-            } catch (e: Throwable) {
-                resolver.delete(uri, null, null)
-                throw e
-            }
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            insertImage(name, write)
             "사진 앱의 '$ALBUM' 앨범에 저장했어요"
         } else {
             // Android 9 이하는 권한 없이 쓸 수 있는 앱 전용 사진 폴더에 둔다.
@@ -93,7 +81,41 @@ private class AndroidRankingPlatform(private val context: Context) : RankingPlat
         }
     }
 
+    override val canShare: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+    // 사진 앱 항목(content://media)은 읽기 권한을 붙여 넘기면 받는 앱이 읽을 수 있다. Android 9 이하는 그런 공유 주소가 없어 저장만 한다.
+    override suspend fun shareImage(name: String, write: (OutputStream) -> Unit): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val uri = withContext(Dispatchers.IO) { insertImage(name, write) }
+        val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "사진 앱의 '$ALBUM' 앨범에도 저장했어요"
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun insertImage(name: String, write: (OutputStream) -> Unit): android.net.Uri {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+            put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
+        }
+        val uri = requireNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
+        // 다 쓰기 전에는 갤러리에 안 보이게 두고, 실패하면 반쯤 쓴 사진을 지운다.
+        try {
+            requireNotNull(resolver.openOutputStream(uri)).buffered().use { write(it) }
+        } catch (e: Throwable) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+        resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+        return uri
+    }
+
     private companion object {
-        const val ALBUM = "DCCleaner"
+        const val ALBUM = "디시클리너"
     }
 }

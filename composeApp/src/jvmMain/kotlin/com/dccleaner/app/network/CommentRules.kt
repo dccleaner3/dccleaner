@@ -48,7 +48,7 @@ fun blockedNickRule(line: String): String? = line.trim().takeIf { it.isNotEmpty(
 
 class CommentRules(rules: List<String>) {
     private val keywords: List<String>
-    private val patterns: List<Regex> = commentCleanerPatterns(rules)
+    private val patterns = commentCleanerPatterns(rules)
     private val userIds = HashSet<String>()
     private val anonUsers = HashSet<String>()
     private val ips = HashSet<String>()

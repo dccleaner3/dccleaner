@@ -113,8 +113,8 @@ fun DeleteTargetCard(
                     Text(
                         when {
                             together -> "게시글과 댓글을 함께 지워요"
-                            commentFirst -> "댓글부터 지우고 이어서 게시글을 지워요"
-                            else -> "게시글부터 지우고 이어서 댓글을 지워요"
+                            commentFirst -> "댓글부터 지워요"
+                            else -> "게시글부터 지워요"
                         }.keepWords(),
                         style = MaterialTheme.typography.bodySmall,
                         color = uiColors.textSecondary,
@@ -168,21 +168,22 @@ private fun TargetRow(
                 Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 // 켰는데 갤러리를 하나도 안 골랐으면 시작할 때 막히니 그 자리에서 주황으로 알린다.
                 val noGallery = checked && !listFailed && summary.totalCount > 0 && summary.selectedCount == 0
-                Text(
-                    when {
-                        listFailed && reload.loading -> "갤러리 목록을 다시 불러오고 있어요".keepWords()
-                        listFailed -> "목록을 못 불러왔어요"
-                        noGallery -> "갤러리를 골라 주세요"
-                        checked -> summaryText(summary)
-                        !available -> "지울 ${label}이 없어요"
-                        else -> "지우지 않아요"
-                    },
+                // 끈 줄은 빈 체크 상자가 말하므로 아래 줄을 두지 않는다.
+                when {
+                    listFailed && reload.loading -> "갤러리 목록을 다시 불러오고 있어요".keepWords()
+                    listFailed -> "목록을 못 불러왔어요"
+                    noGallery -> "갤러리를 골라 주세요"
+                    checked -> summaryText(summary)
+                    !available -> "지울 ${label}이 없어요"
+                    else -> null
+                }?.let { Text(
+                    it,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (noGallery) uiColors.warningText else uiColors.textSecondary,
                     // 큰 글씨에서도 조건이 잘리지 않게 두 줄까지 보여 준다.
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
-                )
+                ) }
             }
         }
         // 켠 종류만 설정할 수 있다. 구분선으로 켜고 끄는 영역과 떼어 잘못 누르지 않게 한다.
@@ -274,7 +275,7 @@ fun DeleteTargetSheet(
     val conditionUndo = remember { ConditionUndo(undoHost, scope) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, sheetGesturesEnabled = false, dragHandle = SheetTopSpacer) {
         SheetLayout(
-            fixedTop = { SheetHeader("${deleteTypeLabel(type)} 삭제 설정", "어느 갤러리에서, 어떤 조건으로 지울지 정해요", onClose = onDismiss) },
+            fixedTop = { SheetHeader("${deleteTypeLabel(type)} 삭제 설정", subtitle = null, onClose = onDismiss) },
             bottomBar = {
                 SnackbarHost(undoHost, Modifier.padding(horizontal = 8.dp)) { Snackbar(it, actionColor = MaterialTheme.colorScheme.inversePrimary) }
                 SheetDoneBar(uiColors, onDone = onDismiss)

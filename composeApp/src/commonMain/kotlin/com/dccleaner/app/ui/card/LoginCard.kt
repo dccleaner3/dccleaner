@@ -3,8 +3,10 @@ package com.dccleaner.app.ui.card
 import com.dccleaner.app.model.*
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +59,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
+import com.dccleaner.app.ui.shared.PinnedBottomBar
 import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
 import com.dccleaner.app.ui.theme.BusyIndicator
 
@@ -78,6 +84,8 @@ fun LoginCard(
     onLoginClick: () -> Unit
 ) {
     val primaryColor = uiColors.primary
+    // 이 칸들은 카드 없이 화면 바탕 위에 놓인다. 라이트에서 칸 바탕(surfaceVariant)이 화면 바탕과 같은 색이라 칸이 안 보여 카드 색으로 채운다.
+    val fieldColors = dccleanerOutlinedTextFieldColors(uiColors.copy(surfaceVariant = uiColors.card))
     val passwordFocusRequester = remember { FocusRequester() }
     val loginEnabled = !isLoggingIn && id.isNotBlank() && pw.isNotBlank()
     var showLoginForm by rememberSaveable { mutableStateOf(false) }
@@ -104,41 +112,42 @@ fun LoginCard(
 
         // 저장된 계정 목록
         if (savedAccounts.isNotEmpty()) {
+            // 아래 "로그인 없이 쓰기"·클리너 탭 묶음 제목과 같은 모양(회색, 4dp 들임, 카드까지 8dp).
             Text(
                 "저장된 계정",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = uiColors.textSecondary,
+                modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
 
-            savedAccounts.forEach { account ->
-                val isSelected = showLoginForm && id == account.id && pw == account.password
-                val loggingInHere = isLoggingIn && tappedAccount == account.id
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // 누르면 칸을 채우고 바로 로그인한다. 비밀번호가 저장돼 있지 않으면 칸만 채워 펼친다.
-                        .clickable(enabled = !isLoggingIn, onClickLabel = "이 계정으로 로그인") {
-                            onSavedAccountClick(account)
-                            if (account.password.isBlank()) {
-                                showLoginForm = true
-                            } else {
-                                tappedAccount = account.id
-                                onLoginClick()
-                            }
-                        }
-                        .semantics { selected = isSelected },
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isSelected) uiColors.primary.copy(alpha = 0.1f) else uiColors.card
-                    ),
-                    border = BorderStroke(1.dp, if (isSelected) uiColors.primary else uiColors.outline),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
+            // 한 묶음 카드 안에 줄로 나눈다(아래 "로그인 없이 쓰기"·더보기 탭 목록과 같은 모양).
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = uiColors.card),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                savedAccounts.forEachIndexed { index, account ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = uiColors.outline)
+                    val isSelected = showLoginForm && id == account.id && pw == account.password
+                    val loggingInHere = isLoggingIn && tappedAccount == account.id
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 12.dp, top = 12.dp, end = 4.dp, bottom = 12.dp),
+                            // 누르면 칸을 채우고 바로 로그인한다. 비밀번호가 저장돼 있지 않으면 칸만 채워 펼친다.
+                            .clickable(enabled = !isLoggingIn, onClickLabel = "이 계정으로 로그인") {
+                                onSavedAccountClick(account)
+                                if (account.password.isBlank()) {
+                                    showLoginForm = true
+                                } else {
+                                    tappedAccount = account.id
+                                    onLoginClick()
+                                }
+                            }
+                            .semantics { selected = isSelected }
+                            .background(if (isSelected) uiColors.primary.copy(alpha = 0.1f) else Color.Transparent)
+                            .padding(start = 16.dp, top = 12.dp, end = 4.dp, bottom = 12.dp),
                         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -174,9 +183,8 @@ fun LoginCard(
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(24.dp))
         }
 
         if (savedAccounts.isNotEmpty() && !sessionExpired) {
@@ -199,10 +207,10 @@ fun LoginCard(
                 onNext = { passwordFocusRequester.requestFocus() }
             ),
             shape = RoundedCornerShape(12.dp),
-            colors = dccleanerOutlinedTextFieldColors(uiColors)
+            colors = fieldColors
         )
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
 
         OutlinedTextField(
             value = pw,
@@ -241,7 +249,7 @@ fun LoginCard(
                 onDone = { if (loginEnabled) onLoginClick() }
             ),
             shape = RoundedCornerShape(12.dp),
-            colors = dccleanerOutlinedTextFieldColors(uiColors)
+            colors = fieldColors
         )
 
         Spacer(Modifier.height(16.dp))
@@ -269,35 +277,40 @@ fun LoginCard(
             Spacer(Modifier.height(8.dp))
         }
 
-        Button(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp),
-            onClick = onLoginClick,
-            enabled = loginEnabled, // 로그인 중이거나 입력값이 없으면 비활성화
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
-        ) {
-            if (isLoggingIn) {
-                BusyIndicator(
-                    modifier = Modifier.size(20.dp),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    strokeWidth = 2.dp
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (sessionExpired) "재로그인 중..." else "로그인 중...",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            } else {
-                Text(
-                    if (sessionExpired) "재로그인" else "로그인",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+        // 키보드가 떠 있는 동안만 버튼을 키보드 바로 위에 고정한다(저장된 계정이 있으면 칸 아래 버튼이 키보드에 가려졌다).
+        // 키보드가 없을 때는 칸 바로 아래에 둔다(고정하면 "로그인 없이 쓰기" 묶음 너머로 버튼이 멀어진다).
+        val loginButton: @Composable () -> Unit = {
+            Button(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+                onClick = onLoginClick,
+                enabled = loginEnabled, // 로그인 중이거나 입력값이 없으면 비활성화
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+            ) {
+                if (isLoggingIn) {
+                    BusyIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (sessionExpired) "재로그인 중..." else "로그인 중...",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                } else {
+                    Text(
+                        if (sessionExpired) "재로그인" else "로그인",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
+        if (WindowInsets.ime.getBottom(LocalDensity.current) > 0) PinnedBottomBar(loginButton) else loginButton()
 
         // 비밀번호를 넣는 순간의 불안을 줄인다. 초고속 삭제는 따로 동의를 받는다.
         Text(

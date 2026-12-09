@@ -19,7 +19,7 @@ import com.dccleaner.app.ui.card.DeleteProgressCard
 import com.dccleaner.app.ui.card.DeleteRunningContent
 import com.dccleaner.app.ui.card.LoginCard
 import com.dccleaner.app.ui.card.UpdateNotice
-import com.dccleaner.app.ui.cleaner.GallerySelectCard
+import com.dccleaner.app.ui.cleaner.GallListSelectUI
 import com.dccleaner.app.ui.theme.DccleanerTheme
 import com.dccleaner.app.ui.screen.CommentCleanerTabContent
 import org.junit.Assert.assertEquals
@@ -197,7 +197,7 @@ class UiRefreshTest {
         compose.onNodeWithText("키 확인").performScrollTo().performClick()
         compose.waitForIdle()
         compose.runOnIdle { assertEquals("test-key", checkedKey); assertEquals(true, valid) }
-        compose.onNodeWithContentDescription("비교로 돌아가기").performClick()
+        compose.onNodeWithContentDescription("닫기").performClick()
         compose.runOnIdle { assertEquals(1, dismissed) }
     }
 
@@ -288,6 +288,7 @@ class UiRefreshTest {
 
     @Test fun savedAccountSelectionStillReachesLogin() {
         var loginCount = 0
+        var loggingIn by mutableStateOf(false)
         compose.setContent {
             DccleanerTheme(darkTheme = false) {
                 var id by remember { mutableStateOf("") }
@@ -296,40 +297,42 @@ class UiRefreshTest {
                     LoginCard(
                         uiColors = dccleanerUiColors(false), savedAccounts = listOf(SavedAccount("saved-user", "test-only", "테스트 계정")),
                         id = id, onIdChange = { id = it }, pw = pw, onPwChange = { pw = it },
-                        saveLogin = false, onSaveLoginChange = {}, isLoggingIn = false, sessionExpired = false,
+                        saveLogin = false, onSaveLoginChange = {}, isLoggingIn = loggingIn, sessionExpired = false,
                         onSavedAccountClick = { id = it.id; pw = it.password }, onDeleteSavedAccountClick = {},
-                        onLoginClick = { loginCount++ }
+                        onLoginClick = { loginCount++; loggingIn = true }
                     )
                 }
             }
         }
         compose.onNodeWithText("아이디").assertDoesNotExist()
+        // 비밀번호가 저장된 계정은 누르자마자 로그인한다.
         compose.onNodeWithText("saved-user").performClick()
+        compose.runOnIdle { assertEquals(1, loginCount) }
+        compose.onNodeWithText("로그인 중…").assertIsDisplayed()
+        // 로그인이 끝났는데 이 화면이 남았으면 실패라, 그 계정을 고른 채 칸을 펼쳐 다시 로그인하게 한다.
+        compose.runOnIdle { loggingIn = false }
         compose.onAllNodesWithText("saved-user").onFirst().assertIsSelected()
         compose.onNodeWithText("아이디").assertExists()
         compose.onNode(hasText("로그인") and hasClickAction()).performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(1, loginCount) }
+        compose.runOnIdle { assertEquals(2, loginCount) }
         screenshot("ui-login")
     }
 
     @Test fun gallerySelectionWorksWithLargeText() {
-        var chosenType = "posting"
         compose.setContent {
             DccleanerTheme(darkTheme = true) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.6f)) {
-                    var type by remember { mutableStateOf(chosenType) }
                     var selected by remember { mutableStateOf(emptyList<String>()) }
+                    val colors = dccleanerUiColors(true)
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-                        GallerySelectCard(
-                            dccleanerUiColors(true), mapOf("one" to "첫 번째 갤러리", "two" to "두 번째 갤러리"), type,
-                            { type = it; chosenType = it }, selected, { selected = it }
+                        GallListSelectUI(
+                            mapOf("one" to "첫 번째 갤러리", "two" to "두 번째 갤러리"), colors.primary, colors, "posting",
+                            selected, { selected = it }
                         )
                     }
                 }
             }
         }
-        compose.onNodeWithText("댓글").performClick()
-        compose.runOnIdle { assertEquals("comment", chosenType) }
         compose.onNodeWithContentDescription("갤러리 선택 열기").performClick()
         compose.onNodeWithText("전체 선택", substring = false).performClick()
         compose.onNodeWithContentDescription("닫기").performClick()
@@ -351,8 +354,8 @@ class UiRefreshTest {
         // 시트를 거치지 않고 설정이 화면에 바로 보인다.
         compose.onNodeWithText("자동으로 지우기").assertIsDisplayed()
         compose.onNodeWithText("차단할 것").assertIsDisplayed()
-        compose.onNodeWithText("감시 설정").assertExists()
-        compose.onNodeWithText("백그라운드에서 계속", substring = true).assertExists()
+        compose.onNodeWithText("지켜보기 설정").assertExists()
+        compose.onNodeWithText("앱을 닫아도 알림을 띄워 두고 계속 지켜봐요").assertExists()
         screenshot("ui-comment-cleaner")
     }
 
@@ -377,16 +380,20 @@ class UiRefreshTest {
         compose.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo))
             .assertDoesNotExist()
         compose.runOnIdle { totalGalleries = 8 }
-        // 막대 아래 줄은 낱말 중간에서 줄이 바뀌지 않게 글자 사이에 U+2060을 넣어 보인다(앱의 keepWords와 같게).
-        compose.onNodeWithText("2 / 8 갤러리 완료".split(' ').joinToString(" ") { it.toList().joinToString("\u2060") }).assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo))
+            .assertIsDisplayed()
+        // 막대 아래 줄은 보통 글씨 일반 삭제에선 한 줄(말줄임)이라 U+2060 없이 그대로 보인다.
+        compose.onNodeWithText("2 / 8 갤러리 완료").assertIsDisplayed()
         compose.onNodeWithText("1,234개").assertIsDisplayed()
         compose.onNodeWithText("56개").assertIsDisplayed()
         screenshot("ui-progress-counts")
-        compose.onNodeWithText("이전 상세 로그").assertDoesNotExist()
+        // 펼친 로그 줄은 낱말 중간에서 줄이 바뀌지 않게 글자 사이에 U+2060을 넣어 보인다(앱의 keepWords와 같게).
+        val olderLog = "이전 상세 로그".split(' ').joinToString(" ") { it.toList().joinToString("\u2060") }
+        compose.onNodeWithText(olderLog).assertDoesNotExist()
         // 상세 로그는 카드 맨 아래 "로그 ›" 버튼이 연다(읽기 이름 "상세 로그 보기").
         compose.onNodeWithContentDescription("상세 로그 보기").performScrollTo().performClick()
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("이전 상세 로그"))
-        compose.onNodeWithText("이전 상세 로그").assertIsDisplayed()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(olderLog))
+        compose.onNodeWithText(olderLog).assertIsDisplayed()
         compose.onNodeWithText("삭제 중단").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(true, stopped) }
         screenshot("ui-progress-large-text")
@@ -403,11 +410,13 @@ class UiRefreshTest {
                 )
             }
         }
-        compose.onNodeWithText("0/3 갤러리").assertIsDisplayed()
+        compose.onNodeWithText("0 / 3 갤러리 완료").assertIsDisplayed()
+        compose.onNodeWithText("20%").assertIsDisplayed()
+        compose.onNodeWithText("20/100", substring = true).assertIsDisplayed()
         compose.runOnIdle { latestLog = "[12:00:01] [[DCCLEANER_PROGRESS]]2Captcha 캡챠 해결 중 (1/3)" }
-        compose.onNodeWithText("캡챠 해결 중").assertIsDisplayed()
         compose.onNodeWithText("2Captcha 캡챠 해결 중 (1/3)").assertIsDisplayed()
-        compose.onNodeWithText("0/3 갤러리").assertDoesNotExist()
+        compose.onNodeWithText("0 / 3 갤러리 완료").assertDoesNotExist()
         compose.onNodeWithText("20%").assertDoesNotExist()
+        compose.onNodeWithText("20/100", substring = true).assertDoesNotExist()
     }
 }

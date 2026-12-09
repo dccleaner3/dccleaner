@@ -193,8 +193,12 @@ class ExecutionSafetyTest {
                     assertTrue(engine.isCompleted.value)
                     assertTrue(store.getAll().isEmpty())
                     assertEquals(listOf("post-2"), fake.deleted)
-                    assertTrue(engine.deleteLog.value.any { "삭제 완료 (삭제 1개 · 남김 1개)" in it }, "${engine.deleteLog.value}")
-                    assertEquals(DeleteItemCounts(1, 1, failed = 0), engine.itemCounts.value)
+                    // 원글을 못 읽은 댓글은 남김이 아니라 못 지움(원글 확인 필요)이다. 글 조건을 못 본 글은 지금처럼 남김.
+                    val unreadComment = filteredTask.deleteType == "comment"
+                    val line = if (unreadComment) "삭제 완료 (삭제 1개 · 못 지움 1개)" else "삭제 완료 (삭제 1개 · 남김 1개)"
+                    assertTrue(engine.deleteLog.value.any { line in it }, "${engine.deleteLog.value}")
+                    assertEquals(DeleteItemCounts(1, 1, failed = if (unreadComment) 1 else 0), engine.itemCounts.value)
+                    if (unreadComment) assertEquals(setOf("post-1"), engine.runResult.value!!.failures.postChecks.keys)
                 }
             }
         }
@@ -354,6 +358,52 @@ class ExecutionSafetyTest {
         }
     }
 
+    /** 2Captcha로 풀었는데 캡챠가 아닌 거절이 오면 2Captcha를 더 쓰지 않고 캡챠 화면도 띄우지 않고 못 지움으로 넘긴다. */
+    @Test fun nonCaptchaRefusalAfter2CaptchaIsFailedWithoutMoreSolving() = runBlocking {
+        for (newest in listOf(false, true)) withEngine(Fake(outcome = DeleteResult.Error("captcha required"), posts = twoPosts)) { engine, store, fake ->
+            val solved = CopyOnWriteArrayList<String>()
+            engine.setCleaner(object : CleanerPort by fake.cleaner {
+                override suspend fun deletePost(postNo: String, postType: String,
+                    solveCaptcha: Boolean, deleteQuestionPosts: Boolean): DeleteResult {
+                    if (postNo != "post-1") return fake.cleaner.deletePost(postNo, postType, solveCaptcha, deleteQuestionPosts)
+                    if (solveCaptcha) solved += postNo
+                    return if (solveCaptcha) DeleteResult.Error("""{"result":"fail","msg":"삭제 권한이 없습니다."}""")
+                        else DeleteResult.Error("captcha required")
+                }
+            })
+            engine.resumeDeletion(task(newest).copy(twoCaptchaApiKey = "test-key"))
+            awaitIdle(engine)
+            assertTrue(engine.isCompleted.value, "newest=$newest ${engine.deleteLog.value}")
+            assertEquals(listOf("post-1"), solved.toList(), "newest=$newest 2Captcha를 또 씀")
+            assertFalse(engine.showCaptchaDialog.value)
+            assertTrue(store.getAll().isEmpty())
+            assertEquals(DeleteItemCounts(1, 1, failed = 1), engine.itemCounts.value)
+        }
+    }
+
+    /** 2Captcha 뒤 로그인이 풀린 답이면 평소 로그인 풀림처럼 연속 3번에서 멈춘다(캡챠 화면이 아니라). */
+    @Test fun loginLossAfter2CaptchaStopsLikeOtherLoginLoss() = runBlocking {
+        val threePosts = listOf(CollectedPost("post-1"), CollectedPost("post-2"), CollectedPost("post-3"))
+        for (newest in listOf(false, true)) withEngine(Fake(outcome = DeleteResult.Error("captcha required"), posts = threePosts)) { engine, store, fake ->
+            val solved = CopyOnWriteArrayList<String>()
+            engine.setCleaner(object : CleanerPort by fake.cleaner {
+                override suspend fun deletePost(postNo: String, postType: String,
+                    solveCaptcha: Boolean, deleteQuestionPosts: Boolean): DeleteResult {
+                    if (solveCaptcha) solved += postNo
+                    return DeleteResult.Error(if (solveCaptcha) "로그인 필요" else "captcha required")
+                }
+            })
+            engine.resumeDeletion(task(newest).copy(twoCaptchaApiKey = "test-key"))
+            awaitIdle(engine)
+            assertFalse(engine.isCompleted.value)
+            assertEquals(listOf("post-1", "post-2", "post-3"), solved.toList(), "newest=$newest")
+            val saved = store.getAll().single()
+            assertEquals(DeleteTaskState.NETWORK_ERROR, saved.state)
+            assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, saved.statusMessage)
+            assertFalse(engine.showCaptchaDialog.value)
+        }
+    }
+
     @Test fun removingTheKeyMidRunSwitchesTheRunningTaskToManualCaptcha() = runBlocking {
         withEngine(Fake()) { engine, _, fake ->
             val entered = CompletableDeferred<Unit>()
@@ -451,7 +501,7 @@ class ExecutionSafetyTest {
         }
     }
 
-    @Test fun handOffStopWaitsForInFlightRequestAndDropsTheRecord() = runBlocking {
+    @Test fun handOffStopWaitsForInFlightRequestAndKeepsAResumableRecord() = runBlocking {
         withEngine(Fake()) { engine, store, fake ->
             val entered = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
@@ -471,13 +521,17 @@ class ExecutionSafetyTest {
             // 보내던 삭제 요청이 끝나기 전에는 서버 작업을 시작할 수 없게 기다린다.
             assertFalse(stop.isCompleted)
             release.complete(Unit)
-            assertTrue(withTimeout(5_000) { stop.await() })
+            val stoppedId = withTimeout(5_000) { stop.await() }
             assertFalse(engine.isDeleting.value)
-            // 초고속으로 새로 시작하므로 이어하기 기록은 남기지 않는다.
-            assertTrue(store.getAll().isEmpty())
+            // 초고속 시작을 취소해도 이어서 할 수 있게 기록을 남긴다(초고속이 시작되면 화면이 이 ID로 지운다).
+            val kept = store.getAll().single()
+            assertEquals(stoppedId, kept.id)
+            assertEquals(DeleteTaskState.INTERRUPTED, kept.state)
+            assertEquals(HAND_OFF_PAUSE_MESSAGE, kept.statusMessage)
+            // 멈춘 뒤에는 그 기록을 건드리지 않는다(키 바꾸기·다시 멈추기).
             engine.useTwoCaptchaKey("test-key")
-            assertTrue(store.getAll().isEmpty())
-            assertFalse(engine.stopForHandOff())
+            assertEquals("", store.getAll().single().twoCaptchaApiKey)
+            assertNull(engine.stopForHandOff())
         }
     }
 

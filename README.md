@@ -24,7 +24,7 @@ Android, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에요.
 
 ## 📥 다운로드
 
-**[최신 버전 받기](https://github.com/dccleaner3/dccleaner/releases/latest)**
+**[최신 버전 받기](https://github.com/dccleaner3/dccleaner/releases)**
 
 | 기기 | 파일 |
 | :-- | :-- |
@@ -55,6 +55,9 @@ Android, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에요.
 ### 🧹 댓글 자동 정리
 내가 새로 쓴 글에 정한 단어·사람·디시콘이 든 댓글이 달리면 자동으로 지워요. 디시 앱·웹에서 쓴 글도 돼요. ([디시 댓글 자동삭제](https://dccleaner3.github.io/dccleaner/comment-auto-delete.html))
 
+### 🎁 내 디시 리캡
+매년 12월 1일~1월 10일에 열려요. 남아 있는 내 글·댓글로 한 해를 카드로 돌아봐요. 첫 댓글, 글·댓글 수, 많이 간 갤러리, 가장 바빴던 달·가장 많이 쓴 날, 자주 쓴 말, 댓글 습관과 디시 말로 지은 유형을 보여 줘요. 요약 이미지로 저장·공유해요. 기기 안에서만 세요. ([기능 총정리](https://dccleaner3.github.io/dccleaner/features.html#recap))
+
 ### 💬 방명록 한 번에 보내기
 여러 사람의 방명록에 같은 글을 한 번에 남겨요. 갤창랭킹에서 뽑은 식별코드를 받는 사람으로 바로 넣을 수 있고, 이미 보낸 사람은 자동으로 빠져요. ([사용법](https://dccleaner3.github.io/dccleaner/guestbook.html))
 
@@ -71,7 +74,7 @@ Android, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에요.
 ➡️ [디시클리너 공식 홈페이지 및 사용 방법](https://dccleaner3.github.io/dccleaner/)
 
 - [도움말](https://dccleaner3.github.io/dccleaner/help.html): 로그인·캡챠·초고속 삭제·방명록 문제 해결
-- [기능 총정리](https://dccleaner3.github.io/dccleaner/features.html): 댓글 자동 정리·방명록·갤창랭킹·반고닉 글 찾기
+- [기능 총정리](https://dccleaner3.github.io/dccleaner/features.html): 댓글 자동 정리·방명록·갤창랭킹·내 디시 리캡·반고닉 글 찾기
 - [버그 신고 및 기능 제안](https://github.com/dccleaner3/dccleaner/issues)
 
 ---

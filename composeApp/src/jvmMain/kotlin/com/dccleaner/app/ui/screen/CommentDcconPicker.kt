@@ -193,8 +193,9 @@ internal fun DcconPickerContent(load: PickerLoad, blocked: Set<String>, source: 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("디시콘 고르기", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("최근 내 글 ${DCCON_PICKER_POSTS}개에 달린 디시콘이에요", style = MaterialTheme.typography.bodyMedium,
-                    color = uiColors.textSecondary, modifier = Modifier.padding(top = 2.dp))
+                // 다른 시트 머리(SheetHeader)처럼 부제는 작은 글씨.
+                Text("최근 내 글 ${DCCON_PICKER_POSTS}개에 달린 디시콘이에요", style = MaterialTheme.typography.bodySmall,
+                    color = uiColors.textSecondary)
             }
             IconButton(onClick = onReload, enabled = load !is PickerLoad.Loading) {
                 Icon(Icons.Default.Refresh, contentDescription = "다시 불러오기")

@@ -65,6 +65,7 @@ import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.model.dateConditionText
 import com.dccleaner.app.runtime.MAX_DELETION_REGEX_LENGTH
 import com.dccleaner.app.model.regexConditionText
+import com.dccleaner.app.runtime.ambiguousFlagsHint
 import com.dccleaner.app.runtime.deletionRegexProblemCode
 import com.dccleaner.app.runtime.validateDeletionRegex
 import com.dccleaner.app.ui.dialog.keepWords
@@ -120,6 +121,7 @@ internal fun DeleteFilterOption.inputError(): String? = when {
 private fun DeleteFilterOption.regexError(label: String): String? = when (deletionRegexProblemCode(value)) {
     null -> null
     "too_large" -> "반복이 너무 많아요"
+    "ambiguous_flags" -> ambiguousFlagsHint(value)
     "matches_empty" -> runCatching { value.validateDeletionRegex(enabled = true, label = label) }.exceptionOrNull()?.message
     // "~가 없는 것"을 (?!…)로 쓰려던 사람에게는 바로 위의 "맞지 않는 것만"을 알려 준다.
     else -> if ("(?!" in value || "(?<!" in value) "(?!…)는 쓸 수 없어요. ‘~가 없는 ${if (label.startsWith("댓글")) "댓글" else "글"}’은 그 말만 쓰고 위에서 ‘맞지 않는 ${if (label.startsWith("댓글")) "댓글" else "글"}만’을 골라 주세요"
@@ -184,7 +186,8 @@ internal fun DeleteFilterOptionEditor(
                             option.description(item).lines().mapIndexed { i, line -> if (i == 0) line.keepWords() else line }.joinToString("\n"),
                             style = MaterialTheme.typography.bodySmall,
                             color = uiColors.textSecondary,
-                            maxLines = 2,
+                            // 글씨를 키우면 첫 줄이 두 줄이 돼 정규식 줄이 통째로 빠졌다. 한 줄 더 둔다.
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -312,11 +315,7 @@ internal fun DeleteFilterSheetContent(
     var aiHelpOpen by rememberSaveable { mutableStateOf(false) }
     SheetLayout(
         fixedTop = {
-            SheetHeader(
-                if (editingExisting) "조건 수정" else "조건 추가",
-                if (editingExisting) "완료를 누르면 바뀌어요" else "어떤 것만 지울지 골라 주세요",
-                onClose = onClose
-            )
+            SheetHeader(if (editingExisting) "조건 수정" else "조건 추가", subtitle = null, onClose = onClose)
         },
         bottomBar = { SheetDoneBar(uiColors, onDone = onDone) }
     ) {
@@ -408,7 +407,7 @@ internal fun DeleteFilterSheetContent(
             TextButton(onClick = { aiHelpOpen = true }, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("정규식이 어렵다면 AI에게 물어보기") }
         }
     }
-    if (aiHelpOpen) AiRegexHelpDialog(uiColors, type) { aiHelpOpen = false }
+    if (aiHelpOpen) AiRegexHelpDialog(uiColors, aiRegexPrompt(type)) { aiHelpOpen = false }
 }
 
 private fun regexHint(type: DeleteFilterType, negate: Boolean): String {
@@ -418,26 +417,39 @@ private fun regexHint(type: DeleteFilterType, negate: Boolean): String {
     return if (negate && type == DeleteFilterType.COMMENT_CONTENT_REGEX) "$base · 180자 넘는 긴 댓글은 남겨요" else base
 }
 
-/** "AI에게 물어보기"가 보여 주는 예시 글. 사용자가 복사해 AI 채팅에 보낸다(앱은 아무것도 보내지 않는다). */
-internal fun aiRegexPrompt(type: DeleteFilterType): String {
+/**
+ * "AI에게 물어보기"가 보여 주는 예시 글. 사용자가 복사해 AI 채팅에 보낸다(앱은 아무것도 보내지 않는다).
+ * [autoClean]이면 댓글 자동 정리의 `정규식:` 줄용(대소문자는 앱이 무시, "맞지 않는 것만"·길이 한도 없음).
+ */
+internal fun aiRegexPrompt(type: DeleteFilterType, autoClean: Boolean = false): String {
     val posts = type == DeleteFilterType.POST_TITLE_REGEX
     val item = if (posts) "글" else "댓글"
-    val target = if (posts) "디시인사이드 글 제목" else "디시인사이드 댓글 내용"
-    val example = if (posts) "제목에 ‘얼리버드 기상’이 들어가지 않은 글" else "‘ㅋㅋ’만 있는 짧은 댓글"
-    return """
-        아래 조건에 맞는 정규식을 하나만 써 줘.
-        - RE2 문법으로 써. 전후방 탐색 (?=…) (?!…) (?<=…) (?<!…)과 역참조 \1은 쓰지 마.
-        - ${MAX_DELETION_REGEX_LENGTH}자 이하, 빈 글자에는 맞지 않게.
-        - 대소문자를 무시하려면 맨 앞에 (?i)를 붙여.
-        - "~가 들어가지 않은 것"이 조건이면, 그 말이 들어간 것에 맞는 식을 쓰고 "앱에서 ‘맞지 않는 ${item}만’을 고르세요"라고 알려 줘.
-        대상: $target
-        조건: (여기에 지우고 싶은 ${item}을 적어 주세요. 예: $example)
-    """.trimIndent()
+    val lines = if (autoClean) listOf(
+        "아래 조건에 맞는 댓글을 찾는 정규식을 써 줘.",
+        "- RE2 문법으로 써. 전후방 탐색 (?=…) (?!…) (?<=…) (?<!…)과 역참조 \\1은 쓰지 마.",
+        "- 빈 글자에는 맞지 않게.",
+        "- 대소문자는 앱이 무시하니 (?i)는 붙이지 마.",
+        "- 줄마다 맨 앞에 ‘정규식:’을 붙여 써 줘.",
+        "  예: 정규식:(광고|홍보)\\d+",
+        "- \"~가 들어가지 않은 것\"은 이 기능에서 쓸 수 없다고 알려 줘.",
+        "대상: 디시인사이드 내 글에 달린 댓글 내용(식에 맞는 댓글을 지워요)",
+        "조건: (여기에 지우고 싶은 댓글을 적어 주세요. 예: 오픈채팅 주소가 든 홍보 댓글)"
+    ) else listOf(
+        "아래 조건에 맞는 정규식을 하나만 써 줘.",
+        "- RE2 문법으로 써. 전후방 탐색 (?=…) (?!…) (?<=…) (?<!…)과 역참조 \\1은 쓰지 마.",
+        "- ${MAX_DELETION_REGEX_LENGTH}자 이하, 빈 글자에는 맞지 않게.",
+        "- 대소문자를 무시하려면 맨 앞에 (?i)를 붙이고, 식 앞뒤에 /는 붙이지 마.",
+        "- \"~가 들어가지 않은 것\"이 조건이면, 그 말이 들어간 것에 맞는 식을 쓰고 \"앱에서 ‘맞지 않는 ${item}만’을 고르세요\"라고 알려 줘.",
+        "대상: " + if (posts) "디시인사이드 글 제목" else "디시인사이드 댓글 내용",
+        "조건: (여기에 지우고 싶은 ${item}을 적어 주세요. 예: " +
+            (if (posts) "제목에 ‘얼리버드 기상’이 들어가지 않은 글" else "‘ㅋㅋ’만 있는 짧은 댓글") + ")"
+    )
+    return lines.joinToString("\n")
 }
 
+/** 삭제 조건·댓글 자동 정리가 같이 쓰는 "AI에게 정규식 물어보기" 창. */
 @Composable
-private fun AiRegexHelpDialog(uiColors: UiColors, type: DeleteFilterType, onDismiss: () -> Unit) {
-    val prompt = aiRegexPrompt(type)
+internal fun AiRegexHelpDialog(uiColors: UiColors, prompt: String, onDismiss: () -> Unit) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var copied by rememberSaveable { mutableStateOf(false) }

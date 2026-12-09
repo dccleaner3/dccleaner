@@ -23,7 +23,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
@@ -56,12 +55,6 @@ internal fun currentDeleteMethod(useProxy: Boolean, hasTwoCaptchaKey: Boolean, t
     hasTwoCaptchaKey && !twoCaptchaOff -> DeleteMethod.TWO_CAPTCHA
     else -> DeleteMethod.GENERAL
 }
-
-/**
- * 클리너 탭에서 시작하면 초고속(서버)으로 도는지. 시작 버튼·방명록·"어떻게 지울까요"의 지금 모드가 같이 쓴다.
- * 최근 글부터 삭제는 초고속에서 못 쓰므로 켜져 있으면 초고속 스위치가 켜져 있어도 일반으로 시작한다.
- */
-internal fun startsOnServer(proxyRunOnServer: Boolean, newestFirstAny: Boolean): Boolean = proxyRunOnServer && !newestFirstAny
 
 /**
  * 삭제 작업(엔진)에 넘길 2Captcha 키. 클리너 탭 표시([currentDeleteMethod]의 "키 있음 + 확인 성공")와 같은 기준이라
@@ -104,8 +97,10 @@ internal enum class MethodAction {
     OPEN_FAST_PROGRESS,
     /** 삭제 중인데 잔고는 있지만 지금은 바꿀 수 없다(이유를 한 줄로 알린다, 충전으로 보내지 않는다). */
     CANT_SWITCH,
-    /** 초고속 진행 화면에서 다른 방식을 골랐다. 초고속을 멈출지 묻고, 멈추면 그 방식으로 모드만 바꾼다(새 삭제는 시작하지 않는다). */
-    STOP_FAST_FIRST
+    /** 초고속이 도는 중에(진행 화면·클리너 탭) 다른 방식을 골랐다. 초고속을 멈출지 묻고, 멈추면 그 방식으로 모드만 바꾼다(새 삭제는 시작하지 않는다). */
+    STOP_FAST_FIRST,
+    /** 초고속을 이미 멈췄고 정산을 기다리는 중에 다른 방식을 골랐다. 멈출 게 없어 끝날 때까지 기다리라고 알린다. */
+    FAST_FINISHING
 }
 
 /**
@@ -114,13 +109,19 @@ internal enum class MethodAction {
  * 클리너 탭에서는 남은 삭제 개수가 있으면 초고속 모드, 없거나 이미 초고속이면 충전 시트.
  * 초고속 작업이 돌거나([fastRunning]) 잔고를 아직 못 읽었으면([balanceChecked] false) 충전으로 보내지 않는다.
  * [fastDeleting]이면 초고속 진행 화면이라 초고속은 그대로(진행 화면), 다른 줄은 초고속을 먼저 멈춰야 한다.
+ * 클리너 탭에서 이 계정 초고속이 돌 때([fastRunning], 일반 삭제 중 아님)도 다른 줄은 진행 화면과 같다.
+ * 정산을 기다리는 중이면([fastSettling]) 멈출 게 없어 [MethodAction.FAST_FINISHING].
  */
 internal fun methodAction(
     picked: DeleteMethod, current: DeleteMethod, deleting: Boolean,
     hasTwoCaptchaKey: Boolean, balance: Long?, remaining: Long?, canHandOff: Boolean,
-    balanceChecked: Boolean = true, fastRunning: Boolean = false, fastDeleting: Boolean = false
+    balanceChecked: Boolean = true, fastRunning: Boolean = false, fastDeleting: Boolean = false,
+    fastSettling: Boolean = false
 ): MethodAction {
-    if (fastDeleting) return if (picked == DeleteMethod.FAST) MethodAction.OPEN_FAST_PROGRESS else MethodAction.STOP_FAST_FIRST
+    if (fastDeleting && picked == DeleteMethod.FAST) return MethodAction.OPEN_FAST_PROGRESS
+    if (picked != DeleteMethod.FAST && (fastDeleting || (fastRunning && !deleting))) {
+        return if (fastSettling) MethodAction.FAST_FINISHING else MethodAction.STOP_FAST_FIRST
+    }
     val credits = balance ?: 0L
     return when (picked) {
         DeleteMethod.GENERAL -> MethodAction.USE_GENERAL
@@ -177,6 +178,31 @@ internal fun opensKakaoRightAway(onPhone: Boolean, code: String?, shownWon: Int?
     // 버튼에 보인 금액과 서버가 정한 신청 금액이 다르면(가격을 바꾼 직후 등) 카톡으로 넘기지 않고 신청 창에서 서버 금액을 먼저 보게 한다.
     onPhone && code != null && shownWon == requestWon
 
+/**
+ * 클리너 탭 3줄에서 초고속을 "사용 중"으로 보일지. 이 계정 초고속이 돌면(정산 대기 포함) 고른 방식과 상관없이 초고속,
+ * 초고속을 골랐는데([fastPicked]) 잔고를 아직 모르면 초고속(금액 자리 "확인 중"), 아니면 시작 버튼과 같은 조건([runOnServer]).
+ * 시작 창도 이 값으로 방식을 굳힌다(잔고를 못 읽었다고 일반으로 몰래 시작하지 않게).
+ */
+internal fun fastShownInCleaner(runOnServer: Boolean, fastRunning: Boolean, fastPicked: Boolean, balanceChecked: Boolean): Boolean =
+    fastRunning || runOnServer || (fastPicked && !balanceChecked)
+
+/** 클리너 탭 아래 시작 버튼이 시작 대신 할 일. */
+internal enum class StartButtonOverride { OPEN_FAST_PROGRESS, CHECK_BALANCE }
+
+/**
+ * 클리너 탭 아래 시작 버튼을 시작 대신 쓸 때 그 글자와 할 일. 이 계정 초고속이 돌면(정산 대기 포함) 진행 화면을 열고,
+ * (무엇이 도는지는 위 띠·3줄이 말하므로 버튼은 할 일만 말한다)
+ * 초고속을 골랐는데 잔고를 아직 모르면 잔고를 다시 확인한다(일반으로 시작하지 않는다). null이면 평소 시작 버튼.
+ */
+internal fun startButtonOverride(
+    fastRunning: Boolean, fastSettling: Boolean, fastPicked: Boolean, balanceChecked: Boolean
+): Pair<String, StartButtonOverride>? = when {
+    fastSettling -> "진행 상황 보기" to StartButtonOverride.OPEN_FAST_PROGRESS
+    fastRunning -> "진행 상황 보기" to StartButtonOverride.OPEN_FAST_PROGRESS
+    fastPicked && !balanceChecked -> "남은 개수 다시 확인" to StartButtonOverride.CHECK_BALANCE
+    else -> null
+}
+
 /** 초고속 금액 아래 "충전 이어서 ›". 낼 수 있는 신청이 있고([pendingResumable], 카톡 주소를 알 때) 초고속 작업이 돌지 않을 때. */
 internal fun resumeChargeNote(pendingResumable: Boolean, kakaoReady: Boolean, balanceChecked: Boolean, fastRunning: Boolean): String? =
     if (pendingResumable && kakaoReady && balanceChecked && !fastRunning) "충전 이어서 ›" else null
@@ -191,20 +217,26 @@ internal fun methodAfterFastStop(picked: DeleteMethod, hasTwoCaptchaKey: Boolean
     DeleteMethod.FAST -> MethodAction.OPEN_FAST_PROGRESS
 }
 
-/** 초고속을 멈출지 묻는 창을 둘지. 창이 떠 있는 사이 작업이 끝났거나 진행 화면이 닫히면 닫는다(끝난 작업에 묻지 않게). */
-internal fun stopFastDialogStillValid(showProgress: Boolean, jobForCurrentAccount: Boolean, jobActive: Boolean): Boolean =
-    showProgress && jobForCurrentAccount && jobActive
+/**
+ * 초고속을 멈출지 묻는 창을 둘지. 창을 연 3줄이 보이지 않게 됐거나([pickerVisible]: 초고속 진행 화면 또는 일반 삭제가 돌지 않는 클리너 탭)
+ * 창이 떠 있는 사이 작업이 끝났으면 닫는다(끝난 작업에 묻지 않게).
+ */
+internal fun stopFastDialogStillValid(pickerVisible: Boolean, jobForCurrentAccount: Boolean, jobActive: Boolean): Boolean =
+    pickerVisible && jobForCurrentAccount && jobActive
 
 /**
- * 초고속 줄 오른쪽 글자. 초고속 작업이 돌면 "진행 중", 남은 삭제 개수(잔고)가 있으면 "남은 N개", 아니면 [count]개 견적 금액
- * (최소 결제 포함, 충전과 같은 계산). 잔고를 아직 못 읽었거나([balanceChecked] false) 가격·개수를 모르면 "—".
+ * 초고속 줄 오른쪽 글자. 초고속 작업이 돌면 "진행 중"(중단 뒤 정산을 기다리면([fastSettling]) "마무리 중"), 남은 삭제 개수(잔고)가 있으면
+ * "남은 N개", 아니면 [count]개 견적 금액(최소 결제 포함, 충전과 같은 계산). 잔고를 아직 못 읽었으면([balanceChecked] false) "확인 중",
+ * 읽다가 실패했으면([checkFailed]) "확인 못 함". 가격·개수를 모르면 "—".
  */
 internal fun fastPriceText(
     pricing: ProxyCleanerPricing?, count: Long?, balance: Long?,
-    balanceChecked: Boolean = true, fastRunning: Boolean = false
+    balanceChecked: Boolean = true, fastRunning: Boolean = false, fastSettling: Boolean = false, checkFailed: Boolean = false,
+    /** 중단을 요청해 러너가 멈추는 중이다(진행 창 제목 "중단하는 중"과 같게). */
+    fastStopping: Boolean = false
 ): String = when {
-    !balanceChecked -> "—"
-    fastRunning -> "진행 중"
+    !balanceChecked -> if (checkFailed) "확인 못 함" else "확인 중"
+    fastRunning -> if (fastStopping) "중단하는 중" else if (fastSettling) "마무리 중" else "진행 중"
     balance != null && balance > 0 -> "남은 ${formatNumber(balance)}개"
     pricing == null || count == null || count <= 0 -> "—"
     else -> formatWon(maxOf(pricing.calculateQuote(count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), 0).finalPrice,
@@ -270,6 +302,13 @@ internal fun methodSpeedText(perHour: Int?, basePerHour: Int, current: Boolean, 
 /** 초고속 예상 시간당 개수. 일반처럼 조건 때문에 글·댓글을 하나씩 더 열어 보면([halved]) 절반이다(서버도 같은 삭제 엔진). 가격을 모르면 null. */
 internal fun fastDeletionsPerHour(pricing: ProxyCleanerPricing?, halved: Boolean = false): Int? =
     pricing?.let { hourlyDeletionCount(it.deletionsPerSecond) }?.let { if (halved) it / 2 else it }
+
+/** 최근부터를 켠 초고속 작업의 예상 속도 배수. 2026-12-06 실측 없음, 첫 작업 실측으로 고칠 것. */
+internal const val FAST_NEWEST_FIRST_SPEED_FACTOR = 0.5
+
+/** 초고속 예상 속도·시간을 낼 가격표. 최근부터면 속도만 [FAST_NEWEST_FIRST_SPEED_FACTOR]배로 낮춘다(금액은 그대로). */
+internal fun ProxyCleanerPricing.forFastEstimate(newestFirst: Boolean): ProxyCleanerPricing =
+    if (newestFirst) copy(deletionsPerSecond = deletionsPerSecond * FAST_NEWEST_FIRST_SPEED_FACTOR) else this
 
 /**
  * 세 줄의 속도 배수. 지금 고른 방식과 상관없이 늘 일반 삭제를 ×1로 둔 배수를 보인다(사용자 2026-11-26: 초고속을 골라도 설명이 사라지지 않게).
@@ -344,14 +383,10 @@ fun DeleteMethodPicker(
     fastSpeed: String?,
     onPick: (DeleteMethod) -> Unit,
     modifier: Modifier = Modifier,
-    /** 초고속 줄 아래 작은 글(지금 초고속을 못 쓰는 이유). */
-    fastNote: String? = null,
     /** 초고속 금액 아래 작은 글("N개 부족"). */
     fastPriceNote: String? = null,
     /** 있으면 [fastPriceNote]가 누를 수 있는 파란 글("신청 이어서 ›")이고 누르면 이 일을 한다. */
     onFastPriceNote: (() -> Unit)? = null,
-    /** 지금 초고속을 못 쓴다(최근 글부터 삭제). 라디오·이름·금액을 흐리게, 바탕도 파랑 없이(아래 이유 글은 그대로). */
-    fastDimmed: Boolean = false,
     /** 2Captcha 키가 확인되지 않았다([twoCaptchaNeedsCheck]). 금액 자리에 "키 확인 ›". */
     twoCaptchaNeedsCheck: Boolean = false,
     /** 2Captcha 줄 금액([twoCaptchaPriceWon]). */
@@ -379,8 +414,8 @@ fun DeleteMethodPicker(
             if (fastPrice != null) MethodRow(uiColors, "초고속", current == DeleteMethod.FAST,
                 accent = !(quietSelected && current == DeleteMethod.FAST),
                 detail = detail(fastSpeed, "캡챠 자동", bold = true),
-                price = fastPrice, note = fastPriceNote, priceColor = uiColors.primary, footnote = fastNote,
-                dimmed = fastDimmed, noteWarning = onFastPriceNote == null, onNote = onFastPriceNote) { onPick(DeleteMethod.FAST) }
+                price = fastPrice, note = fastPriceNote, priceColor = uiColors.primary,
+                noteWarning = onFastPriceNote == null, onNote = onFastPriceNote) { onPick(DeleteMethod.FAST) }
             val twoCaptchaOn = current == DeleteMethod.TWO_CAPTCHA
             MethodRow(uiColors, "2Captcha", twoCaptchaOn, accent = false,
                 detail = detail(twoCaptchaSpeed, "캡챠 자동", bold = false),
@@ -402,69 +437,58 @@ private fun MethodRow(
     price: String,
     note: String?,
     priceColor: Color,
-    footnote: String? = null,
-    dimmed: Boolean = false,
     /** 금액 아래 작은 글이 경고("N개 부족")라 주황. */
     noteWarning: Boolean = false,
     /** 금액 아래 작은 글을 따로 누를 수 있다(파란 글, 줄 누르기와 따로). */
     onNote: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
-    // 못 쓰는 줄은 라디오·이름·설명·금액을 흐리게 한다(아래 이유 글은 그대로 읽히게).
-    val dim = if (dimmed) Modifier.alpha(0.4f) else Modifier
     val shape = RoundedCornerShape(12.dp)
     Surface(
         modifier = Modifier.fillMaxWidth()
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         shape = shape,
         // 고르지 않은 초고속 줄은 아주 옅은 파랑(고른 줄의 테두리가 먼저 보이게). 다크는 어두운 바탕에 묻혀 조금 진하게.
-        color = if (accent && !dimmed) uiColors.primary.copy(alpha = if (uiColors.card.luminance() < 0.5f) 0.07f else 0.04f)
+        color = if (accent) uiColors.primary.copy(alpha = if (uiColors.card.luminance() < 0.5f) 0.07f else 0.04f)
             .compositeOver(uiColors.card) else uiColors.card,
         // 선택 표시(진한 테두리·채운 라디오)는 실제로 고른 줄 하나에만. 초고속 줄은 고르지 않았으면 바탕·글씨만 파랗다.
         border = if (selected) BorderStroke(2.dp, uiColors.primary) else null
     ) {
-        Column {
-            // 라디오 가운데(20 + 12)·이름 시작(60)을 위 "무엇을 지울까요" 카드의 체크·이름과 같은 세로줄에 둔다.
-            Row(Modifier.heightIn(min = 52.dp).padding(start = 20.dp, end = 14.dp, top = 8.dp, bottom = if (footnote != null) 0.dp else 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                // 줄 전체가 버튼이라 라디오는 표시만 한다(onClick = null, 20dp 원).
-                RadioButton(selected = selected, onClick = null, modifier = dim,
-                    colors = RadioButtonDefaults.colors(selectedColor = uiColors.primary, unselectedColor = uiColors.textSecondary))
-                Column(Modifier.weight(1f).padding(start = 16.dp).then(dim)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                            color = if (accent) uiColors.primary else Color.Unspecified)
-                        if (selected) {
-                            Spacer(Modifier.width(6.dp))
-                            // 더보기 탭 배지와 같은 모양(연한 바탕 알약 + 같은 색 글자).
-                            Text("사용 중", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
-                                color = uiColors.primary, maxLines = 1,
-                                modifier = Modifier.background(uiColors.primary.copy(alpha = 0.1f), RoundedCornerShape(50))
-                                    .padding(horizontal = 6.dp, vertical = 1.dp))
-                        }
-                    }
-                    if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall,
-                        color = if (accent) uiColors.primary else uiColors.textSecondary)
-                }
-                Spacer(Modifier.width(8.dp))
-                Column(dim, horizontalAlignment = Alignment.End) {
-                    // "키 설정 ›"처럼 누르면 창이 열리는 글은 글자 버튼 모양, 금액은 줄 이름과 같은 크기.
-                    val action = price.endsWith("›")
-                    Text(price.keepWords(), style = if (action) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
-                        fontWeight = if (action) null else FontWeight.Bold, color = priceColor, textAlign = TextAlign.End)
-                    note?.let {
-                        // "N개 부족" 같은 긴 글은 360dp에서 낱말 단위로 두 줄까지 간다.
-                        Text(it.keepWords(), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End,
-                            color = when { onNote != null -> uiColors.primary; noteWarning -> uiColors.warningText; else -> uiColors.textSecondary },
-                            fontWeight = if (onNote != null) FontWeight.SemiBold else null,
-                            modifier = onNote?.let { Modifier.clickable(role = Role.Button, onClick = it).padding(vertical = 2.dp) } ?: Modifier)
+        // 라디오 가운데(20 + 12)·이름 시작(60)을 위 "무엇을 지울까요" 카드의 체크·이름과 같은 세로줄에 둔다.
+        Row(Modifier.heightIn(min = 52.dp).padding(start = 20.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            // 줄 전체가 버튼이라 라디오는 표시만 한다(onClick = null, 20dp 원).
+            RadioButton(selected = selected, onClick = null,
+                colors = RadioButtonDefaults.colors(selectedColor = uiColors.primary, unselectedColor = uiColors.textSecondary))
+            Column(Modifier.weight(1f).padding(start = 16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                        color = if (accent) uiColors.primary else Color.Unspecified)
+                    if (selected) {
+                        Spacer(Modifier.width(6.dp))
+                        // 더보기 탭 배지와 같은 모양(연한 바탕 알약 + 같은 색 글자).
+                        Text("사용 중", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
+                            color = uiColors.primary, maxLines = 1,
+                            modifier = Modifier.background(uiColors.primary.copy(alpha = 0.1f), RoundedCornerShape(50))
+                                .padding(horizontal = 6.dp, vertical = 1.dp))
                     }
                 }
+                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall,
+                    color = if (accent) uiColors.primary else uiColors.textSecondary)
             }
-            // 이름 줄과 같은 왼쪽(줄 시작 20 + 라디오 칸 24 + 16)에서 줄 끝까지 써서 360dp에서도 한 줄로 들어가게 한다.
-            footnote?.let {
-                Text(it.keepWords(), Modifier.padding(start = 60.dp, end = 14.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                // "키 설정 ›"처럼 누르면 창이 열리는 글은 글자 버튼 모양, 금액은 줄 이름과 같은 크기.
+                val action = price.endsWith("›")
+                Text(price.keepWords(), style = if (action) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
+                    fontWeight = if (action) null else FontWeight.Bold, color = priceColor, textAlign = TextAlign.End)
+                note?.let {
+                    // "N개 부족" 같은 긴 글은 360dp에서 낱말 단위로 두 줄까지 간다.
+                    Text(it.keepWords(), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End,
+                        color = when { onNote != null -> uiColors.primary; noteWarning -> uiColors.warningText; else -> uiColors.textSecondary },
+                        fontWeight = if (onNote != null) FontWeight.SemiBold else null,
+                        modifier = onNote?.let { Modifier.clickable(role = Role.Button, onClick = it).padding(vertical = 2.dp) } ?: Modifier)
+                }
             }
         }
     }

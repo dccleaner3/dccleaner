@@ -11,7 +11,6 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import com.dccleaner.app.MainActivity
 import com.dccleaner.app.R
 import com.dccleaner.app.model.formatWon
 import com.dccleaner.app.proxy.SupabaseProxyCleanerBackend
@@ -149,8 +148,10 @@ class ChargeWatchService : Service() {
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setOngoing(true)
         .setOnlyAlertOnce(true)
-        .setContentIntent(PendingIntent.getActivity(this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        // 누르면 충전 탭(신청 단계가 보이는 곳). 요청 번호는 이 알림 번호라 다른 알림의 PendingIntent를 덮어쓰지 않는다.
+        .setContentIntent(PendingIntent.getActivity(this, NOTIFICATION_ID,
+            DcCleanerNotifier.launcherIntent(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra(DcCleanerNotifier.EXTRA_OPEN_CHARGE, true),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         .build()
 

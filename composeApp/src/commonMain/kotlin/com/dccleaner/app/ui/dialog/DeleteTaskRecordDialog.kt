@@ -37,7 +37,7 @@ fun DeleteTaskRecordDialog(
             )
         },
         title = { Text((if (taskCount > 1) "작업 기록 ${taskCount}개를 모두 지울까요?" else "이 작업 기록을 지울까요?").keepWords()) },
-        text = { Text("이어서 할 수 없어요. 이미 지운 글은 그대로예요.".keepWords()) },
+        text = { Text("이어서 할 수 없어요.".keepWords()) },
         confirmButton = {
             Button(shape = RoundedCornerShape(12.dp),
                 onClick = onConfirm,

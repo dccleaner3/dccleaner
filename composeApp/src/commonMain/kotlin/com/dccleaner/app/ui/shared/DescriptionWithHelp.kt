@@ -29,7 +29,7 @@ fun DescriptionWithHelp(text: String, page: String, uiColors: UiColors, modifier
             append(text.keepWords())
             append(" ")
             withLink(LinkAnnotation.Url(helpPage(page), TextLinkStyles(SpanStyle(color = uiColors.primary, fontWeight = FontWeight.Medium)))) {
-                append("자세히")
+                append("자세히".keepWords())
             }
         },
         style = MaterialTheme.typography.bodyMedium,

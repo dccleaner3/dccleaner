@@ -279,15 +279,22 @@ class SupabaseProxyCleanerBackendTest {
     }
 
     @Test
-    fun newestFirstIsRejectedBeforeContactingServer(): Unit = runBlocking {
-        val backend = backend(MemoryStorage(token = "r0")) { 200 to session("r1") }
-
-        for (type in listOf("posting", "comment")) {
-            assertEquals("unsupported_newest_first", assertFailsWith<ProxyCleanerException> {
-                backend.startJob(type, config().copy(deleteNewestFirst = true), "a", "b")
-            }.code)
+    fun newestFirstIsSentForBothPhasesAndOldServerRejectionReadsAsCondition(): Unit = runBlocking {
+        // 최근부터를 아직 모르는 예전 서버는 unsupported_option으로 거절한다.
+        val backend = backend(MemoryStorage(token = "r0")) { request ->
+            if (request.url.encodedPath == "/auth/v1/token") 200 to session("r1")
+            else 400 to """{"code":"P0001","message":"unsupported_option"}"""
         }
-        assertTrue(requests.isEmpty())
+        val next = com.dccleaner.app.model.ProxyFollowUp("posting", emptyList(), false, 5, deleteNewestFirst = true)
+        val error = assertFailsWith<ProxyCleanerException> {
+            backend.startJob("comment", config().copy(deleteNewestFirst = true, followUp = next), "a", "b")
+        }
+        assertEquals("unsupported_option", error.code)
+        assertEquals("초고속 삭제에서 쓸 수 없는 조건이에요. 삭제 조건을 확인해 주세요.",
+            com.dccleaner.app.model.proxyCleanerErrorMessage(error.code))
+        val sent = Json.parseToJsonElement(Buffer().also { requests.last().body!!.writeTo(it) }.readUtf8()).jsonObject["p_config"]!!.jsonObject
+        assertEquals("true", sent["delete_newest_first"]?.jsonPrimitive?.content)
+        assertEquals("true", sent["follow_up"]!!.jsonObject["delete_newest_first"]?.jsonPrimitive?.content)
     }
 
     @Test

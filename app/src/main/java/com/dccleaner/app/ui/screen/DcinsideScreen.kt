@@ -17,7 +17,6 @@ import com.dccleaner.app.model.DeleteConditions
 import com.dccleaner.app.model.conditionLines
 import com.dccleaner.app.util.openLink
 import androidx.activity.compose.BackHandler
-import com.dccleaner.app.MainActivity
 import com.dccleaner.app.BuildConfig
 import com.dccleaner.app.model.*
 import com.dccleaner.app.model.dccleanerUiColors
@@ -28,6 +27,7 @@ import com.dccleaner.app.ranking.GalleryRankingService
 import com.dccleaner.app.service.ChargeReminder
 import com.dccleaner.app.service.ChargeWatchService
 import com.dccleaner.app.service.DcCleanerNotifier
+import com.dccleaner.app.service.DcCleanerService
 import com.dccleaner.app.service.ProxyJobWatcher
 import com.dccleaner.app.service.ServiceManager
 import com.dccleaner.app.storage.addSavedAccount
@@ -64,6 +64,7 @@ import com.dccleaner.app.ui.dialog.*
 import com.dccleaner.app.ui.guestbook.GuestbookTabContent
 import com.dccleaner.app.ui.ranking.clearGalleryRanking
 import com.dccleaner.app.ui.userposts.clearUserPostSearch
+import com.dccleaner.app.ui.recap.clearMyRecap
 import com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -138,6 +139,24 @@ fun DcinsideScreen(
     /** 캡챠 알림으로 들어오면 클리너 탭과 닫아 둔 캡챠 화면을 연다. */
     openCaptcha: Boolean = false,
     onOpenCaptchaConsumed: () -> Unit = {},
+    /** 방명록 결과 알림으로 들어오면 방명록 탭을 연다. */
+    openGuestbook: Boolean = false,
+    onOpenGuestbookConsumed: () -> Unit = {},
+    /** 초고속 삭제 결과 알림으로 들어오면(값: 작업 ID) 클리너 탭과 그 작업의 진행 창(결과)을 연다. 앱을 새로 켰으면 로그인해 작업을 읽은 뒤. */
+    openFastResult: String? = null,
+    onOpenFastResultConsumed: () -> Unit = {},
+    /**
+     * "이어서 삭제" 바로가기: 클리너 탭을 연다. 삭제 중이면 진행 화면, 로그인돼 있으면 클리너 탭의 이어하기 상자가 그 계정 작업을 보여 주고,
+     * 로그인 전이면 가장 최근에 멈춘 작업의 아이디를 로그인 칸에 채운다(비밀번호는 저장된 계정이면 저장 계정 줄로).
+     */
+    resumeLatest: Boolean = false,
+    onResumeLatestConsumed: () -> Unit = {},
+    /** "반고닉 글 찾기" 바로가기로 들어오면 그 화면을 연다(로그인 여부와 상관없이 탭만 바꾼다). */
+    openUserPosts: Boolean = false,
+    onOpenUserPostsConsumed: () -> Unit = {},
+    /** 내 디시 리캡 알림으로 들어오면 리캡 화면을 연다(로그인 전이면 로그인 화면이 먼저 보인다). */
+    openMyRecap: Boolean = false,
+    onOpenMyRecapConsumed: () -> Unit = {},
     /** 삭제·초고속 삭제·방명록·댓글 자동 정리·갤창랭킹·충전 확인이 시작될 때(권한을 처음 한 번 묻는다). */
     onWorkStarted: () -> Unit = {},
     isDarkTheme: Boolean = false,
@@ -189,6 +208,8 @@ fun DcinsideScreen(
     var savedAccounts by remember { mutableStateOf<List<SavedAccount>>(emptyList()) }
     var interruptedTasks by remember { mutableStateOf<List<DeleteTaskProgress>>(emptyList()) }
     var isLoggingOut by remember { mutableStateOf(false) }
+    // 다른 계정으로 로그인한 채 그 계정 아닌 작업의 알림을 누르면 띄우는 안내(그 작업 계정 이름).
+    var otherAccountTaskName by remember { mutableStateOf<String?>(null) }
     // 로그아웃을 시작하면 성공해 화면을 떠날 때까지 댓글 자동 정리를 다시 켜지 않는다(실패하면 다시 푼다).
     var logoutStarted by remember { mutableStateOf(false) }
     var isLoggingIn by remember { mutableStateOf(false) } // 로그인 중 상태
@@ -237,6 +258,8 @@ fun DcinsideScreen(
     var dateFilterEnabled by rememberSaveable { mutableStateOf(savedConditions.dateFilterEnabled) }
     var deleteNewestFirst by rememberSaveable { mutableStateOf(savedConditions.deleteNewestFirst) }
     var deleteQuestionPosts by rememberSaveable { mutableStateOf(false) }
+    // [deleteQuestionPosts]를 고른 계정(마지막으로 로그인한 계정).
+    var questionPostsAccount by rememberSaveable { mutableStateOf("") }
     var minPostAgeDaysToDelete by rememberSaveable { mutableStateOf(savedConditions.minPostAgeDaysToDelete) }
     var dateRecentOnly by rememberSaveable { mutableStateOf(savedConditions.dateRecentOnly) }
     fun applyDeleteConditions(c: DeleteConditions) {
@@ -414,7 +437,8 @@ fun DcinsideScreen(
 
     LaunchedEffect(loginInfo != null, commentCleanerRunning, logoutStarted) {
         // 로그아웃 중에 서비스가 멈추면 지울 세션으로 다시 켜지는 것을 막는다.
-        if (loginInfo != null && !commentCleanerRunning && !logoutStarted) {
+        // 예상 못 한 오류로 멈춘 것도 다시 켜지 않는다(PC처럼 멈춤으로 둔다, 곧바로 다시 켜면 같은 오류로 디시에 요청을 되풀이한다).
+        if (loginInfo != null && !commentCleanerRunning && !logoutStarted && CommentCleanerLog.state.value.stopReason == null) {
             val settings = loadSavedCommentMonitor(androidCommentMonitorStorage(appContext))
             if (settings.keywords.isNotEmpty()) {
                 serviceManager.startCommentCleaner(
@@ -576,10 +600,27 @@ fun DcinsideScreen(
 
     // 초고속 삭제가 도는 동안 백그라운드 확인을 걸어 두고, 앱이 먼저 끝난 걸 보면 초고속 삭제 화면을 보고 있지 않을 때만 알린다.
     val proxyJob = proxyCleaner.job
-    LaunchedEffect(proxyJob?.id, proxyJob?.status, proxyJob?.needsSettlement) {
+    // 계정을 바꾼 직후 남은 예전 계정의 작업은 새 계정 이름으로 걸지 않는다(그 작업은 예전 계정으로 이미 지켜보는 중).
+    val proxyJobOwned = proxyCleaner.jobForCurrentAccount
+    LaunchedEffect(proxyJob?.id, proxyJob?.status, proxyJob?.needsSettlement, proxyJobOwned) {
         val job = proxyJob ?: return@LaunchedEffect
-        if (job.isActive || job.needsSettlement) ProxyJobWatcher.watch(appContext, job.id, proxyCleaner.accountId)
+        if (job.isActive || job.needsSettlement) { if (proxyJobOwned) ProxyJobWatcher.watch(appContext, job.id, proxyCleaner.accountId) }
         else ProxyJobWatcher.finished(appContext, job, notify = true)
+    }
+
+    // 초고속 삭제의 삭제 제한 말머리 질문에 다 답하면 남은 질문 알림을 지운다(일반 삭제 질문이 남았으면 그대로, 그쪽은 서비스가 지운다).
+    val proxyRestrictedWaiting = proxyCleaner.restrictedPending.isNotEmpty()
+    var proxyRestrictedSeen by remember { mutableStateOf(false) }
+    LaunchedEffect(proxyRestrictedWaiting) {
+        if (proxyRestrictedWaiting) proxyRestrictedSeen = true
+        else {
+            // 앱을 보는 중 답했으면 떠날 때 보내려던 알림도 지운다.
+            ScreenInView.cancelWhenHidden(ProxyJobWatcher.PROXY_RESTRICTED_NOTICE)
+            if (proxyRestrictedSeen && restrictedPending.isEmpty()) {
+                proxyRestrictedSeen = false
+                DcCleanerNotifier(appContext).cancelRestrictedNotification()
+            }
+        }
     }
 
     LaunchedEffect(serviceGuestbookIsSending) {
@@ -646,7 +687,7 @@ fun DcinsideScreen(
         val lifecycle = lifecycleOwner.lifecycle
         val observer = LifecycleEventObserver { _, event ->
             // 앱이 맨 앞일 때만 화면을 보고 있다(알림을 줄일 때 쓴다). 화면을 다시 그리지 않아도 바로 바뀌게 여기서 쓴다.
-            ScreenInView.foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            ScreenInView.setForeground(lifecycle, lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     serviceManager.setUiObservationEnabled(true)
@@ -657,7 +698,7 @@ fun DcinsideScreen(
             }
         }
         lifecycle.addObserver(observer)
-        ScreenInView.foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        ScreenInView.setForeground(lifecycle, lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         serviceManager.setUiObservationEnabled(
             lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         )
@@ -667,7 +708,7 @@ fun DcinsideScreen(
         serviceManager.bindService()
         onDispose {
             lifecycle.removeObserver(observer)
-            ScreenInView.foreground = false
+            ScreenInView.setForeground(lifecycle, false)
             serviceManager.unbindService()
         }
     }
@@ -686,7 +727,7 @@ fun DcinsideScreen(
         }
     }
 
-    // 갤창랭킹 알림을 누르고 들어오면 진행 상황·결과가 있는 갤창랭킹 화면을 연다(로그인 전이면 로그인 뒤 그 화면이 보인다).
+    // 갤창랭킹 알림을 누르고 들어오면 진행 상황·결과가 있는 갤창랭킹 화면을 연다(로그인 전이어도 바로 보인다).
     LaunchedEffect(openGalleryRanking) {
         if (openGalleryRanking) {
             selectedTab = RANKING_TAB
@@ -697,6 +738,29 @@ fun DcinsideScreen(
         if (openCleaner) {
             selectedTab = 0
             onOpenCleanerConsumed()
+        }
+    }
+    LaunchedEffect(resumeLatest) {
+        if (!resumeLatest) return@LaunchedEffect
+        selectedTab = 0
+        when {
+            isServiceDeleting -> showDeleteProgressDialog = true
+            loginInfo == null -> withContext(session.storageDispatcher) {
+                deleteTaskStore.getAll().firstOrNull { it.state != DeleteTaskState.RUNNING && it.state.isEligibleForResume() }
+            }?.let { id = it.loginId }
+        }
+        onResumeLatestConsumed()
+    }
+    LaunchedEffect(openMyRecap) {
+        if (openMyRecap) {
+            selectedTab = RECAP_TAB
+            onOpenMyRecapConsumed()
+        }
+    }
+    LaunchedEffect(openUserPosts) {
+        if (openUserPosts) {
+            selectedTab = USER_POSTS_TAB
+            onOpenUserPostsConsumed()
         }
     }
     var captchaOpenRequest by remember { mutableIntStateOf(0) }
@@ -719,19 +783,55 @@ fun DcinsideScreen(
             onOpenCommentCleanerConsumed()
         }
     }
+    LaunchedEffect(openGuestbook) {
+        if (openGuestbook) {
+            selectedTab = GUESTBOOK_TAB
+            onOpenGuestbookConsumed()
+        }
+    }
+    LaunchedEffect(openFastResult) {
+        openFastResult?.let {
+            selectedTab = 0
+            proxyCleaner.requestJobResult(it)
+            onOpenFastResultConsumed()
+        }
+    }
+    // 로그인 직후 작업을 다 읽은 뒤(앱을 새로 켜 알림으로 들어온 경우) 요청한 결과 창을 연다.
+    LaunchedEffect(proxyCleaner.jobResultRequest, proxyCleaner.accountId, proxyCleaner.isRefreshing,
+        proxyCleaner.checkedAccountId, proxyCleaner.job?.id) { proxyCleaner.openRequestedJobResult() }
     val rankingRunning = com.dccleaner.app.ranking.GalleryRankingRunner.state.collectAsStateWithLifecycle().value is
         com.dccleaner.app.ranking.GalleryRankingState.Running
+    val recapRunning = com.dccleaner.app.recap.MyRecapRunner.state.collectAsStateWithLifecycle().value is
+        com.dccleaner.app.recap.MyRecapState.Loading
     val working = isServiceDeleting || serviceGuestbookIsSending || commentCleanerRunning ||
-        proxyCleaner.job?.isActive == true || rankingRunning
+        proxyCleaner.job?.isActive == true || rankingRunning || recapRunning
     LaunchedEffect(working) { if (working) onWorkStarted() }
 
     LaunchedEffect(resumeTaskId) {
         // 이어하기 상자는 클리너 탭에만 있으니, 알림에서 이어하기로 들어오면 클리너 탭을 연다.
         if (resumeTaskId != null) selectedTab = 0
-        withContext(session.storageDispatcher) { resumeTaskId?.let(deleteTaskStore::get) }?.let { task ->
-            id = task.loginId
-            pw = ""
+        val task = withContext(session.storageDispatcher) { resumeTaskId?.let(deleteTaskStore::get) } ?: return@LaunchedEffect
+        // 저장된 계정은 앱을 새로 켠 직후 아직 안 읽었을 수 있어 여기서 다시 읽는다.
+        val accounts = withContext(session.storageDispatcher) { getSavedAccounts(appContext) } ?: savedAccounts
+        when (val open = resumeTaskOpen(task.loginId, cleaner.getUserId().takeIf { loginInfo != null }, accounts, id, pw, isLoggingIn)) {
+            is ResumeTaskOpen.FillLogin -> {
+                id = open.id
+                pw = open.password
+            }
+            ResumeTaskOpen.LeaveLogin -> Unit
+            is ResumeTaskOpen.OtherAccount -> {
+                otherAccountTaskName = open.name
+                onResumeTaskConsumed()
+            }
         }
+    }
+    otherAccountTaskName?.let { name ->
+        AlertDialog(
+            onDismissRequest = { otherAccountTaskName = null },
+            title = { Text("다른 계정 작업이에요") },
+            text = { Text("$name 계정으로 로그인하면 이어서 할 수 있어요.") },
+            confirmButton = { TextButton(onClick = { otherAccountTaskName = null }) { Text("닫기", color = uiColors.primary) } }
+        )
     }
 
     // 앱 안 업데이트. 안드로이드는 새 APK를 브라우저로 받게 넘긴다(설치 권한 없이). 삭제·방명록·갤창랭킹 수집 중에는
@@ -958,7 +1058,7 @@ fun DcinsideScreen(
         deleteTaskToRemove = deleteTaskToRemove,
         isCheckingDeletionSession = isCheckingDeletionSession,
         showDeleteConfirmDialog = showDeleteConfirmDialog,
-        resumingInStartDialog = resumeTaskPending != null,
+        resumingTaskId = resumeTaskPending?.id,
         activeFilters = deleteConditions.conditionLines(deleteType, deleteQuestionPosts),
         deleteBoth = deleteBoth,
         noDeleteTarget = noDeleteTarget,
@@ -1009,6 +1109,7 @@ fun DcinsideScreen(
         if (!resumed) return@LaunchedEffect
         when (selectedTab) {
             RANKING_TAB -> GalleryRankingService.cancelResultNotification(appContext)
+            RECAP_TAB -> com.dccleaner.app.recap.MyRecapService.cancelResultNotification(appContext)
             3 -> DcCleanerNotifier(appContext).cancelChargeNotification()
             COMMENT_CLEANER_TAB -> DcCleanerNotifier(appContext).cancelCommentCleanerFailingNotification()
         }
@@ -1016,11 +1117,13 @@ fun DcinsideScreen(
 
     // 갤러리 목록을 못 받았을 때 클리너 탭의 "다시 불러오기"가 쓴다.
     // 댓글 자동 정리·방명록 등은 더보기 안의 화면이라 뒤로 가기를 누르면 더보기로 돌아간다.
+    // 로그인 전에 연 갤창랭킹·반고닉 글 찾기는 로그인 화면으로 돌아간다(입력하던 아이디는 그대로).
     // 다른 계정의 삭제가 돌아 "삭제 작업" 화면만 보일 때는 뒤의 탭을 바꾸지 않는다(PC와 같다).
     val deleteBlocksScreen = deleteUiActive && (loginInfo == null ||
         (serviceTaskLoginId.isNotBlank() && !serviceTaskLoginId.equals(loginInfo?.userId, ignoreCase = true)))
-    BackHandler(enabled = loginInfo != null && !deleteBlocksScreen && selectedTab in MORE_SUBPAGES) {
-        selectedTab = MORE_TAB
+    val backTarget = backTab(loginInfo != null, deleteBlocksScreen, selectedTab)
+    BackHandler(enabled = backTarget != null) {
+        backTarget?.let { selectedTab = it }
     }
 
     /** 삭제 시작 창을 연다(검사·세션 확인 포함). [resume]이면 이어하기로 연 창이다. */
@@ -1088,6 +1191,7 @@ fun DcinsideScreen(
         loading = galleryListLoading || isLoggingIn,
         reload = { requestUserDataRefresh() }
     )) {
+    PublishShownDeleteProgress(screenState)
     DccleanerScreenContent(
         state = screenState,
         actions = DccleanerScreenActions(
@@ -1117,6 +1221,9 @@ fun DcinsideScreen(
                     }
                     // 내 정보는 한 번만 읽어 화면과 저장할 계정 이름에 같이 쓴다.
                     val userInfo = cleaner.refreshUserInfo(loginInfo)
+                    // 지난번과 다른 계정으로 로그인하면(세션 만료 뒤 등) 삭제 제한 말머리 글도 지우기를 끈다. 같은 계정이면 고른 그대로 둔다.
+                    if (!cleaner.getUserId().equals(questionPostsAccount, ignoreCase = true)) deleteQuestionPosts = false
+                    questionPostsAccount = cleaner.getUserId()
                     if (saveLogin && id.isNotBlank() && pw.isNotBlank()) {
                         val updatedAccounts = withContext(session.storageDispatcher) {
                             addSavedAccount(appContext, SavedAccount(id, pw, userInfo.nickname))
@@ -1131,12 +1238,13 @@ fun DcinsideScreen(
                     sessionExpired = false
                     CommentCleanerLog.useAccount(cleaner.getUserId())
                     interruptedTasks = withContext(session.storageDispatcher) { deleteTaskStore.getForLogin(cleaner.getUserId()) }
-                    val posting = cleaner.getGallList("posting")
+                    // 로그인 직후 목록을 잠깐 못 받으면(500 등) 빈 목록으로 두지 않고 한 번 더 받는다.
+                    val posting = cleaner.getGallList("posting").let { if (it is GallListResult.Blocked) { delay(2_000); cleaner.getGallList("posting") } else it }
                     if (posting is GallListResult.SessionExpired) {
                         handleExpiredGallListSession()
                         return@launch
                     }
-                    val comment = cleaner.getGallList("comment")
+                    val comment = cleaner.getGallList("comment").let { if (it is GallListResult.Blocked) { delay(2_000); cleaner.getGallList("comment") } else it }
                     if (comment is GallListResult.SessionExpired) {
                         handleExpiredGallListSession()
                         return@launch
@@ -1160,12 +1268,13 @@ fun DcinsideScreen(
                         suspendCancellableCoroutine<Unit> { continuation ->
                             CookieManager.getInstance().removeAllCookies { continuation.resume(Unit) }
                         }
-                        // 로그아웃에 성공했을 때만 만들던 갤창랭킹·찾던 글과 결과를 지운다(실패하면 그대로 둔다).
+                        // 로그아웃에 성공했을 때만 만들던 갤창랭킹·찾던 글·리캡과 결과를 지운다(실패하면 그대로 둔다).
                         clearGalleryRanking()
                         clearUserPostSearch()
+                        clearMyRecap()
                         CommentCleanerLog.useAccount(null)
                         val activity = context as Activity
-                        activity.startActivity(Intent(activity, MainActivity::class.java))
+                        activity.startActivity(DcCleanerNotifier.launcherIntent(activity))
                         activity.finish()
                     } catch (error: CancellationException) {
                         throw error
@@ -1237,6 +1346,15 @@ fun DcinsideScreen(
                 }
             },
             onDeleteTask = { deleteTaskToRemove = it },
+            onDiscardTaskRecord = { taskId ->
+                // 초고속이 시작돼 필요 없어진 기록이라 묻지 않는다. 지우지 못하면 카드가 남을 뿐이다(직접 지울 수 있다).
+                coroutine.launch {
+                    if (withContext(session.storageDispatcher) { deleteTaskStore.remove(taskId) }) {
+                        interruptedTasks = withContext(session.storageDispatcher) { deleteTaskStore.getForLogin(cleaner.getUserId()) }
+                        if (resumeTaskId == taskId) onResumeTaskConsumed()
+                    }
+                }
+            },
             onDeleteAllTasks = {
                 if (!isServiceDeleting && !isDeleting && restoringTaskId == null) {
                     val taskIds = interruptedTasks.map { it.id }
@@ -1279,8 +1397,8 @@ fun DcinsideScreen(
             },
             onChargeDialogShown = { ScreenInView.chargeDialogShown = it },
             onStopForProxyHandOff = {
-                serviceManager.stopForHandOff().also { stopped ->
-                    if (stopped) {
+                serviceManager.stopForHandOff().also { stoppedTaskId ->
+                    if (stoppedTaskId != null) {
                         // 이어하기로 복원한 선택에는 이미 다 지워 목록에서 빠진 갤러리가 남을 수 있어, 시작 창을 열기 전에 거른다.
                         selectedGallList = DeleteTaskStartValidator.retainAvailableSelection(selectedGallList, gallListOf(deleteType))
                         otherSelectedGallList = otherSelectedGallList?.let {
@@ -1629,4 +1747,35 @@ fun DcinsideScreen(
 
 }
 
-private const val RELEASE_PAGE_URL = "https://github.com/dccleaner3/dccleaner/releases/latest"
+private const val RELEASE_PAGE_URL = "https://github.com/dccleaner3/dccleaner/releases"
+
+/** 멈춘 삭제 알림을 눌렀을 때 할 일. */
+internal sealed interface ResumeTaskOpen {
+    /** 로그아웃 상태: 그 작업 계정으로 로그인 칸을 채운다. */
+    data class FillLogin(val id: String, val password: String) : ResumeTaskOpen {
+        override fun toString() = "FillLogin(id=$id, password=${if (password.isEmpty()) "" else "***"})"
+    }
+    /** 로그인 칸·로그인을 그대로 둔다(같은 계정이면 그 작업 카드에 초점, 로그인 요청 중이면 칸을 바꾸지 않음). */
+    data object LeaveLogin : ResumeTaskOpen
+    /** 다른 계정으로 로그인 중: 로그인은 건드리지 않고 안내만. [name]은 저장된 계정의 닉네임, 없으면 아이디. */
+    data class OtherAccount(val name: String) : ResumeTaskOpen
+}
+
+/**
+ * [loggedInId]는 로그인 중인 아이디(로그아웃이면 null). 로그아웃 상태면 비밀번호는 저장된 계정 것을 채우고, 저장된 게 없으면
+ * 칸의 아이디([currentId])가 작업 아이디와 같을 때만 지금 비밀번호를 두고 아니면 비운다(다른 계정 비밀번호가 남지 않게).
+ * 로그인 요청 중([loggingIn])이면 칸을 바꾸지 않는다(보내는 중인 아이디·비밀번호와 저장 계정이 섞이지 않게).
+ */
+internal fun resumeTaskOpen(
+    taskLoginId: String, loggedInId: String?, savedAccounts: List<SavedAccount>,
+    currentId: String, currentPassword: String, loggingIn: Boolean
+): ResumeTaskOpen {
+    val saved = savedAccounts.firstOrNull { it.id.equals(taskLoginId, ignoreCase = true) }
+    return when {
+        loggedInId.isNullOrBlank() && loggingIn -> ResumeTaskOpen.LeaveLogin
+        loggedInId.isNullOrBlank() -> ResumeTaskOpen.FillLogin(taskLoginId,
+            saved?.password ?: currentPassword.takeIf { currentId.equals(taskLoginId, ignoreCase = true) }.orEmpty())
+        loggedInId.equals(taskLoginId, ignoreCase = true) -> ResumeTaskOpen.LeaveLogin
+        else -> ResumeTaskOpen.OtherAccount(saved?.nickname?.takeIf(String::isNotBlank) ?: taskLoginId)
+    }
+}

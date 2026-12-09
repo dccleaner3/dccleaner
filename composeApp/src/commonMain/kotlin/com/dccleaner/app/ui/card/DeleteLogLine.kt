@@ -25,6 +25,8 @@ import com.dccleaner.app.model.deleteLogDisplayText
 import com.dccleaner.app.model.isDeleteProgressLog
 import com.dccleaner.app.model.isGuestbookRunLogCompletion
 import com.dccleaner.app.model.isGuestbookRunLogStart
+import com.dccleaner.app.model.isDeleteProblemLog
+import com.dccleaner.app.ui.dialog.keepWords
 import kotlinx.coroutines.delay
 
 // Bit positions follow the six-dot Braille layout:
@@ -48,7 +50,9 @@ internal fun DeleteLogLine(
 ) {
     val maxLines = if (singleLine) 1 else Int.MAX_VALUE
     val style = if (singleLine) MaterialTheme.typography.bodySmall.tabularNums else MaterialTheme.typography.bodySmall
-    val displayText = log.deleteLogDisplayText()
+    // 펼친 로그는 줄을 띄어쓰기에서만 바꾼다("남김 3 / 개)"처럼 숫자·낱말 가운데서 끊기지 않게).
+    val displayText = log.deleteLogDisplayText().let { if (singleLine) it else it.keepWords() }
+    @Suppress("NAME_SHADOWING") val color = if (log.isDeleteProblemLog()) MaterialTheme.colorScheme.error else color
     val isActiveProgress = showProgress && log.isDeleteProgressLog()
 
     Row(
@@ -71,7 +75,7 @@ internal fun DeleteLogLine(
                 displayText.substring(timestampEnd + 2)
             } else {
                 displayText
-            }.removePrefix("🗑️ ")
+            }
 
             if (timestamp.isNotEmpty()) {
                 Text(

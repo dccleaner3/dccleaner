@@ -94,7 +94,7 @@ class ProxyCleanerTest {
         assertTrue(marked.last().isDeleteProgressLog())
         assertTrue(!marked.first().isDeleteProgressLog())
         assertTrue(!marked[1].isDeleteProgressLog())
-        assertEquals("[10:00:10] 🗑️ 20/100 (20%)", marked.last().deleteLogDisplayText())
+        assertEquals("[10:00:10] 20/100 (20%)", marked.last().deleteLogDisplayText())
         assertEquals(marked, marked.withDeleteProgressMarked())
     }
 
@@ -184,10 +184,13 @@ class ProxyCleanerTest {
         listOf(
             "작업 준비 중", "로그인 중", "갤러리 목록 확인 중", "삭제 진행 중", "캡챠 해결 중", "삭제 완료",
             "작업을 잠시 멈췄습니다.", "로그인에 실패했습니다. 아이디와 비밀번호를 확인해 주세요.",
-            "삭제 응답을 확인하고 있습니다. 사용자 코드와 함께 문의해 주세요.", PROXY_BALANCE_EXHAUSTED_MESSAGE,
+            PROXY_BALANCE_EXHAUSTED_MESSAGE,
             "이 정규식으로는 지울 수 없어요. 앱에서 정규식을 고친 뒤 다시 시작해 주세요.", "로그인 서버 연결이 불안정합니다. 잠시 후 다시 시도해 주세요.",
             "결제 확인 전까지 작업을 멈췄습니다."
         ).forEach { assertEquals(it, proxyJobMessage(it)) }
+        // 서버는 예전 이름으로 보내고, 화면은 지금 이름(문의용 내 번호)으로 보인다.
+        assertEquals("삭제 응답을 확인하고 있습니다. 문의용 내 번호와 함께 문의해 주세요.",
+            proxyJobMessage("삭제 응답을 확인하고 있습니다. 사용자 코드와 함께 문의해 주세요."))
         assertEquals(
             "정규식을 쓸 수 없어요. 200자 이하로, 아무 글자 없이도 맞지 않게 바꿔 주세요.",
             proxyJobMessage("invalid_regex_filter", error = true)

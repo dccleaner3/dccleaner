@@ -118,6 +118,10 @@ class ScreenTextTest {
     @Test fun cleanerBandShowsPercentAndDeletedCount() {
         assertEquals("초고속 삭제 42% · 1,234개 지움 ›", proxyBandText(job(status = "running", progress = 0.42f, deleted = 1_234)))
         assertEquals("초고속 삭제 대기 중 ›", proxyBandText(job(status = "queued")))
+        // 중단 뒤 정산을 기다리면 3줄·시작 버튼과 같게 "마무리 중".
+        assertEquals("초고속 삭제 마무리 중 ›", proxyBandText(job(status = "cancelled", consumed = null)))
+        // 중단을 요청해 러너가 멈추는 중이면 진행 창 제목과 같은 "중단하는 중".
+        assertEquals("초고속 삭제 중단하는 중 ›", proxyBandText(job(status = "running").copy(cancelRequested = true)))
     }
 
     @Test fun ledgerLabelsAndLongDurations() {

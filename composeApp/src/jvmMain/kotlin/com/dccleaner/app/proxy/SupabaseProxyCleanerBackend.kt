@@ -200,7 +200,6 @@ class SupabaseProxyCleanerBackend(
 
     override suspend fun startJob(deleteType: String, config: ProxyJobConfig, userId: String, password: String): String {
         require(deleteType == "posting" || deleteType == "comment")
-        if (config.deleteNewestFirst) throw ProxyCleanerException("unsupported_newest_first")
         if (config.followUp != null && config.followUp.deleteType !in setOf("posting", "comment") - deleteType) {
             throw ProxyCleanerException("invalid_config")
         }

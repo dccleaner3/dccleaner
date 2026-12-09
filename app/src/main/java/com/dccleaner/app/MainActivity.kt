@@ -25,6 +25,7 @@ import com.dccleaner.app.service.DcCleanerNotifier
 import com.dccleaner.app.storage.getSavedDarkTheme
 import com.dccleaner.app.storage.saveDarkTheme
 import com.dccleaner.app.ranking.EXTRA_OPEN_GALLERY_RANKING
+import com.dccleaner.app.recap.EXTRA_OPEN_MY_RECAP
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -33,13 +34,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** "이어서 삭제" 바로가기. 이어 갈 작업이 있으면 알림의 이어하기처럼 그 작업을, 없으면 클리너 탭을 연다. */
+        const val EXTRA_SHORTCUT_RESUME_DELETE = "shortcut_resume_delete"
+        /** "반고닉 글 찾기" 바로가기. */
+        const val EXTRA_OPEN_USER_POSTS = "open_user_posts"
+    }
+
     private var resumeTaskId by mutableStateOf<String?>(null)
     private var openCleaner by mutableStateOf(false)
     private var openCharge by mutableStateOf(false)
     private var openCaptcha by mutableStateOf(false)
     private var openCommentCleaner by mutableStateOf(false)
+    private var openGuestbook by mutableStateOf(false)
+    /** 초고속 삭제 결과 알림으로 들어왔으면 그 작업 ID(진행 창을 연다). */
+    private var openFastResult by mutableStateOf<String?>(null)
     /** 갤창랭킹 알림으로 들어왔으면 갤창랭킹 화면을 연다. */
     private var openGalleryRanking by mutableStateOf(false)
+    private var openUserPosts by mutableStateOf(false)
+    /** 내 디시 리캡 알림으로 들어왔으면 리캡 화면을 연다. */
+    private var openMyRecap by mutableStateOf(false)
+    private var resumeLatest by mutableStateOf(false)
     
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -53,14 +68,19 @@ class MainActivity : ComponentActivity() {
     
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        resumeTaskId = intent.getStringExtra(DcCleanerNotifier.EXTRA_RESUME_TASK_ID)
         // 프로세스가 죽은 뒤 복원되거나 최근 앱 목록에서 다시 열 때는 처음 인텐트의 표시를 다시 읽지 않는다(사용자가 보던 탭을 지킨다).
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            resumeTaskId = intent.getStringExtra(DcCleanerNotifier.EXTRA_RESUME_TASK_ID)
             openGalleryRanking = intent.getBooleanExtra(EXTRA_OPEN_GALLERY_RANKING, false)
             openCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CLEANER, false)
             openCommentCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_COMMENT_CLEANER, false)
             openCharge = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CHARGE, false)
             openCaptcha = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CAPTCHA, false)
+            openGuestbook = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_GUESTBOOK, false)
+            openFastResult = intent.getStringExtra(DcCleanerNotifier.EXTRA_OPEN_FAST_RESULT)
+            openUserPosts = intent.getBooleanExtra(EXTRA_OPEN_USER_POSTS, false)
+            openMyRecap = intent.getBooleanExtra(EXTRA_OPEN_MY_RECAP, false)
+            resumeLatest = intent.getBooleanExtra(EXTRA_SHORTCUT_RESUME_DELETE, false)
         }
         enableEdgeToEdge()
 
@@ -114,6 +134,31 @@ class MainActivity : ComponentActivity() {
                             openCaptcha = false
                             intent.removeExtra(DcCleanerNotifier.EXTRA_OPEN_CAPTCHA)
                         },
+                        openGuestbook = openGuestbook,
+                        onOpenGuestbookConsumed = {
+                            openGuestbook = false
+                            intent.removeExtra(DcCleanerNotifier.EXTRA_OPEN_GUESTBOOK)
+                        },
+                        openFastResult = openFastResult,
+                        onOpenFastResultConsumed = {
+                            openFastResult = null
+                            intent.removeExtra(DcCleanerNotifier.EXTRA_OPEN_FAST_RESULT)
+                        },
+                        resumeLatest = resumeLatest,
+                        onResumeLatestConsumed = {
+                            resumeLatest = false
+                            intent.removeExtra(EXTRA_SHORTCUT_RESUME_DELETE)
+                        },
+                        openUserPosts = openUserPosts,
+                        onOpenUserPostsConsumed = {
+                            openUserPosts = false
+                            intent.removeExtra(EXTRA_OPEN_USER_POSTS)
+                        },
+                        openMyRecap = openMyRecap,
+                        onOpenMyRecapConsumed = {
+                            openMyRecap = false
+                            intent.removeExtra(EXTRA_OPEN_MY_RECAP)
+                        },
                         onWorkStarted = ::askPermissionsOnce,
                         isDarkTheme = darkTheme,
                         onDarkThemeChange = { enabled ->
@@ -135,6 +180,11 @@ class MainActivity : ComponentActivity() {
         openCommentCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_COMMENT_CLEANER, false)
         openCharge = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CHARGE, false)
         openCaptcha = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CAPTCHA, false)
+        openGuestbook = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_GUESTBOOK, false)
+        openFastResult = intent.getStringExtra(DcCleanerNotifier.EXTRA_OPEN_FAST_RESULT)
+        openUserPosts = intent.getBooleanExtra(EXTRA_OPEN_USER_POSTS, false)
+        openMyRecap = intent.getBooleanExtra(EXTRA_OPEN_MY_RECAP, false)
+        resumeLatest = intent.getBooleanExtra(EXTRA_SHORTCUT_RESUME_DELETE, false)
     }
 
     /**

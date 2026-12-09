@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.ui.proxy.UltraButton
+import com.dccleaner.app.ui.shared.PinnedBottomBar
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.selection.toggleable
@@ -44,12 +45,17 @@ fun DeleteStartControls(
     startLabel: String = "삭제 시작",
     startEnabled: Boolean = true,
     /** 초고속 삭제 버튼 글자. 함께 지울 때는 함께 지운다고 보여 준다. */
-    ultraLabel: String = "초고속 삭제 시작"
+    ultraLabel: String = "초고속 삭제 시작",
+    /** 시작 대신 쓰는 초고속 버튼(글자, 누르면 할 일). 초고속이 돌면 진행 화면 열기, 잔고를 모르면 다시 확인. null이면 평소 시작 버튼. */
+    startOverride: Pair<String, () -> Unit>? = null
 ) {
-    if (runOnServer) {
-        UltraButton(if (startEnabled) ultraLabel else startLabel, onShowDeleteDialog, Modifier.fillMaxWidth(), enabled = startEnabled)
-    } else {
-        DeleteStartButton(primaryColor = uiColors.primary, onShowDeleteDialog = onShowDeleteDialog, label = startLabel, enabled = startEnabled)
+    // 시작 버튼은 작은 화면에서도 스크롤 없이 보이게 탭 바 위에 고정한다. 방명록 체크는 고정 영역을 얇게 두려고 본문 끝에 남긴다.
+    PinnedBottomBar {
+        if (startOverride != null) UltraButton(startOverride.first, startOverride.second, Modifier.fillMaxWidth())
+        else if (runOnServer) UltraButton(if (startEnabled) ultraLabel else startLabel, onShowDeleteDialog, Modifier.fillMaxWidth(), enabled = startEnabled)
+        else DeleteStartButton(primaryColor = uiColors.primary, onShowDeleteDialog = onShowDeleteDialog, label = startLabel, enabled = startEnabled)
+    }
+    if (!runOnServer && startOverride == null) {
         // 초고속 삭제는 방명록에 남기지 않으므로 이 줄을 숨긴다. 줄 전체가 체크 상자 하나다.
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -66,7 +72,7 @@ fun DeleteStartControls(
 }
 
 @Composable
-fun DeleteStartButton(
+private fun DeleteStartButton(
     primaryColor: androidx.compose.ui.graphics.Color,
     onShowDeleteDialog: () -> Unit,
     label: String = "삭제 시작",

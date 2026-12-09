@@ -38,6 +38,11 @@ class RecentDaysStopTest {
         assertEquals(3, pageToRereadAfterShrink(3, 3, 0))
         assertEquals(3, pageToRereadAfterShrink(3, 3, -2))
         assertEquals(1, pageToRereadAfterShrink(2, 3, 99))
+        // 끝 쪽부터 읽다 3쪽에서 2개가 늘었으면 4쪽부터, 5개가 늘었으면 5쪽부터 다시. 안 늘면 그대로.
+        assertEquals(4, pageToRereadAfterGrowth(3, 3, 2))
+        assertEquals(5, pageToRereadAfterGrowth(3, 3, 5))
+        assertEquals(3, pageToRereadAfterGrowth(3, 3, 0))
+        assertEquals(3, pageToRereadAfterGrowth(3, 3, -1))
     }
 
     /**
@@ -227,7 +232,22 @@ class RecentDaysStopTest {
             controller.startRecent("comment", false)
             awaitStopped(controller)
             assertTrue(controller.isCompleted.value)
-            assertEquals((recent - "100").sorted(), fake.deletes.sorted(), "${fake.pages}")
+            // 다시 읽은 쪽은 앞서 읽은 것과 합쳐 저장한다(덮으면 앞 쪽으로 빠져나간 글을 잃는다). 그래서 이미 지워진 100도 한 번 지워 본다.
+            assertEquals((recent - "100").sorted(), (fake.deletes - "100").sorted(), "${fake.pages}")
+            assertEquals(fake.deletes.size, fake.deletes.toSet().size)
+        } finally { controller.close() }
+    }
+    @Test fun shrinkAfterTwoPagesDoesNotLoseTheBoundaryPost() = runBlocking {
+        val fake = FakeGallog(items())
+        var removed = false
+        // 1·2쪽(100~95)을 읽은 뒤 100이 지워진다. 2쪽만 다시 읽고 덮으면 1쪽 끝으로 옮겨 간 97을 잃는다.
+        fake.onList = { page -> if (page == 3 && !removed) { removed = true; synchronized(this) { live.remove("100") } }; true }
+        val controller = controllerFor(fake)
+        try {
+            controller.startRecent("comment", false)
+            awaitStopped(controller)
+            assertTrue(controller.isCompleted.value)
+            assertEquals((recent - "100").sorted(), (fake.deletes - "100").sorted(), "${fake.pages}")
             assertEquals(fake.deletes.size, fake.deletes.toSet().size)
         } finally { controller.close() }
     }

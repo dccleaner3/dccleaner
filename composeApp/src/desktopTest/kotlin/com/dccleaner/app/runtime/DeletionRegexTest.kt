@@ -22,6 +22,24 @@ class DeletionRegexTest {
         kotlin.test.assertEquals("댓글 내용 정규식의 반복이 너무 많아요. 더 짧게 바꿔 주세요.", error("(a{100}){100}", "댓글 내용"))
     }
 
+    /** 끝 `/꼬리`가 설정인지 글자인지 애매하면 시작을 막는다(저장된 옛 식도 시작 때 이 검사를 탄다). 허용 꼬리·슬래시 없음은 그대로. */
+    @Test
+    fun blocksAmbiguousSlashTail() {
+        kotlin.test.assertEquals(
+            "글 제목 정규식 끝의 ‘/view’ 부분이 설정인지 글자인지 애매해요. 지금처럼 지우려면 ‘/board/i’, 글자 그대로 찾으려면 ‘board/view’처럼 써\u00A0주세요.",
+            error("/board/view"))
+        kotlin.test.assertEquals(
+            "댓글 내용 정규식 끝의 ‘/x’ 부분이 설정인지 글자인지 애매해요. 지금처럼 지우려면 ‘/공지|일기/’, 글자 그대로 찾으려면 ‘공지|일기/x’처럼 써\u00A0주세요.",
+            error("/공지|일기/x", "댓글 내용"))
+        kotlin.test.assertTrue("‘/d’" in error("/a/d")!!)
+        // 고친 예는 식 전체로 보이되, 길면 앞을 줄인다.
+        error("/" + "가".repeat(30) + "1234567890ab/view")!!.let { kotlin.test.assertTrue("1234567890ab/i’" in it && "‘…" in it, it) }
+        for (ok in listOf("/광고/i", "/광고/g", "/광고/gi", "/광고/I", "/광고/", "광고", "board/view", "/board/i")) {
+            ok.validateDeletionRegex(enabled = true, label = "글 제목")
+        }
+        "/board/view".validateDeletionRegex(enabled = false, label = "글 제목")
+    }
+
     @Test
     fun rejectsPatternsThatMatchEverything() {
         for (pattern in listOf("광고|", "a*", "/(x)?/i", "^.{0,2}$")) {
@@ -54,6 +72,9 @@ class DeletionRegexSheetInputTest {
         kotlin.test.assertEquals("반복이 너무 많아요", err(POST_TITLE_REGEX, "(a{100}){100}"))
         kotlin.test.assertEquals("아무 글자 없이도 맞아 모든 댓글에 걸려요", err(COMMENT_CONTENT_REGEX, "a*"))
         kotlin.test.assertNull(err(POST_TITLE_REGEX, "광고|홍보"))
+        kotlin.test.assertEquals("끝의 ‘/view’ 부분이 설정인지 글자인지 애매해요. 지금처럼 지우려면 ‘/board/i’, 글자 그대로 찾으려면 ‘board/view’처럼 써\u00A0주세요",
+            err(COMMENT_CONTENT_REGEX, "/board/view"))
+        kotlin.test.assertNull(err(POST_TITLE_REGEX, "/광고/gi"))
     }
 
     @Test

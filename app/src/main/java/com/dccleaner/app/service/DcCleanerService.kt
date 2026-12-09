@@ -1,6 +1,10 @@
 package com.dccleaner.app.service
 
+import android.app.Notification
 import android.app.Service
+import android.content.pm.ServiceInfo
+import com.dccleaner.app.ranking.collectAsProgressNotification
+import com.dccleaner.app.ui.screen.ShownDeleteProgress
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -17,7 +21,10 @@ import com.dccleaner.app.model.RestrictedGallery
 import com.dccleaner.app.network.Cleaner
 import com.dccleaner.app.runtime.CommentMonitorConfig
 import com.dccleaner.app.runtime.CAPTCHA_NOTICE
+import com.dccleaner.app.runtime.CAPTCHA_NOTICE_TITLE
+import com.dccleaner.app.runtime.DELETE_DONE_TITLE
 import com.dccleaner.app.runtime.NoticeScreen
+import com.dccleaner.app.runtime.PAUSED_RESUME_HINT
 import com.dccleaner.app.runtime.guestbookResultNotice
 import com.dccleaner.app.runtime.ScreenInView
 import com.dccleaner.app.runtime.runCommentMonitor
@@ -26,17 +33,23 @@ import com.dccleaner.app.ui.screen.androidCommentCheckpointStorage
 import com.dccleaner.app.runtime.CommentCleanerLog
 import com.dccleaner.app.runtime.serviceNeedsWakeLock
 import com.dccleaner.app.runtime.DccleanerExecutionEngine
+import com.dccleaner.app.runtime.decodeRestrictedSnapshot
+import com.dccleaner.app.runtime.encodeRestrictedSnapshot
 import com.dccleaner.app.runtime.GuestbookExecutionProgress
 import com.dccleaner.app.runtime.GuestbookExecutionRunner
 import com.dccleaner.app.runtime.RuntimeLogSink
 import com.dccleaner.app.runtime.RuntimeNotifier
 import com.dccleaner.app.storage.DeleteTaskStore
+import com.dccleaner.app.storage.GuestbookSentRecorder
 import com.dccleaner.app.storage.GuestbookSentUserCache
 import com.dccleaner.app.util.LogManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
@@ -45,11 +58,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -62,7 +73,6 @@ class DcCleanerService : Service() {
 
         private const val SERVICE_PREFS_NAME = "dc_cleaner_service_state"
         private const val KEY_RESTRICTED_PENDING = "restricted_pending"
-        private const val GUESTBOOK_NOTIFICATION_UPDATE_INTERVAL_MILLIS = 10_000L
         private const val GUESTBOOK_UI_UPDATE_INTERVAL_MILLIS = 1_000L
 
         const val ACTION_START_DELETE = "START_DELETE"
@@ -70,6 +80,11 @@ class DcCleanerService : Service() {
         const val ACTION_START_GUESTBOOK = "START_GUESTBOOK"
         const val ACTION_START_COMMENT_CLEANER = "START_COMMENT_CLEANER"
         const val ACTION_STOP_COMMENT_CLEANER = "STOP_COMMENT_CLEANER"
+        private val START_ACTIONS = setOf(ACTION_START_DELETE, ACTION_START_GUESTBOOK, ACTION_START_COMMENT_CLEANER)
+
+        /** 댓글 자동 정리가 쓰는 로그인 세션. 앱 화면을 새로 열 때 이어받는다([sessionToAdopt]). 메모리에만 두고 돌 때만 있다. */
+        @Volatile var commentCleanerSession: Cleaner? = null
+            private set
     }
 
     private val binder = LocalBinder()
@@ -83,6 +98,13 @@ class DcCleanerService : Service() {
     private val engineCommandMutex = Mutex()
     private var pendingEngineCommands = 0
     private var foregroundStarted = false
+    /** 고정 알림이 지금 쓰는 번호([ongoingNotificationId]). */
+    private var ongoingId = NOTIFICATION_ID
+    /**
+     * 시작 명령을 받았지만 아직 돌기 전인 일([runningWork]의 starting). 삭제는 엔진 명령이 끝나야 돌기 시작하므로 그때까지 둔다.
+     * 없으면 자동 정리가 켜진 채 삭제를 시작할 때 고정 알림이 잠깐 "자동 정리만"(다른 번호)으로 바뀌었다 돌아온다.
+     */
+    private val startingAction = MutableStateFlow<String?>(null)
     private var destroyed = false
     private var shutdownState = DeleteTaskState.INTERRUPTED
     private var shutdownMessage = "서비스가 꺼져서 작업이 멈췄어요."
@@ -114,8 +136,6 @@ class DcCleanerService : Service() {
     /** 화면이 꺼질 때 댓글 자동 정리가 한 번 더 확인하게 잠깐 깨운다. 켜 둔 동안만 등록한다. */
     private var screenOffReceiver: BroadcastReceiver? = null
 
-    private val gson = com.google.gson.Gson()
-    private val restrictedListType = object : com.google.gson.reflect.TypeToken<List<RestrictedGallery>>() {}.type
     private val servicePreferences by lazy { getSharedPreferences(SERVICE_PREFS_NAME, MODE_PRIVATE) }
 
     val isDeleting: StateFlow<Boolean>
@@ -188,14 +208,16 @@ class DcCleanerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val initialNotification = when (intent?.action) {
-            ACTION_START_GUESTBOOK -> notifier.createGuestbookNotification()
-            ACTION_START_COMMENT_CLEANER -> notifier.createNotification("댓글 자동 정리 준비 중...")
-            else -> notifier.createNotification("삭제 작업 준비 중...")
-        }
-        startForeground(NOTIFICATION_ID, initialNotification)
+        // 이미 도는 일이 있으면 그 일이 대표로 남는다(댓글 자동 정리를 켜도 삭제 진행이 덮이지 않게). 아직 시작 전인 일은 시작한 것으로 보고 그린다.
+        intent?.action?.takeIf { it in START_ACTIONS }?.let { startingAction.value = it }
+        val initialNotice = ongoingNotice(runningWork())
+            ?: OngoingNotice("디시클리너", "작업을 준비하는 중", OngoingNotice.INDETERMINATE, "")
+        val id = ongoingNotificationId(initialNotice)
+        startForegroundSpecialUse(id, notifier.createOngoingNotification(initialNotice))
+        if (id != ongoingId) notifier.cancel(ongoingId)
+        ongoingId = id
         foregroundStarted = true
-        startPeriodicNotificationUpdate()
+        startNotificationUpdates()
 
         if (intent == null) {
             runEngineCommand { markInterruptedTasksFromProcessRestart() }
@@ -209,6 +231,7 @@ class DcCleanerService : Service() {
             ACTION_START_COMMENT_CLEANER -> startPreparedCommentCleaner()
             ACTION_STOP_COMMENT_CLEANER -> stopCommentCleaner()
         }
+        settleStarting()
         refreshServiceLifetime()
         return START_STICKY
     }
@@ -219,7 +242,8 @@ class DcCleanerService : Service() {
             runEngineCommand {
                 engine.pauseDeletion(
                     DeleteTaskState.INTERRUPTED,
-                    TASK_REMOVED_INTERRUPTION_MESSAGE
+                    TASK_REMOVED_INTERRUPTION_MESSAGE,
+                    noticeBody = PAUSED_RESUME_HINT
                 )
             }
             notifier.cancelCaptchaNotification()
@@ -264,16 +288,24 @@ class DcCleanerService : Service() {
                 throw error
             } catch (error: Exception) {
                 logManager.addLog("Service", "작업 명령 실패: ${error.message}")
-                notifier.showInterruptionNotification(engine.getCurrentTaskId(), "작업 중단",
+                notifier.showInterruptionNotification(engine.getCurrentTaskId(), "작업이 멈췄어요",
                     "작업을 시작하거나 저장하지 못했어요. 앱에서 작업 기록을 확인해 주세요.")
             } finally {
                 pendingEngineCommands--
+                settleStarting()
                 refreshServiceLifetime()
             }
         }
     }
 
+    /** 방명록·자동 정리는 시작 명령 안에서 바로 돌고, 삭제는 엔진 명령이 다 끝나면 돌거나(또는 시작하지 못하고) 끝난다. 그 뒤엔 실제 상태만 본다. */
+    private fun settleStarting() {
+        if (pendingEngineCommands == 0) startingAction.value = null
+    }
+
     suspend fun stopForLogout() {
+        // 감시 작업의 finally를 기다리는 사이 새 화면이 로그아웃하던 세션을 이어받지 않게 바로 비운다.
+        commentCleanerSession = null
         preparedGuestbook = null
         preparedCommentCleaner = null
         pendingEngineCommands++
@@ -288,11 +320,12 @@ class DcCleanerService : Service() {
             notifier.cancelCaptchaNotification()
         } finally {
             pendingEngineCommands--
+            settleStarting()
             refreshServiceLifetime()
         }
     }
 
-    suspend fun stopForHandOff(): Boolean {
+    suspend fun stopForHandOff(): String? {
         pendingEngineCommands++
         try {
             // 멈추지 못했으면(이미 끝나던 참 등) 캡챠를 여전히 기다릴 수 있으므로 알림을 남긴다.
@@ -300,6 +333,7 @@ class DcCleanerService : Service() {
                 .also { if (!isDeleting.value) notifier.cancelCaptchaNotification() }
         } finally {
             pendingEngineCommands--
+            settleStarting()
             refreshServiceLifetime()
         }
     }
@@ -424,31 +458,20 @@ class DcCleanerService : Service() {
         // 넘겨받은 뒤 시작 전에 누른 그만 보내기를 지우지 않는다(끝날 때 지운다).
         _isGuestbookSending.value = true
         publishGuestbookProgress(emptyGuestbookProgress(userIds.size))
-        notifier.updateGuestbookNotification(getGuestbookNotificationText())
         guestbookJob = serviceScope.launch(start = CoroutineStart.LAZY) {
             var latestProgress = emptyGuestbookProgress(userIds.size)
-            var lastNotificationUpdateAt = SystemClock.elapsedRealtime()
             val senderId = cleaner.getUserId()
-            val cacheBatch = ArrayList<String>(GuestbookSentUserCache.WRITE_BATCH_SIZE)
+            val sentRecorder = GuestbookSentRecorder(guestbookSentUserCache, senderId)
             val progressUpdateLimiter = GuestbookProgressUpdateLimiter(
                 intervalMillis = GUESTBOOK_UI_UPDATE_INTERVAL_MILLIS,
-                initialTimeMillis = lastNotificationUpdateAt
+                initialTimeMillis = SystemClock.elapsedRealtime()
             )
             try {
                 GuestbookExecutionRunner.run(
                     userIds = userIds,
                     message = message,
                     send = cleaner::writeGuestbook,
-                    onResult = { userId, success ->
-                        if (success && senderId.isNotBlank()) {
-                            cacheBatch.add(userId)
-                            if (cacheBatch.size >= GuestbookSentUserCache.WRITE_BATCH_SIZE &&
-                                guestbookSentUserCache.append(senderId, cacheBatch)
-                            ) {
-                                cacheBatch.clear()
-                            }
-                        }
-                    },
+                    onResult = sentRecorder::record,
                     shouldStop = { guestbookStopRequested }
                 ) { progress ->
                     latestProgress = progress
@@ -456,22 +479,12 @@ class DcCleanerService : Service() {
                     if (progressUpdateLimiter.shouldPublish(progress, now)) {
                         publishGuestbookProgress(progress)
                     }
-                    if (progress.done > 0) {
-                        if (now - lastNotificationUpdateAt >= GUESTBOOK_NOTIFICATION_UPDATE_INTERVAL_MILLIS) {
-                            notifier.updateGuestbookNotification(getGuestbookNotificationText())
-                            lastNotificationUpdateAt = now
-                        }
-                    }
                 }
                 // 그만두면 마지막 진행이 아직 안 나갔을 수 있어 끝 알림 전에 내보낸다.
                 publishGuestbookProgress(latestProgress)
                 showGuestbookFinishedNotificationIfIdle()
             } finally {
-                if (cacheBatch.isNotEmpty() && senderId.isNotBlank()) {
-                    withContext(NonCancellable) {
-                        guestbookSentUserCache.append(senderId, cacheBatch)
-                    }
-                }
+                sentRecorder.flush()
                 if (guestbookJob === currentCoroutineContext()[Job]) {
                     guestbookStopRequested = false
                     publishGuestbookProgress(latestProgress)
@@ -524,11 +537,13 @@ class DcCleanerService : Service() {
         if (!config.hasWork) return false
         if (config.intervalSeconds != current.intervalSeconds) watchScreenOff(config.intervalSeconds)
         commentCleanerConfig = config
+        commentCleanerSession = cleaner
         return true
     }
 
     private fun startCommentCleaner(config: CommentMonitorConfig) {
         commentCleanerConfig = config
+        commentCleanerSession = config.cleaner as? Cleaner
         val previousJob = commentCleanerJob
         previousJob?.cancel()
         // 폰은 방금 쓴 글을 지켜본 지 10분 안일 때만 깨운다(refreshServiceLifetime, COMMENT_WAKE_MILLIS). 그 밖엔 잠들어도 된다.
@@ -536,7 +551,6 @@ class DcCleanerService : Service() {
         commentCleanerWatching.value = false
         watchScreenOff(config.intervalSeconds)
         _isCommentCleanerRunning.value = true
-        notifier.updateNotification(commentMonitorNotification())
         commentCleanerJob = serviceScope.launch(start = CoroutineStart.LAZY) {
             try {
                 previousJob?.join()
@@ -544,19 +558,14 @@ class DcCleanerService : Service() {
                     { commentCleanerConfig ?: config },
                     SystemClock::elapsedRealtime,
                     checkpoint = storedCommentCheckpoint(androidCommentCheckpointStorage(this@DcCleanerService)),
-                    onFailing = {
-                        notifier.showCommentCleanerFailingNotification()
-                        // 삭제·방명록이 같이 돌면 진행 알림이 앞선다(startPeriodicNotificationUpdate와 같은 순서).
-                        if (!isGuestbookSending.value && !isDeleting.value) notifier.updateNotification(commentMonitorNotification())
-                    },
-                    onRecovered = {
-                        notifier.cancelCommentCleanerFailingNotification()
-                        if (!isGuestbookSending.value && !isDeleting.value) notifier.updateNotification(commentMonitorNotification())
-                    }
+                    // 고정 알림 문구는 기록(CommentCleanerLog)이 바뀌면 [startNotificationUpdates]가 고친다.
+                    onFailing = { notifier.showCommentCleanerFailingNotification() },
+                    onRecovered = { notifier.cancelCommentCleanerFailingNotification() }
                 ) { commentCleanerWatching.value = it }
             } finally {
                 if (commentCleanerJob === currentCoroutineContext()[Job]) {
                     commentCleanerJob = null
+                    commentCleanerSession = null
                     commentCleanerWatching.value = false
                     stopWatchingScreenOff()
                     _isCommentCleanerRunning.value = false
@@ -592,6 +601,7 @@ class DcCleanerService : Service() {
     fun stopCommentCleaner() {
         preparedCommentCleaner = null
         commentCleanerJob?.cancel()
+        commentCleanerSession = null
         // 끄는 즉시 깨우기를 놓는다(감시 작업의 finally는 조금 늦게 돈다).
         commentCleanerWatching.value = false
         stopWatchingScreenOff()
@@ -600,18 +610,64 @@ class DcCleanerService : Service() {
         refreshServiceLifetime()
     }
 
-    private fun startPeriodicNotificationUpdate() {
+    /**
+     * 고정 알림 한 장을 [ongoingNotice]로만 그린다. 값이 바뀔 때만·최소 2초 간격·마지막 값은 남은 시간 뒤 꼭,
+     * 시작·캡챠·멈춤·끝처럼 대표 작업 상태가 바뀌면 바로([collectAsProgressNotification]).
+     */
+    private fun startNotificationUpdates() {
         cancelNotificationUpdate()
+        val sources: List<Flow<Any?>> = listOf(isDeleting, currentDeleteType, itemCounts, ShownDeleteProgress.accountTotals,
+            progress, deletedCount, totalCount, showCaptchaDialog, isGuestbookSending, guestbookProgress,
+            isCommentCleanerRunning, CommentCleanerLog.state, startingAction)
         notificationUpdateJob = serviceScope.launch {
-            while (isActive) {
-                delay(30_000)
-                when {
-                    isGuestbookSending.value -> notifier.updateGuestbookNotification(getGuestbookNotificationText())
-                    isDeleting.value -> notifier.updateNotification(getDeletionNotificationText())
-                    isCommentCleanerRunning.value -> notifier.updateNotification(commentMonitorNotification())
+            combine(sources) { ongoingNotice(runningWork()) }
+                .filterNotNull()
+                .collectAsProgressNotification(OngoingNotice::state, redrawStateChange = true) {
+                    // 내려간 뒤에 그리면 지울 수 없는 고정 알림이 남는다.
+                    if (foregroundStarted) showOngoing(it)
                 }
-            }
         }
+    }
+
+    /** 고정 알림을 그린다. 번호가 바뀌면(삭제·방명록 ↔ 댓글 자동 정리만) 포그라운드를 새 번호로 다시 걸고 옛 번호 알림을 지운다. */
+    private fun showOngoing(notice: OngoingNotice) {
+        val id = ongoingNotificationId(notice)
+        val notification = notifier.createOngoingNotification(notice)
+        if (id == ongoingId) {
+            notifier.notify(id, notification)
+            return
+        }
+        try {
+            startForegroundSpecialUse(id, notification)
+        } catch (error: Exception) {
+            // 다시 걸지 못하면(시스템이 막음) 예전처럼 같은 번호로 고친다.
+            serviceScope.launch { logManager.addLog("Service", "고정 알림 번호 바꾸기 실패: ${error.javaClass.simpleName}") }
+            notifier.notify(ongoingId, notification)
+            return
+        }
+        notifier.cancel(ongoingId)
+        ongoingId = id
+    }
+
+    /** 지금 도는 일. [starting]은 막 시작 명령을 받아 아직 돌기 전인 일(그 일도 도는 것으로 본다). */
+    private fun runningWork(starting: String? = startingAction.value): RunningWork {
+        val guestbook = guestbookProgress.value
+        val comment = CommentCleanerLog.state.value
+        return RunningWork(
+            deleting = isDeleting.value || starting == ACTION_START_DELETE,
+            deleteType = currentDeleteType.value,
+            counts = itemCounts.value,
+            accountTotals = ShownDeleteProgress.accountTotals.value,
+            engineProgress = progress.value,
+            galleriesDone = deletedCount.value,
+            galleriesTotal = totalCount.value,
+            waitingCaptcha = showCaptchaDialog.value,
+            guestbookSending = isGuestbookSending.value || starting == ACTION_START_GUESTBOOK,
+            guestbookDone = guestbook.done,
+            guestbookTotal = guestbook.total,
+            commentCleaner = isCommentCleanerRunning.value || starting == ACTION_START_COMMENT_CLEANER,
+            commentFailing = comment.failing
+        )
     }
 
     private fun cancelNotificationUpdate() {
@@ -627,17 +683,20 @@ class DcCleanerService : Service() {
         }
         // 캡챠 창이 닫히면(직접 재개·키 적용·갤로그에서 풀어 저절로 이어 지우기 모두) 남은 캡챠 알림을 지운다.
         serviceScope.launch {
-            showCaptchaDialog.collect { if (!it) notifier.cancelCaptchaNotification() }
+            showCaptchaDialog.collect {
+                if (!it) notifier.cancelCaptchaNotification()
+            }
         }
     }
 
     /** 삭제 제한 말머리 글을 물을 갤러리가 새로 생기면 캡챠처럼 알린다. 같은 갤러리는 한 번만, 모두 답하면 지운다. */
     private fun startRestrictedNotifications() {
-        servicePreferences.getString(KEY_RESTRICTED_PENDING, null)?.let { json ->
-            runCatching {
-                gson.fromJson<List<RestrictedGallery>>(json, restrictedListType)
-                    .filter { it.key.isNotEmpty() && it.postNumbers.isNotEmpty() }
-            }.getOrNull()?.let(engine::restoreRestricted)
+        // 질문은 엔진 메모리에만 있어 서비스가 멈추면 사라진다. 저장해 두고(작업 id·답 포함) 서비스가 다시 뜰 때 되살린다.
+        servicePreferences.getString(KEY_RESTRICTED_PENDING, null)?.let(::decodeRestrictedSnapshot)?.let(engine::restoreRestricted)
+        serviceScope.launch {
+            engine.restrictedSnapshot.collect {
+                servicePreferences.edit().putString(KEY_RESTRICTED_PENDING, encodeRestrictedSnapshot(it)).apply()
+            }
         }
         val notified = mutableSetOf<String>()
         serviceScope.launch {
@@ -645,10 +704,14 @@ class DcCleanerService : Service() {
                 if (pending.isEmpty() && notified.isNotEmpty()) {
                     notified.clear()
                     notifier.cancelRestrictedNotification()
+                    ScreenInView.cancelWhenHidden(RESTRICTED_NOTICE)
                 }
-                pending.filter { notified.add(it.key) }.firstOrNull()?.let { notifier.showRestrictedNotification(it.name) }
-                // 질문은 엔진 메모리에만 있어 서비스가 멈추면 사라진다. 저장해 두고 서비스가 다시 뜰 때 되살린다.
-                servicePreferences.edit().putString(KEY_RESTRICTED_PENDING, gson.toJson(pending)).apply()
+                pending.filter { notified.add(it.key) }.firstOrNull()?.let { gallery ->
+                    // 질문 창은 앱 어느 탭 위에든 뜨므로 앱을 보고 있으면 알리지 않고, 답하지 않고 떠나면 그때 알린다.
+                    if (ScreenInView.foreground) ScreenInView.sendWhenHidden(RESTRICTED_NOTICE) {
+                        if (engine.restrictedPending.value.isNotEmpty()) notifier.showRestrictedNotification(gallery.name)
+                    } else notifier.showRestrictedNotification(gallery.name)
+                }
             }
         }
     }
@@ -671,29 +734,7 @@ class DcCleanerService : Service() {
         stopSelf()
     }
 
-    private fun getDeletionNotificationText(): String {
-        val totalGalleries = totalCount.value
-        val completedGalleries = deletedCount.value
-        return if (totalGalleries > 0) {
-            "총 ${totalGalleries}개 갤러리 중 ${completedGalleries}개 삭제 완료"
-        } else {
-            "갤러리 수집중..."
-        }
-    }
-
-    private fun getGuestbookNotificationText(): String =
-        if (guestbookProgressTotal.value > 0) {
-            "방명록 ${guestbookProgressDone.value} / ${guestbookProgressTotal.value}명 보냄"
-        } else {
-            "방명록 보낼 준비 중..."
-        }
-
     private fun showGuestbookFinishedNotificationIfIdle() {
-        // 다른 일이 돌면 진행 중 알림을 그 일 것으로 되돌린다. 결과 알림은 따로 두어 서로 덮어쓰지 않는다.
-        when {
-            isDeleting.value -> notifier.updateNotification(getDeletionNotificationText())
-            isCommentCleanerRunning.value -> notifier.updateNotification(commentMonitorNotification())
-        }
         // 방명록 화면이나 진행 창을 보고 있으면 결과가 이미 보여 알리지 않는다.
         if (ScreenInView.showing(NoticeScreen.GUESTBOOK)) return
         val progress = _guestbookProgress.value
@@ -742,6 +783,15 @@ class DcCleanerService : Service() {
         stopSelf(startId)
     }
 
+    /** 특수 용도로만 건다. 종류를 안 주면 매니페스트 종류가 다 걸려, 예전처럼 dataSync가 섞이면 하루 6시간 한도에 멈춘다(Android 15+). */
+    private fun startForegroundSpecialUse(id: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(id, notification)
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun stopForegroundCompat(removeNotification: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -758,7 +808,7 @@ class DcCleanerService : Service() {
             // 삭제 완료·캡챠·중단은 클리너 탭이나 삭제 진행 창을 보고 있으면 화면에 이미 나와 알리지 않는다.
             // 캡챠는 풀어야 삭제가 이어지니, 풀지 않고 앱을 떠나면 그때 알린다(그새 풀었으면 보내지 않는다).
             if (ScreenInView.showing(NoticeScreen.CLEANER)) {
-                if (title.contains("캡챠")) ScreenInView.sendWhenHidden(CAPTCHA_NOTICE) {
+                if (title == CAPTCHA_NOTICE_TITLE) ScreenInView.sendWhenHidden(CAPTCHA_NOTICE) {
                     if (showCaptchaDialog.value) notifier.showCaptchaNotification(null)
                 }
                 return
@@ -767,8 +817,8 @@ class DcCleanerService : Service() {
             serviceScope.launch {
                 when {
                     // 알림을 띄우기 전에 저절로 풀려 창이 닫혔으면 보내지 않는다.
-                    title.contains("캡챠") -> if (showCaptchaDialog.value) notifier.showCaptchaNotification(null)
-                    title.contains("삭제 완료") -> notifier.showCompletedNotification(message)
+                    title == CAPTCHA_NOTICE_TITLE -> if (showCaptchaDialog.value) notifier.showCaptchaNotification(null)
+                    title == DELETE_DONE_TITLE -> notifier.showCompletedNotification(title, message)
                     else -> notifier.showInterruptionNotification(
                         taskId,
                         title,
@@ -780,13 +830,8 @@ class DcCleanerService : Service() {
     }
 }
 
-/** 댓글 자동 정리 알림: "댓글 자동 정리 중 · 오늘 N개 지움". 확인이 연달아 실패하면 못 지우고 있다고 바꾼다. */
-private fun commentMonitorNotification(): String {
-    val activity = CommentCleanerLog.state.value
-    if (activity.failing) return "댓글 자동 정리 · 지우지 못하고 있어요"
-    val count = activity.deletedToday(System.currentTimeMillis())
-    return if (count > 0) "댓글 자동 정리 중 · 오늘 ${count}개 지움" else "댓글 자동 정리 중"
-}
+/** [ScreenInView.sendWhenHidden] 키: 삭제 제한 말머리 글을 지울지 묻는 알림. */
+private const val RESTRICTED_NOTICE = "restricted"
 
 private data class PreparedGuestbook(
     val cleaner: Cleaner,
@@ -814,3 +859,9 @@ internal class GuestbookProgressUpdateLimiter(
         return shouldPublish
     }
 }
+
+/**
+ * 앱 화면을 새로 열 때(최근 앱에서 밀었다 다시 열기 등) 이어받을 로그인 세션. 서비스가 댓글 자동 정리를 돌리는 세션([running])이
+ * 아직 로그인 상태(아이디가 있음)면 그 세션, 아니면 null(지금처럼 로그인 창). 새 로그인 요청은 보내지 않는다.
+ */
+fun <T : Any> sessionToAdopt(running: T?, userIdOf: (T) -> String): T? = running?.takeIf { userIdOf(it).isNotBlank() }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -55,22 +56,18 @@ fun DeleteRunningContent(
         shape = RoundedCornerShape(16.dp)
     ) {
         Column(Modifier.padding(20.dp)) {
-            Text(
-                if (waitingCaptcha) "캡챠 해결 필요" else if (solvingCaptcha) "캡챠 해결 중" else "삭제 작업 진행 중",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Text("${formatNumber(itemCounts.deleted.toLong())}개 지움", style = MaterialTheme.typography.titleLarge.tabularNums)
-            // 좁은 폭에서 세 개수가 한 줄에 안 들어가 "2개 / 못 지움"처럼 끊기므로 남김·못 지움은 작게 따로 둔다.
-            // 다시 시도 같은 번호만 지우는 작업은 조건을 보지 않아 남김이 늘 0이라 뺀다.
-            val numbersOnly = isNumbersOnlyJob(currentGallery)
-            listOfNotNull(
-                "${formatNumber(itemCounts.kept.toLong())}개 남김".takeIf { !numbersOnly },
-                "${formatNumber(itemCounts.failed.toLong())}개 못 지움".takeIf { itemCounts.failed > 0 }
-            ).takeIf { it.isNotEmpty() }?.let {
-                Spacer(Modifier.height(2.dp))
-                Text(it.joinToString(" · "), style = MaterialTheme.typography.bodyMedium.tabularNums, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // 화면 제목("삭제 작업")과 겹치지 않게 카드 제목은 캡챠를 풀어야 할 때만 둔다.
+            if (waitingCaptcha) {
+                Text("캡챠 해결 필요", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
             }
+            // 진행 창과 같은 세 칸. 다시 시도 같은 번호만 지우는 작업은 조건을 보지 않아 남김이 늘 0이라 뺀다.
+            val numbersOnly = isNumbersOnlyJob(currentGallery)
+            ProgressStatRow(Modifier, *listOfNotNull(
+                ProgressStatCell("지움", itemCounts.deleted),
+                ProgressStatCell("남김", itemCounts.kept, uiColors.textSecondary).takeIf { !numbersOnly },
+                ProgressStatCell("못 지움", itemCounts.failed, if (itemCounts.failed > 0) uiColors.danger else uiColors.textSecondary)
+            ).toTypedArray())
             if (loginId.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text("계정: $loginId", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -130,14 +127,15 @@ fun DeleteRunningContent(
             )
             Spacer(Modifier.height(20.dp))
             onOpenProgress?.let {
-                Button(onClick = it, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                // 진행 창·캡챠 화면의 버튼과 같은 높이.
+                Button(onClick = it, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
                     Text(if (waitingCaptcha) "캡챠 풀기" else "진행 보기")
                 }
                 Spacer(Modifier.height(8.dp))
             }
             OutlinedButton(shape = RoundedCornerShape(12.dp),
                 onClick = onStop,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = uiColors.danger)
             ) {
                 Text("삭제 중단")

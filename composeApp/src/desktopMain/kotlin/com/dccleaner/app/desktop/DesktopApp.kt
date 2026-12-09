@@ -10,9 +10,8 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
-import com.dccleaner.app.ui.screen.MORE_SUBPAGES
-import com.dccleaner.app.ui.screen.MORE_TAB
-import com.dccleaner.app.ui.screen.deleteBlocksScreen
+import com.dccleaner.app.ui.screen.backTab
+import com.dccleaner.app.ui.screen.PublishShownDeleteProgress
 import com.dccleaner.app.model.AppUpdateState
 import com.dccleaner.app.update.AppUpdateController
 import kotlinx.coroutines.delay
@@ -75,11 +74,20 @@ import com.dccleaner.app.runtime.CAPTCHA_NOTICE
 import com.dccleaner.app.runtime.NoticeScreen
 import com.dccleaner.app.runtime.RuntimeNotifier
 import com.dccleaner.app.runtime.ScreenInView
+import com.dccleaner.app.runtime.CAPTCHA_NOTICE_TITLE
+import com.dccleaner.app.runtime.proxyJobFinishedBody
+import com.dccleaner.app.runtime.proxyJobFinishedTitle
+import com.dccleaner.app.runtime.splitNotice
 import com.dccleaner.app.runtime.tabOf
 import com.dccleaner.app.ui.dialog.SubpageWork
 import com.dccleaner.app.ui.dialog.WorkLossDialog
 import com.dccleaner.app.ui.dialog.workLossLines
 import com.dccleaner.app.ui.userposts.userPostSearchWork
+import com.dccleaner.app.recap.MyRecapRunner
+import com.dccleaner.app.recap.MyRecapState
+import com.dccleaner.app.recap.recapResultNotice
+import com.dccleaner.app.ui.recap.clearMyRecap
+import com.dccleaner.app.ui.recap.myRecapWork
 import com.dccleaner.app.runtime.publishScreensInView
 import com.dccleaner.app.runtime.GuestbookExecutionRunner
 import com.dccleaner.app.runtime.guestbookResultNotice
@@ -95,7 +103,6 @@ import com.dccleaner.app.ui.screen.DccleanerScreenContent
 import com.dccleaner.app.ui.screen.DccleanerScreenState
 import com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult
 import com.dccleaner.app.ui.proxy.ProxyCleanerController
-import com.dccleaner.app.ui.proxy.proxyJobFinishedMessage
 import com.dccleaner.app.ui.proxy.CHARGE_REMINDER_DELAY_MILLIS
 import com.dccleaner.app.ui.proxy.CHARGE_REMINDER_MESSAGE
 import com.dccleaner.app.ui.proxy.ChargeStage
@@ -110,6 +117,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.dccleaner.app.runtime.decodeRestrictedSnapshot
+import com.dccleaner.app.runtime.encodeRestrictedSnapshot
 import org.jetbrains.skia.Image
 import java.net.HttpURLConnection
 import java.net.URI
@@ -150,12 +159,25 @@ fun DesktopDccleanerApp(
         var wasRunning = false
         GalleryRankingRunner.state.collect { state ->
             if (wasRunning && !ScreenInView.showing(NoticeScreen.RANKING)) when (state) {
-                is GalleryRankingState.Done -> trayNotifier.notify("갤창랭킹", "${state.result.gallery.name} 갤창랭킹이 완성됐어요", NoticeScreen.RANKING)
+                // 맥은 알림을 눌러도 앱이 열리지 않아 "눌러서"를 쓰지 않는다.
+                is GalleryRankingState.Done -> trayNotifier.notify("갤창랭킹이 완성됐어요",
+                    state.result.gallery.name + if (DesktopTrayNotifier.clickOpensApp) " · 눌러서 결과 보기" else "", NoticeScreen.RANKING)
                 // 이유 문구가 이미 "갤창랭킹을 만들지 못했어요…"인 때가 있어, 실패는 제목에만 쓴다.
                 is GalleryRankingState.Failed -> trayNotifier.notify("갤창랭킹을 만들지 못했어요", state.message.removePrefix("갤창랭킹을 만들지 못했어요. "), NoticeScreen.RANKING)
                 else -> Unit
             }
             wasRunning = state is GalleryRankingState.Running
+        }
+    }
+    // 리캡도 오래 걸려 창을 내려 두기 쉽다. 갤창랭킹처럼 리캡 화면을 보고 있지 않으면 끝났다고 알린다(안드로이드와 같은 문구, 취소는 알리지 않는다).
+    LaunchedEffect(Unit) {
+        var wasRunning = false
+        MyRecapRunner.state.collect { state ->
+            if (wasRunning && !ScreenInView.showing(NoticeScreen.RECAP)) recapResultNotice(state)?.let { (title, text) ->
+                // 맥은 알림을 눌러도 앱이 열리지 않아 "눌러서"를 쓰지 않는다.
+                trayNotifier.notify(title, if (DesktopTrayNotifier.clickOpensApp) text else text.removeSuffix(" · 눌러서 보기"), NoticeScreen.RECAP)
+            }
+            wasRunning = state is MyRecapState.Loading
         }
     }
     val controller = remember {
@@ -166,7 +188,7 @@ fun DesktopDccleanerApp(
             notifier = object : RuntimeNotifier {
                 override fun notify(title: String, message: String) {
                     // 캡챠 알림을 누르면 닫아 둔 캡챠 화면까지 연다.
-                    val captcha = "캡챠" in title
+                    val captcha = title == CAPTCHA_NOTICE_TITLE
                     val opens = if (captcha) NoticeScreen.CAPTCHA else NoticeScreen.CLEANER
                     when {
                         !ScreenInView.showing(NoticeScreen.CLEANER) -> trayNotifier.notify(title, message, opens)
@@ -176,6 +198,15 @@ fun DesktopDccleanerApp(
                 }
             }
         ).also { it.setCleaner(cleaner) }
+    }
+    // 삭제 제한 말머리 질문을 저장해 두고 앱을 다시 켜면 되살린다(작업 id를 같이 둬 같은 작업을 이어하면 지우지 않는다).
+    LaunchedEffect(controller) {
+        val file = File(DesktopPaths.appDataDir, "restricted_pending.json")
+        withContext(Dispatchers.IO) { runCatching { file.takeIf(File::isFile)?.readText() }.getOrNull() }
+            ?.let(::decodeRestrictedSnapshot)?.let(controller::restoreRestricted)
+        controller.restrictedSnapshot.collect { snapshot ->
+            withContext(Dispatchers.IO) { runCatching { file.parentFile?.mkdirs(); file.writeText(encodeRestrictedSnapshot(snapshot)) } }
+        }
     }
     DisposableEffect(Unit) {
         onDispose { controller.close() }
@@ -233,6 +264,8 @@ fun DesktopDccleanerApp(
     var dateFilterEnabled by remember { mutableStateOf(savedConditions.dateFilterEnabled) }
     var deleteNewestFirst by remember { mutableStateOf(savedConditions.deleteNewestFirst) }
     var deleteQuestionPosts by remember { mutableStateOf(false) }
+    // [deleteQuestionPosts]를 고른 계정(마지막으로 로그인한 계정).
+    var questionPostsAccount by remember { mutableStateOf("") }
     var minPostAgeDaysToDelete by remember { mutableStateOf(savedConditions.minPostAgeDaysToDelete) }
     var dateRecentOnly by remember { mutableStateOf(savedConditions.dateRecentOnly) }
     fun applyDeleteConditions(c: DeleteConditions) {
@@ -322,15 +355,22 @@ fun DesktopDccleanerApp(
     }
     // 캡챠 알림을 누를 때마다 올린다. 화면이 닫아 둔 캡챠 화면을 다시 연다.
     var captchaOpenRequest by remember { mutableIntStateOf(0) }
+    // 마지막으로 트레이로 알린 초고속 삭제 결과의 작업 ID. 그 알림을 누르면 그 작업의 진행 창(결과)을 연다.
+    var fastNoticeJobId by remember { mutableStateOf<String?>(null) }
     // 트레이 알림을 누르면 창을 앞으로 가져오고 그 알림의 탭을 연다(안드로이드 알림과 같다).
     DisposableEffect(trayNotifier) {
         trayNotifier.onOpen = { screen ->
             onBringToFront()
             screen?.let { selectedTab = tabOf(it) }
             if (screen == NoticeScreen.CAPTCHA) captchaOpenRequest++
+            // 초고속 삭제 결과 알림은 그 작업의 진행 창(결과)까지 연다(계정을 바꿨거나 새 작업이면 열지 않는다).
+            if (screen == NoticeScreen.FAST_DELETE) fastNoticeJobId?.let(proxyCleaner::requestJobResult)
         }
         onDispose { trayNotifier.onOpen = {} }
     }
+    // 누른 순간 작업을 읽는 중이었거나 아직 이 계정을 읽지 않았으면, 다 읽은 뒤 요청한 결과 창을 연다(안드로이드와 같다).
+    LaunchedEffect(proxyCleaner.jobResultRequest, proxyCleaner.accountId, proxyCleaner.isRefreshing,
+        proxyCleaner.checkedAccountId, proxyCleaner.job?.id) { proxyCleaner.openRequestedJobResult() }
 
     var guestbookUserListText by remember { mutableStateOf("") }
     var guestbookMessageText by remember { mutableStateOf("") }
@@ -403,6 +443,8 @@ fun DesktopDccleanerApp(
     val showCaptchaDialog by controller.showCaptchaDialog.collectAsState()
     val captchaEpisode by controller.captchaEpisode.collectAsState()
     val restrictedPending by controller.restrictedPending.collectAsState()
+    // 작업 표시줄(윈도우)·Dock(맥) 진행 막대와 캡챠 때 주의 끌기.
+    LaunchedEffect(controller, proxyCleaner) { DesktopTaskbar.follow(controller, proxyCleaner, trayNotifier) }
 
     fun requestUserDataRefresh() {
         userDataRefreshRequest++
@@ -502,10 +544,7 @@ fun DesktopDccleanerApp(
                     checkpoint = commentCheckpoint,
                     onFailing = { trayNotifier.notify("댓글을 지우지 못하고 있어요", "로그인이 풀렸을 수 있어요 · 다시 로그인해 주세요", NoticeScreen.COMMENT_CLEANER) }
                 )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // 예상 못 한 오류로 감시가 멈추면 화면에 멈춤으로 보이게 한다.
+                // 예상 못 한 오류로 멈추면 runCommentMonitor가 화면에 멈춤으로 남기고 끝난다.
             } finally {
                 if (commentMonitorJob === currentCoroutineContext()[Job]) commentMonitorJob = null
             }
@@ -630,7 +669,8 @@ fun DesktopDccleanerApp(
     LaunchedEffect(restrictedAsked) {
         if (restrictedAsked.isEmpty()) restrictedNotified.clear()
         val new = restrictedAsked.filter { restrictedNotified.add(it.key) }
-        if (new.isNotEmpty() && !windowInfo.isWindowFocused) {
+        // 질문 창은 어느 탭 위에든 뜨므로 앱이 맨 앞이면 보고 있는 것이다.
+        if (new.isNotEmpty() && !ScreenInView.foreground) {
             trayNotifier.notify("삭제 제한 말머리 글을 삭제할까요?", "${new.first().name} 갤러리에서 건너뛴 글이 있어요. 앱에서 골라 주세요.", NoticeScreen.CLEANER)
         }
     }
@@ -648,7 +688,7 @@ fun DesktopDccleanerApp(
         }
     }
 
-    // 앱 안 업데이트. 삭제·방명록·갤창랭킹 수집이 도는 중에는 앱을 끄면 안 되므로 막는다.
+    // 앱 안 업데이트. 삭제·방명록·갤창랭킹·리캡·반고닉 글 찾기가 도는 중에는 앱을 끄면 안 되므로 막는다.
     val appUpdater = remember {
         DesktopUpdateInstaller.platform?.let { platform ->
             AppUpdateController(
@@ -658,6 +698,8 @@ fun DesktopDccleanerApp(
                 blockedReason = {
                     if (controller.isDeleting.value || guestbookIsSending) "삭제나 방명록 작업이 끝난 뒤에 업데이트해 주세요."
                     else if (GalleryRankingRunner.state.value is GalleryRankingState.Running) "갤창랭킹을 다 만든 뒤에 업데이트해 주세요."
+                    else if (myRecapWork() == SubpageWork.RUNNING) "리캡을 다 만든 뒤에 업데이트해 주세요."
+                    else if (userPostSearchWork() == SubpageWork.RUNNING) "반고닉 글 찾기가 끝나면 업데이트해 주세요."
                     else null
                 },
                 install = DesktopUpdateInstaller::install,
@@ -772,7 +814,7 @@ fun DesktopDccleanerApp(
         deleteTaskToRemove = deleteTaskToRemove,
         isCheckingDeletionSession = isCheckingDeletionSession,
         showDeleteConfirmDialog = showDeleteConfirmDialog,
-        resumingInStartDialog = resumeTaskPending != null,
+        resumingTaskId = resumeTaskPending?.id,
         activeFilters = deleteConditions.conditionLines(deleteType, deleteQuestionPosts),
         showDeleteProgressDialog = showDeleteProgressDialog,
         progressDeleteType = serviceDeleteType.ifBlank { deleteType },
@@ -823,7 +865,9 @@ fun DesktopDccleanerApp(
             deleting = controller.isDeleting.value,
             guestbookSending = guestbookIsSending,
             ranking = if (GalleryRankingRunner.state.value is GalleryRankingState.Running) SubpageWork.RUNNING else SubpageWork.NONE,
-            userPosts = if (userPostSearchWork() == SubpageWork.RUNNING) SubpageWork.RUNNING else SubpageWork.NONE
+            userPosts = if (userPostSearchWork() == SubpageWork.RUNNING) SubpageWork.RUNNING else SubpageWork.NONE,
+            // 갤창랭킹·반고닉처럼 닫기는 도는 일만 묻는다(결과는 닫으면 지워져도 묻지 않음).
+            recap = if (myRecapWork() == SubpageWork.RUNNING) SubpageWork.RUNNING else SubpageWork.NONE
         )
         if (lines.isEmpty()) onExit() else {
             onBringToFront()
@@ -837,15 +881,15 @@ fun DesktopDccleanerApp(
     // 캡챠를 풀었으면 창을 떠날 때 보내려던 캡챠 알림을 지운다.
     LaunchedEffect(showCaptchaDialog) { if (!showCaptchaDialog) ScreenInView.cancelWhenHidden(CAPTCHA_NOTICE) }
 
-    // 더보기 안 화면에서 Esc·마우스 뒤로 버튼은 왼쪽 위 화살표처럼 더보기로 돌아간다(안드로이드 뒤로 키와 같다).
+    // 더보기 안 화면(로그인 전에 연 갤창랭킹·반고닉 글 찾기는 로그인 화면)에서 Esc·마우스 뒤로 버튼은 왼쪽 위 화살표처럼 돌아간다(안드로이드 뒤로 키와 같다).
     // Esc는 뒤로 가기 처리기로 받아, 나중에 열린 창·시트가 먼저 받아 닫힌다. 마우스 버튼은 창이 열려 있으면 그 창이 가려 받지 않는다.
-    val inMoreSubpage = state.loginInfo != null && !state.deleteBlocksScreen && state.selectedTab in MORE_SUBPAGES
-    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = inMoreSubpage) {
-        selectedTab = MORE_TAB
+    val backTab = state.backTab
+    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = backTab != null) {
+        backTab?.let { selectedTab = it }
     }
     val backButtonModifier = Modifier.onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
-        if (event.button == PointerButton.Back && inMoreSubpage) {
-            selectedTab = MORE_TAB
+        if (event.button == PointerButton.Back && backTab != null) {
+            selectedTab = backTab
             event.changes.forEach { it.consume() }
         }
     }
@@ -913,6 +957,7 @@ fun DesktopDccleanerApp(
             loading = galleryListLoading || isLoggingIn,
             reload = { requestUserDataRefresh() }
         )) {
+        PublishShownDeleteProgress(state)
         DccleanerScreenContent(
             state = state,
             actions = DccleanerScreenActions(
@@ -944,6 +989,9 @@ fun DesktopDccleanerApp(
                     }
                     controller.setCleaner(cleaner)
                     loginInfo = cleaner.refreshUserInfo(loginInfo)
+                    // 지난번과 다른 계정으로 로그인하면(세션 만료 뒤 등) 삭제 제한 말머리 글도 지우기를 끈다. 같은 계정이면 고른 그대로 둔다.
+                    if (!cleaner.getUserId().equals(questionPostsAccount, ignoreCase = true)) deleteQuestionPosts = false
+                    questionPostsAccount = cleaner.getUserId()
                     if (saveLogin && credentialStore != null && id.isNotBlank() && pw.isNotBlank()) {
                         val account = SavedAccount(id, pw, loginInfo?.nickname.orEmpty())
                         try {
@@ -956,12 +1004,13 @@ fun DesktopDccleanerApp(
                     }
                     sessionExpired = false
                     CommentCleanerLog.useAccount(cleaner.getUserId())
-                    val posting = cleaner.getGallList("posting")
+                    // 로그인 직후 목록을 잠깐 못 받으면(500 등) 빈 목록으로 두지 않고 한 번 더 받는다.
+                    val posting = cleaner.getGallList("posting").let { if (it is GallListResult.Blocked) { delay(2_000); cleaner.getGallList("posting") } else it }
                     if (posting is GallListResult.SessionExpired) {
                         handleExpiredGallListSession()
                         return@launch
                     }
-                    val comment = cleaner.getGallList("comment")
+                    val comment = cleaner.getGallList("comment").let { if (it is GallListResult.Blocked) { delay(2_000); cleaner.getGallList("comment") } else it }
                     if (comment is GallListResult.SessionExpired) {
                         handleExpiredGallListSession()
                         return@launch
@@ -977,9 +1026,10 @@ fun DesktopDccleanerApp(
             },
             onLogoutClick = {
                 cleaner.clearSession()
-                // 로그아웃하면 만들던 갤창랭킹·찾던 글과 결과도 지운다.
+                // 로그아웃하면 만들던 갤창랭킹·찾던 글·리캡과 결과도 지운다.
                 clearGalleryRanking()
                 clearUserPostSearch()
+                clearMyRecap()
                 CommentCleanerLog.useAccount(null)
                 controller.clearLogs()
                 // 남은 삭제 제한 말머리 글 질문은 이 계정 것이라 건너뛴 것으로 비운다(안드로이드 로그아웃과 같게).
@@ -988,6 +1038,8 @@ fun DesktopDccleanerApp(
                 sessionExpired = false
                 id = ""
                 pw = ""
+                // 삭제 제한 말머리 글도 지우기는 저장하지 않는 설정이라 다음 계정에 켜진 채 넘기지 않는다(안드로이드와 같게).
+                deleteQuestionPosts = false
                 postingGallList = emptyMap()
                 commentGallList = emptyMap()
                 selectedGallList = emptyList()
@@ -1061,6 +1113,10 @@ fun DesktopDccleanerApp(
                 }
             },
             onDeleteTask = { deleteTaskToRemove = it },
+            onDiscardTaskRecord = { taskId ->
+                // 초고속이 시작돼 필요 없어진 기록이라 묻지 않는다. 지우지 못하면 카드가 남을 뿐이다(직접 지울 수 있다).
+                if (taskStore.remove(taskId)) interruptedTasks = taskStore.getForLogin(cleaner.getUserId())
+            },
             onDeleteAllTasks = {
                 if (!isDeleting && restoringTaskId == null) {
                     val failedCount = interruptedTasks.count { !taskStore.remove(it.id) }
@@ -1079,9 +1135,14 @@ fun DesktopDccleanerApp(
             onRemoteDeletionFinished = {
                 requestUserDataRefresh()
                 // 초고속 삭제 화면을 보고 있지 않을 때만 끝났다고 알린다.
-                proxyCleaner.job?.let { if (!ScreenInView.showing(NoticeScreen.FAST_DELETE)) trayNotifier.notify("초고속 삭제", proxyJobFinishedMessage(it), NoticeScreen.FAST_DELETE) }
+                proxyCleaner.job?.let {
+                    if (!ScreenInView.showing(NoticeScreen.FAST_DELETE)) {
+                        fastNoticeJobId = it.id
+                        trayNotifier.notify(proxyJobFinishedTitle(it), proxyJobFinishedBody(it), NoticeScreen.FAST_DELETE)
+                    }
+                }
             },
-            onChargeNotice = { message -> if (!ScreenInView.showing(NoticeScreen.CHARGE)) trayNotifier.notify("초고속 삭제 충전", message, NoticeScreen.CHARGE) },
+            onChargeNotice = { message -> if (!ScreenInView.showing(NoticeScreen.CHARGE)) splitNotice(message).let { (title, text) -> trayNotifier.notify(title, text, NoticeScreen.CHARGE) } },
             onChargeWaiting = { if (it != null) chargeReminder?.cancel() },
             onChargeDialogShown = { ScreenInView.chargeDialogShown = it },
             onChargeClosedUnsent = { purchase ->
@@ -1095,14 +1156,14 @@ fun DesktopDccleanerApp(
                             progress?.first, progress?.second == true, purchase.id in remindedCharges,
                             ScreenInView.showing(NoticeScreen.CHARGE))) {
                         remindedCharges += purchase.id
-                        trayNotifier.notify("초고속 삭제 충전", CHARGE_REMINDER_MESSAGE, NoticeScreen.CHARGE)
+                        splitNotice(CHARGE_REMINDER_MESSAGE).let { (title, text) -> trayNotifier.notify(title, text, NoticeScreen.CHARGE) }
                         proxyCleaner.countStep(FunnelStep.CHARGE_REMINDER)
                     }
                 }
             },
             onStopForProxyHandOff = {
-                controller.stopForHandOff().also { stopped ->
-                    if (stopped) {
+                controller.stopForHandOff().also { stoppedTaskId ->
+                    if (stoppedTaskId != null) {
                         // 이어하기로 복원한 선택에는 이미 다 지워 목록에서 빠진 갤러리가 남을 수 있어, 시작 창을 열기 전에 거른다.
                         selectedGallList = DeleteTaskStartValidator.retainAvailableSelection(selectedGallList, gallListOf(deleteType))
                         val otherType = if (deleteType == "posting") "comment" else "posting"
@@ -1477,4 +1538,4 @@ private data class TypeSettings(
     val dateRecentOnly: Boolean
 )
 
-private const val RELEASE_PAGE_URL = "https://github.com/dccleaner3/dccleaner/releases/latest"
+private const val RELEASE_PAGE_URL = "https://github.com/dccleaner3/dccleaner/releases"

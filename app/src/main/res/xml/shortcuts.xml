@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 앱 아이콘을 길게 누르면 나오는 바로가기. 받는 쪽은 ShortcutActivity → MainActivity(같은 extra를 알림도 쓴다). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="resume_delete"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_resume"
+        android:shortcutShortLabel="@string/shortcut_resume_delete">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.dccleaner.app"
+            android:targetClass="com.dccleaner.app.ShortcutActivity">
+            <extra android:name="shortcut_resume_delete" android:value="true" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="gallery_ranking"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_ranking"
+        android:shortcutShortLabel="@string/shortcut_gallery_ranking">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.dccleaner.app"
+            android:targetClass="com.dccleaner.app.ShortcutActivity">
+            <extra android:name="open_gallery_ranking" android:value="true" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="user_posts"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutShortLabel="@string/shortcut_user_posts">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.dccleaner.app"
+            android:targetClass="com.dccleaner.app.ShortcutActivity">
+            <extra android:name="open_user_posts" android:value="true" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -67,4 +67,27 @@ class GuestbookSentUserCacheTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun recorderSavesEverySentUserRightAwayAndRetriesAFailedWrite() = runBlocking {
+        val dir = Files.createTempDirectory("guestbook-recorder").toFile()
+        try {
+            val cacheDir = File(dir, GuestbookSentUserCache.DIRECTORY_NAME)
+            val recorder = GuestbookSentRecorder(GuestbookSentUserCache(cacheDir), "me")
+            recorder.record("a", success = true)
+            recorder.record("b", success = false)
+            // flush 없이 앱이 죽어도 보낸 사람은 이미 적혀 있다.
+            assertEquals(setOf("a"), GuestbookSentUserCache(cacheDir).loadUserIds("me"))
+
+            // 적지 못하면(폴더 자리에 파일) 남겨 두었다가 다음에 같이 적는다.
+            cacheDir.deleteRecursively()
+            cacheDir.writeText("")
+            recorder.record("c", success = true)
+            cacheDir.delete()
+            recorder.record("d", success = true)
+            assertEquals(setOf("c", "d"), GuestbookSentUserCache(cacheDir).loadUserIds("me"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

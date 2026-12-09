@@ -215,7 +215,8 @@ internal class GalleryRankingCrawler(
     /** 막히거나 실패하면 잠깐 쉬었다가 다시 시도하고, 그래도 안 되면 멈춘다. */
     private suspend fun requireHtml(url: String): String {
         repeat(RETRIES) { attempt ->
-            get(url)?.let { return it }
+            // 빈 글자 = 끝을 넘어 돌려보내짐. 목록 없는 200(알림 페이지 등)은 실패로 보고 다시 받는다.
+            get(url)?.takeIf { it.isEmpty() || "gall_list" in it }?.let { return it }
             delay(1_500L * (attempt + 1))
         }
         throw GalleryRankingException("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요")
@@ -261,7 +262,8 @@ internal class GalleryRankingCrawler(
             val text = runCatching {
                 client.newCall(request).execute().use { if (it.isSuccessful) it.body.string() else null }
             }.getOrNull()
-            if (text != null) return text
+            // JSON이 아닌 200(안내 페이지 등)은 실패처럼 다시 받는다.
+            if (text != null && text.trimStart().startsWith("{")) return text
             delay(1_500L * (attempt + 1))
         }
         // 댓글 한 페이지를 못 받아도 전체를 버리지 않는다.

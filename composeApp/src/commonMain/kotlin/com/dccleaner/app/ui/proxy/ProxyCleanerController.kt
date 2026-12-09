@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.proxy
 
+import com.dccleaner.app.model.formatWon
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,19 +28,24 @@ import com.dccleaner.app.platform.generateDeleteTaskId
 import com.dccleaner.app.ui.dialog.formatNumber
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val JOB_POLL_INTERVAL_MILLIS = 3_000L
 private const val STALLED_POLL_INTERVAL_MILLIS = 30_000L
 private const val JOB_STALL_MILLIS = 5 * 60_000L
+/** 끝남 알림을 누른 뒤 결과 창을 열어 줄 때까지 기다리는 최대 시간(로그인·작업 읽기). */
+private const val JOB_RESULT_REQUEST_MILLIS = 2 * 60_000L
 /** 중단 뒤 러너는 보통 몇 초 안에 정산한다. 이 시간 동안은 자주 보고, 넘기면(러너가 죽음) 느리게 본다. */
 private const val SETTLE_FAST_POLL_MILLIS = 2 * 60_000L
 private const val MAX_PURCHASE_COUNT = 10_000_000
 /** 서버가 한 작업에 받는 restricted_post_numbers 최대 개수. */
 private const val MAX_RESTRICTED_POST_NUMBERS = 1_000
 /** 다시 쓸 대기 신청은 만료까지 이만큼은 남아야 한다. 신청서를 보내고 송금할 시간, 기기 시계 오차를 감안한다. */
-private const val REUSE_MIN_REMAINING_MILLIS = 60 * 60_000L
+internal const val REUSE_MIN_REMAINING_MILLIS = 60 * 60_000L
 /** 서버(credit_purchases.expires_at 기본값)가 신청을 받아 두는 시간. */
 private const val PURCHASE_VALID_MILLIS = 24 * 60 * 60_000L
+/** 충전하기를 눌렀는데 잔고를 모를 때 읽기를 기다리는 최대 시간. */
+private const val BALANCE_WAIT_MILLIS = 5_000L
 
 /** UI state for credits and the server-side proxy job. Deletion never runs in this app. */
 @Stable
@@ -128,16 +134,63 @@ class ProxyCleanerController(
             runCatching { storage.saveFastOptOut(value) }
         }
 
-    // An active job holds the whole balance in reserve, so the balance reads 0 meanwhile.
+    // An active job holds the whole balance in reserve, so the balance reads 0 meanwhile (정산을 기다리는 동안도 같다).
     val canRunOnServer: Boolean
-        get() = hasActiveJob || (balance ?: 0L) >= 1L
+        get() = jobBusy || (balance ?: 0L) >= 1L
 
     val runOnServer: Boolean
         get() = canRunOnServer && !serverOptOut
     var showProgress by mutableStateOf(false)
 
+    /** 끝남 알림을 눌러 결과를 보려는 작업 ID. 이 계정 작업을 읽어 같은 작업이면 진행 창(결과)을 연다([openRequestedJobResult]). */
+    var jobResultRequest by mutableStateOf<String?>(null)
+        private set
+    private var jobResultRequestedAt = 0L
+
+    fun requestJobResult(jobId: String, nowMillis: Long = currentTimeMillis()) {
+        jobResultRequest = jobId
+        jobResultRequestedAt = nowMillis
+        openRequestedJobResult(nowMillis)
+    }
+
+    /**
+     * 요청한 작업의 결과 창을 열 때가 됐으면 연다. 로그인 전이거나 이 계정 작업을 아직 읽는 중이면 기다리고(앱을 새로 켜 들어온 경우),
+     * 읽었는데 다른 작업이면(다른 계정·새 작업) 요청을 버린다. 누른 지 [JOB_RESULT_REQUEST_MILLIS]가 지났으면 열지 않고 버린다
+     * (한참 뒤 읽기가 성공하는 순간 뜻밖에 뜨지 않게). 화면이 계정·작업·읽기 상태가 바뀔 때 부른다.
+     */
+    fun openRequestedJobResult(nowMillis: Long = currentTimeMillis()) {
+        val request = jobResultRequest ?: return
+        if (nowMillis - jobResultRequestedAt > JOB_RESULT_REQUEST_MILLIS) {
+            jobResultRequest = null
+            return
+        }
+        if (accountId == null || isRefreshing || !jobForCurrentAccount || checkedAccountId != accountId) return
+        if (job?.id == request) showProgress = true
+        jobResultRequest = null
+    }
+
+    /** 이 계정의 초고속 작업이 돈다(queued·running). 계정을 바꾸고 아직 새로 읽지 못한 예전 계정 작업은 보지 않는다. */
     val hasActiveJob: Boolean
+        get() = jobForCurrentAccount && job?.isActive == true
+
+    /**
+     * 마지막으로 읽은 작업이 돈다(계정 상관없이). 잔고는 계정 여러 개가 함께 쓰고 도는 작업이 잔고를 모두 떼어 두므로,
+     * 잔고 0을 풀이할 때와 원격 삭제가 끝났는지 볼 때만 쓴다.
+     */
+    val anyJobActive: Boolean
         get() = job?.isActive == true
+
+    /** 이 계정 작업이 중단 뒤 정산을 기다린다. 서버는 이때도 새 시작을 받지 않는다(job_already_active). */
+    val jobSettling: Boolean
+        get() = jobForCurrentAccount && job?.needsSettlement == true
+
+    /** 이 계정 작업에 중단을 요청했고 아직 돈다(러너가 멈추는 중). 진행 창처럼 클리너 탭도 "중단하는 중"으로 보이고 다른 방식으로 바꾸지 않는다. */
+    val jobStopping: Boolean
+        get() = hasActiveJob && (isCancelling || job?.cancelRequested == true)
+
+    /** 이 계정 작업이 돌거나 정산을 기다린다. 화면은 이 동안 새 시작을 막고 "진행 중"·"마무리 중"을 보인다. */
+    val jobBusy: Boolean
+        get() = hasActiveJob || jobSettling
 
     // 이 화면에서 답한 삭제 제한 말머리 글 갤러리(작업 ID, 갤러리 또는 "*" → 삭제 여부).
     // 러너·서버가 반영하기 전에도 다시 묻지 않고, 끝난 작업은 모두 답할 때까지 삭제분을 모은다.
@@ -228,7 +281,8 @@ class ProxyCleanerController(
             ledger = backend.ledger()
             // "새로고침"이 주기 확인보다 먼저 충전을 읽으면 주기 확인은 잔고가 그대로라 충전을 놓친다. 여기서도 같이 처리한다.
             // 처음 읽을 때(이전 잔고 없음)는 충전으로 보지 않는다.
-            if (previous != null) noteCharge(previous, current) else settleChargeRequest()
+            // 진행 중인 신청은 서버의 신청 상태로 본다(잔고 차이는 도는 작업·정산과 겹치면 틀린다). 모를 때만 잔고 차이로.
+            if (purchaseCharge() == null) { if (previous != null) noteCharge(previous, current) else settleChargeRequest() }
             job = backend.latestJob(accountId)
             // 앱을 켜 둔 채 만료된 신청은 비우고, 서버에 남은 대기 신청을 다시 읽는다(앱을 다시 켜도 진행 중인 신청을 이어서 보여 준다).
             clearExpiredPurchase()
@@ -256,6 +310,19 @@ class ProxyCleanerController(
         }
     }
 
+    /**
+     * 남은 삭제 개수를 아직 못 읽었으면 읽는다(도는 새로고침이 있으면 그걸 기다린다). [timeoutMillis] 안에 읽었으면 true.
+     * 잔고를 모른 채 충전 시트를 열면 이미 남은 개수가 있어도 계정 전체를 충전하라고 보여서, 시트를 열기 전에 부른다.
+     */
+    suspend fun ensureBalance(timeoutMillis: Long = BALANCE_WAIT_MILLIS): Boolean {
+        if (balance != null) return true
+        withTimeoutOrNull(timeoutMillis) {
+            while (isRefreshing) delay(100)
+            if (balance == null) refresh()
+        }
+        return balance != null
+    }
+
     /** 최근 충전 활동을 다시 읽는다. 보여 주기용이라 실패하면 마지막 값을 그대로 둔다. */
     suspend fun loadPurchaseActivity() {
         try {
@@ -267,21 +334,32 @@ class ProxyCleanerController(
     }
 
     /** Reuses the request ID after a lost response; the server owns pricing and issuance. */
+    // 이어 쓸 수 없는 신청 때문에 요청 ID를 버린 그 신청의 ID([createPurchase]).
+    private var droppedRequestFor: String? = null
+
     suspend fun createPurchase(requestedCount: Int): Pair<CreditPurchase?, String?> {
         if (isCreatingPurchase) return null to "충전 금액을 확인하고 있어요."
         justCharged = null
+        // 새 신청은 상태로 알아챈다. 남은 표시가 나중의 다른 충전을 잘못 건너뛰지 않게 지운다.
+        statusCharge = null
         if (requestedCount <= 0) return null to "삭제할 개수를 입력해 주세요."
         if (requestedCount > MAX_PURCHASE_COUNT) return null to proxyCleanerErrorMessage("invalid_requested_count")
         // 만료된 신청은 서버가 같은 요청 ID를 거절한다(purchase_expired). 미리 비워 처음부터 새 신청을 만든다.
         clearExpiredPurchase()
+        // 이어 쓸 수 없는 신청(만료가 가깝거나 가격이 바뀜)의 요청 ID를 다시 보내면 서버가 그 신청을 그대로 돌려준다.
+        // 화면은 이때 "새로 충전"으로 보내므로 새 ID로 새 신청을 만든다(응답을 놓쳐 신청이 없을 때만 같은 ID를 다시 쓴다).
+        // 그 신청마다 한 번만 버린다. 새 신청의 응답을 놓쳐 다시 누르면 방금 만든 요청 ID를 다시 보내 중복 신청을 막는다.
+        val stale = purchase?.takeIf { reusablePurchase() == null }
+        if (stale != null && droppedRequestFor != stale.id) { purchaseRequest = null; droppedRequestFor = stale.id }
         isCreatingPurchase = true
         return try {
             userCode = userCode ?: backend.createUserCode()
-            // 앱을 다시 켰어도 같은 개수·같은 금액으로 만들어 둔 대기 신청이 있으면 새로 만들지 않고 그걸 쓴다.
-            // 가격이 바뀐 뒤의 옛 신청은 화면 견적과 금액이 달라지므로 다시 쓰지 않는다.
-            val expectedAmount = pricing?.calculateQuote(requestedCount, 0)?.finalPrice
+            // 앱을 다시 켰어도 같은 개수로 만들어 둔 대기 신청이 화면과 같은 기준([reusablePendingPurchase])으로 이어 쓸 만하면 그걸 쓴다.
+            // 확인 안 된 신청은 1시간 넘게 남고 지금 가격과 같은 금액일 때만, 운영자가 확인한 신청은 만료 10분 전까지.
             if (purchaseRequest?.first != requestedCount &&
-                restorePendingPurchase(requestedCount, REUSE_MIN_REMAINING_MILLIS) { expectedAmount == null || it.amountWon == expectedAmount }) {
+                restorePendingPurchase(requestedCount, SEEN_REUSE_MIN_REMAINING_MILLIS) { p, seen ->
+                    reusablePendingPurchase(p, pricing, currentTimeMillis(), seen) != null
+                }) {
                 backend.logEvent("charge_click")
                 rememberChargeRequest(purchase)
                 return purchase to null
@@ -327,11 +405,11 @@ class ProxyCleanerController(
 
     /** 서버의 대기 신청을 [purchase]로 불러온다. 찾았으면 true. 읽지 못하면(이전 서버 등) 없는 것으로 본다. */
     private suspend fun restorePendingPurchase(
-        requestedCount: Int?, minRemainingMillis: Long, accept: (CreditPurchase) -> Boolean = { true }
+        requestedCount: Int?, minRemainingMillis: Long, accept: (CreditPurchase, Boolean) -> Boolean = { _, _ -> true }
     ): Boolean {
         val (pending, seen) = try { backend.pendingPurchase(requestedCount, minRemainingMillis) }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: return false
-        if (!accept(pending)) return false
+        if (!accept(pending, seen)) return false
         if (pending.id != purchase?.id) purchaseRequest = null
         purchase = pending
         requestSeen = seen
@@ -339,17 +417,12 @@ class ProxyCleanerController(
     }
 
     /** 같은 개수로 충전하면 [createPurchase]가 다시 쓸 대기 신청. 충전 시트는 이것만 이어 쓴다고 알린다. */
-    fun reusablePurchase(nowMillis: Long = currentTimeMillis()): CreditPurchase? = reusablePendingPurchase(purchase, pricing, nowMillis)
+    fun reusablePurchase(nowMillis: Long = currentTimeMillis()): CreditPurchase? = reusablePendingPurchase(purchase, pricing, nowMillis, requestSeen)
 
     /** Re-reads the balance; returns the amount just charged by the operator, or 0. */
     suspend fun refreshBalance(): Long {
         if (userCode == null) return 0L
         val account = accountId
-        purchase?.takeIf { !requestSeen }?.let { pending ->
-            // 확인 표시는 안내용이라 실패해도 다음 갱신 때 다시 본다.
-            try { if (backend.purchaseRequestSeen(pending.id) && purchase?.id == pending.id) requestSeen = true }
-            catch (e: CancellationException) { throw e } catch (_: Exception) {}
-        }
         return try {
             val current = backend.balance()
             // 이전 잔고는 응답 직후에 읽는다("새로고침"과 겹쳐도 같은 충전을 두 번 세지 않게).
@@ -358,9 +431,16 @@ class ProxyCleanerController(
             val previous = balance
             balance = current
             if (previous == null) settleChargeRequest()
-            val charged = if (previous == null || current == previous) 0L else {
-                ledger = backend.ledger()
-                noteCharge(previous, current)
+            // 진행 중인 신청은 서버의 신청 상태로 본다(확인 표시도 같이). 초고속이 돌며 충전분을 떼어 가거나 정산과 겹치면
+            // 잔고 차이·장부 맨 앞으로는 충전을 적게 세거나 놓쳤다. 상태를 모를 때(신청 없음·이전 서버·읽기 실패)만 잔고 차이로 본다.
+            val credited = purchaseCharge()
+            val charged = when {
+                credited != null -> credited
+                previous == null || current == previous -> 0L
+                else -> {
+                    ledger = backend.ledger()
+                    noteCharge(previous, current)
+                }
             }
             // 충전 처리 뒤에 둔다: 여기 작업 읽기가 실패해도 방금 들어온 충전을 놓치지 않는다.
             markCheckedAfterPoll(account)
@@ -392,14 +472,72 @@ class ProxyCleanerController(
      * Refunds also raise the balance; only report operator charges.
      */
     private fun noteCharge(previous: Long, current: Long): Long {
-        if (current <= previous || ledger.firstOrNull()?.kind != "charge") return 0L
+        val top = ledger.firstOrNull()
+        if (current <= previous || top?.kind != "charge") return 0L
+        // 신청 상태로 이미 센 충전이 잔고 차이로 다시 보이면(상태를 먼저 보고 잔고를 늦게 읽음) 또 세지 않는다.
+        if (top == countedCharge) return 0L
+        // 상태로 세고 그 장부 줄을 아직 모른다(장부를 읽는 중·읽기 실패). 같은 개수의 충전이면 그 충전으로 보고 한 번 건너뛴다.
+        statusCharge?.let { counted ->
+            if (current - previous == counted || top.delta == counted) {
+                statusCharge = null
+                countedCharge = top
+                return 0L
+            }
+        }
+        return finishCharge(current - previous)
+    }
+
+    /** 신청 상태로 센 충전의 장부 줄. 다음 확인의 잔고 차이가 같은 충전을 또 세지 않게 한다. */
+    private var countedCharge: CreditLedgerEntry? = null
+    /** 신청 상태로 센 충전 개수 중 장부 줄([countedCharge])을 아직 모르는 것. 장부를 기다리기 전에 세운다. */
+    private var statusCharge: Long? = null
+
+    /**
+     * 진행 중인 신청([purchase])의 서버 상태를 읽는다(운영자 확인 표시도 함께 갱신). 충전됐으면 신청을 끝내고 신청한 개수를,
+     * 기다리는 사이 다른 확인이 이 신청을 끝냈으면 0을 돌려준다. 그 밖(신청 없음·아직 대기·상태 모름)은 null이라 부르는 쪽이
+     * 잔고 차이로 본다: 이 신청이 대기 중이어도 이전 신청·직접 지급 같은 다른 충전은 잔고 차이로만 알 수 있다.
+     */
+    private suspend fun purchaseCharge(): Long? {
+        val pending = purchase ?: return null
+        val progress = try { backend.purchaseProgress(pending.id) }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        // 기다리는 사이 다른 확인이 이 신청을 끝냈거나 새 신청으로 바뀌었다(같은 충전을 두 번 세지 않는다).
+        if (purchase?.id != pending.id) return 0L
+        if (progress == null) {
+            // 상태를 모르는 서버: 확인 표시만 예전처럼 읽는다. 안내용이라 실패해도 다음 갱신 때 다시 본다.
+            if (!requestSeen) try { if (backend.purchaseRequestSeen(pending.id) && purchase?.id == pending.id) requestSeen = true }
+                catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            return null
+        }
+        val (status, seen) = progress
+        if (status != "credited") {
+            if (seen) requestSeen = true
+            return null
+        }
+        finishCharge(pending.creditedCount)
+        // 장부를 기다리기 전에 표시를 세운다: 그 사이 다른 확인(신청은 이미 비었다)이 잔고 차이로 같은 충전을 또 세지 않게.
+        statusCharge = pending.creditedCount
+        // 장부를 다시 읽어 이 충전 줄을 기억한다. 실패·취소면 표시가 남아 다음 잔고 차이 한 번을 건너뛴다.
+        try {
+            val read = backend.ledger()
+            ledger = read
+            read.firstOrNull { it.kind == "charge" }?.let { line ->
+                // 기다리는 사이 다른 확인이 표시로 건너뛰며 이미 기억했으면 그대로 둔다.
+                if (statusCharge != null) { countedCharge = line; statusCharge = null }
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        return pending.creditedCount
+    }
+
+    /** 충전을 확인했다: 신청을 끝내고 충전 탭 안내에 [count]를 더한다. */
+    private fun finishCharge(count: Long): Long {
         purchaseRequest = null
         purchase = null
         requestSeen = false
-        justCharged = (justCharged ?: 0L) + (current - previous)
+        justCharged = (justCharged ?: 0L) + count
         // 충전을 마쳤으면 어느 길로 왔든 초고속으로 바꾼다(신청 창을 닫았어도, 전에 일반을 골랐어도).
         switchToFastAfterCharge()
-        return current - previous
+        return count
     }
 
     /**
@@ -565,7 +703,7 @@ class ProxyCleanerController(
     /** [start]와 같지만, 이번 요청을 서버가 받았는지와 이미 있던 작업을 찾아 보여 주는 것을 구분한다. */
     suspend fun submit(deleteType: String, config: ProxyJobConfig, userId: String, password: String): ProxyStartResult {
         if (isStarting) return ProxyStartResult.Failed(null)
-        if (hasActiveJob) return ProxyStartResult.Failed(proxyCleanerErrorMessage("job_already_active"))
+        if (jobBusy) return ProxyStartResult.Failed(proxyCleanerErrorMessage("job_already_active"))
         isStarting = true
         accountId = userId
         // 끝난 작업의 삭제 제한 말머리 글을 지우는 시작이면, 시작된 뒤 원래 작업에 삭제 답을 보낸다.
@@ -646,6 +784,13 @@ sealed interface ProxyStartResult {
     data class Failed(val message: String?, val maybeStarted: Boolean = false) : ProxyStartResult
 }
 
+/**
+ * 초고속 시작 뒤 지울 멈춘 일반 삭제 기록(이어하기로 연 작업·초고속으로 넘기며 멈춘 작업). 서버가 이번 요청을 받았을 때만 지운다.
+ * 응답을 놓쳐 찾은 작업([ProxyStartResult.Recovered])은 이번 요청인지 몰라 남긴다(잃는 것보다 카드가 남는 편이 낫다).
+ */
+internal fun taskToDiscardAfterProxyStart(result: ProxyStartResult, takeoverTaskId: String?): String? =
+    takeoverTaskId.takeIf { result == ProxyStartResult.Started }
+
 /** 서버가 요청을 분명히 거절했다(받지 않았다). 응답이 끊겼거나 서버 오류·이미 진행 중인 작업이면 받았을 수도 있다. */
 private fun ProxyCleanerException.isDefiniteRefusal(): Boolean =
     code !in setOf("network", "invalid_server_response", "job_already_active") && !code.startsWith("http_5")
@@ -660,20 +805,40 @@ private fun Exception.toProxyMessage(): String = when (this) {
  * [createPurchase][ProxyCleanerController.createPurchase]가 대기 신청을 다시 쓰는 조건: 만료까지 [REUSE_MIN_REMAINING_MILLIS] 넘게 남았고
  * 지금 가격으로 같은 금액(가격을 모르면 금액은 보지 않는다). 아니면 null — 같은 개수로 충전해도 새 신청이 생기므로 시트는 신청이 없는 것처럼 연다.
  */
-internal fun reusablePendingPurchase(purchase: CreditPurchase?, pricing: ProxyCleanerPricing?, nowMillis: Long): CreditPurchase? =
+/** 운영자가 확인한 신청을 이어 쓰려면 만료까지 남아야 하는 시간(송금·승인 여유). */
+internal const val SEEN_REUSE_MIN_REMAINING_MILLIS = 10 * 60_000L
+
+internal fun reusablePendingPurchase(purchase: CreditPurchase?, pricing: ProxyCleanerPricing?, nowMillis: Long,
+                                     seen: Boolean = false): CreditPurchase? =
     purchase?.takeIf { p ->
+        // 운영자가 메시지를 확인해 송금만 남았으면(seen) 만료 전까지 그 금액으로 승인된다. 송금 직전인 사람을 새 충전으로 보내지 않는다.
+        // 그래도 만료 직전 송금은 승인 전에 만료될 수 있어 몇 분은 남긴다.
+        if (seen) return@takeIf p.expiresAtMillis?.let { it - nowMillis >= SEEN_REUSE_MIN_REMAINING_MILLIS } ?: true
         (p.expiresAtMillis?.let { it - nowMillis >= REUSE_MIN_REMAINING_MILLIS } ?: true) &&
             (pricing == null || pricing.calculateQuote(p.requestedCount, 0).finalPrice == p.amountWon)
     }
 
-/** 초고속 삭제가 끝났을 때 알림 문구. Android 백그라운드 확인과 PC 트레이 알림이 같이 쓴다. */
-fun proxyJobFinishedMessage(job: ProxyJob): String {
-    val deleted = "${formatNumber(job.deletedCount.toLong())}개"
-    return when (job.status) {
-        "completed" -> "초고속 삭제 완료 · $deleted 삭제했어요"
-        "cancelled" -> "초고속 삭제를 중단했어요 · $deleted 삭제했어요"
-        else -> "초고속 삭제가 멈췄어요 · $deleted 삭제했어요. 앱에서 확인해 주세요."
+/** 이어 쓸 수 없는 신청 카드의 제목·이유 줄. [warn]이면 이유 줄을 경고 색으로(가격이 내린 건 나쁜 소식이 아니다). */
+internal data class StaleRequestNote(val title: String, val reason: String, val warn: Boolean, val priceChanged: Boolean = false)
+
+/**
+ * 만료 전인데 이어 쓸 수 없는 신청([reusablePendingPurchase]가 null)의 충전 탭 카드 제목·이유. 충전 탭도 3줄·충전 시트와 같은 기준으로
+ * "충전 이어서 하기" 대신 새 충전으로 보낸다. 이어 쓸 수 있거나 신청이 없거나 이미 만료됐으면 null.
+ */
+internal fun pendingNotReusableNote(purchase: CreditPurchase?, pricing: ProxyCleanerPricing?, nowMillis: Long,
+                                    seen: Boolean = false): StaleRequestNote? {
+    if (purchase == null || reusablePendingPurchase(purchase, pricing, nowMillis, seen) != null) return null
+    if (purchase.expiresAtMillis?.let { it <= nowMillis } == true) return null
+    // 확인된 신청은 가격과 상관없이 이어 쓰므로, 못 쓰게 된 까닭은 만료뿐이다.
+    val newWon = pricing?.calculateQuote(purchase.requestedCount, 0)?.finalPrice
+    if (!seen && newWon != null && newWon != purchase.amountWon) {
+        // 새 금액을 같이 말해야 이전 금액과 견줄 수 있다. 내렸으면 좋은 소식을 제목으로.
+        val reason = "같은 ${formatNumber(purchase.requestedCount.toLong())}개가 이제 ${formatWon(newWon.toDouble())}이에요"
+        return if (newWon < purchase.amountWon) StaleRequestNote("더 싸게 새로 충전할 수 있어요", reason, warn = false, priceChanged = true)
+        else StaleRequestNote("가격이 바뀌어 새로 충전해야 해요", reason, warn = true, priceChanged = true)
     }
+    // 남은 분을 말하면 "그 안에 보내면 되겠다"로 읽혀(채점 여러 번) "곧"으로 쓴다. 할 일이 아니라 사정이라 경고 색을 쓰지 않는다.
+    return StaleRequestNote("이전 신청이 곧 자동 취소돼요", "운영자 확인까지 시간이 모자라 이어서 송금할 수 없어요", warn = false)
 }
 
 /**

@@ -33,7 +33,14 @@ data class DeleteFailures(
     /** 글을 다시 지울 때 삭제 제한 말머리 확인을 넣을지(작업의 "삭제 제한 말머리 글도 지우기" 옵션). 갤러리별 답은 넣지 않는다. */
     val confirmRestricted: Boolean = false,
     /** 번호마다 이유("종류:번호" → NETWORK·REFUSED·CAPTCHA). 나중에 지운 번호를 뺄 때 그 이유 수에서 뺀다. */
-    val reasons: Map<String, String> = emptyMap()
+    val reasons: Map<String, String> = emptyMap(),
+    /** 못 지운 글 번호 → 게시판 갤러리 ID. 다시 시도할 때 그 갤러리를 삭제 제한 말머리 "삭제"로 답했으면 확인을 넣는다. */
+    val galleries: Map<String, String> = emptyMap(),
+    /**
+     * "원글 확인 필요": "내 글에 단 댓글만"에서 원글을 못 읽어 못 지운 댓글 번호 → 원글 주소.
+     * 다시 시도는 이 댓글만 원글을 다시 읽어 내 글(또는 지워진 글)일 때만 지운다. 예전 기록엔 없어 빈 값.
+     */
+    val postChecks: Map<String, String> = emptyMap()
 ) {
     val total: Int get() = network + refused + captcha
     fun numbersOf(type: String): List<String> = if (type == "posting") postNumbers else commentNumbers
@@ -70,7 +77,9 @@ fun DeleteRunResult.retryTask(twoCaptchaApiKey: String): DeleteTaskProgress? {
         twoCaptchaApiKey = twoCaptchaApiKey,
         deleteQuestionPosts = type == "posting" && failures.confirmRestricted,
         recordGuestbookLog = false,
-        retryPostNumbers = numbers
+        retryPostNumbers = numbers,
+        // 원글 확인 필요 표시도 넘겨, 다시 시도가 그 댓글은 원글부터 다시 본다(번호만으로 지우지 않게).
+        failures = DeleteFailures(galleries = failures.galleries, postChecks = failures.postChecks)
     )
     return task(phases[0].first, phases[0].second).copy(followUp = phases.getOrNull(1)?.let { task(it.first, it.second) })
 }
@@ -165,6 +174,8 @@ data class DeleteTaskProgress(
     val newestFirstPage: Int = 1,
     val newestFirstBatchStartDeleted: Int = 0,
     val newestFirstTotalCount: Int = -1,
+    /** 최근 글부터 지우기에서 지금 쪽에서 이미 끝낸(지움·남김·못 지움) 번호. 이어할 때 다시 세지 않는다. 예전 기록엔 없어 null로 읽힌다. */
+    val newestFirstDonePosts: List<String> = emptyList(),
     val state: DeleteTaskState = DeleteTaskState.RUNNING,
     val statusMessage: String = "",
     val captchaRequired: Boolean = false,
@@ -185,8 +196,10 @@ data class DeleteTaskProgress(
         twoCaptchaApiKey = twoCaptchaApiKey,
         restrictedPostNumbers = restrictedPostNumbers ?: emptyList(),
         retryPostNumbers = retryPostNumbers ?: emptyList(),
+        newestFirstDonePosts = newestFirstDonePosts ?: emptyList(),
         failures = failures?.let {
-            it.copy(postNumbers = it.postNumbers ?: emptyList(), commentNumbers = it.commentNumbers ?: emptyList(), reasons = it.reasons ?: emptyMap())
+            it.copy(postNumbers = it.postNumbers ?: emptyList(), commentNumbers = it.commentNumbers ?: emptyList(), reasons = it.reasons ?: emptyMap(),
+                galleries = it.galleries ?: emptyMap(), postChecks = it.postChecks ?: emptyMap())
         } ?: DeleteFailures(),
         followUp = followUp?.withStoredDefaults()
     )

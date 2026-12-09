@@ -30,14 +30,35 @@ class ProxyJobWatcherTest {
         val pending = scheduler.allPendingJobs.singleOrNull { it.service.className == ProxyJobCheckService::class.java.name }
         assertNotNull(pending)
         assertEquals(true, pending!!.isPeriodic)
-        assertEquals("job-a" to "tester", ProxyJobWatcher.watchedJob(context))
+        assertEquals(mapOf("job-a" to "tester"), ProxyJobWatcher.watchedJobs(context))
 
-        // 다른 작업의 종료는 감시를 끊지 않는다.
+        // 지켜보지 않는 작업의 종료는 감시를 끊지 않는다.
         ProxyJobWatcher.finished(context, job("job-b", "completed"), notify = false)
-        assertNotNull(ProxyJobWatcher.watchedJob(context))
+        assertEquals(setOf("job-a"), ProxyJobWatcher.watchedJobs(context).keys)
 
         ProxyJobWatcher.finished(context, job("job-a", "completed"), notify = false)
-        assertNull(ProxyJobWatcher.watchedJob(context))
+        assertEquals(emptyMap<String, String?>(), ProxyJobWatcher.watchedJobs(context))
         assertNull(scheduler.allPendingJobs.firstOrNull { it.service.className == ProxyJobCheckService::class.java.name })
+    }
+
+    // 계정 A로 시작한 뒤 계정 B로도 시작해도 A를 덮어쓰지 않는다. 둘 다 끝나야 예약을 끈다.
+    @Test fun watchesEachAccountsJobSeparately() {
+        ProxyJobWatcher.watch(context, "job-a", "alice")
+        ProxyJobWatcher.watch(context, "job-b", "bob")
+        assertEquals(mapOf("job-a" to "alice", "job-b" to "bob"), ProxyJobWatcher.watchedJobs(context))
+
+        ProxyJobWatcher.finished(context, job("job-a", "completed"), notify = false)
+        assertEquals(mapOf("job-b" to "bob"), ProxyJobWatcher.watchedJobs(context))
+        assertNotNull(scheduler.allPendingJobs.firstOrNull { it.service.className == ProxyJobCheckService::class.java.name })
+
+        ProxyJobWatcher.finished(context, job("job-b", "completed"), notify = false)
+        assertNull(scheduler.allPendingJobs.firstOrNull { it.service.className == ProxyJobCheckService::class.java.name })
+    }
+
+    // 업데이트 전 판이 남긴 작업 하나도 이어서 지켜본다.
+    @Test fun readsTheJobSavedByTheOldVersion() {
+        context.getSharedPreferences("proxy_job_watch", android.content.Context.MODE_PRIVATE).edit()
+            .putString("job_id", "job-old").putString("account_id", "tester").commit()
+        assertEquals(mapOf("job-old" to "tester"), ProxyJobWatcher.watchedJobs(context))
     }
 }

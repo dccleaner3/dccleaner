@@ -1,8 +1,6 @@
 package com.dccleaner.app.ui.cleaner
 
 import com.dccleaner.app.ui.proxy.ultraAccent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -14,21 +12,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -79,9 +69,7 @@ fun PostDeleteConditionCard(
     onMinPostAgeDaysToDeleteChange: (String) -> Unit,
     dateRecentOnly: Boolean,
     onDateRecentOnlyChange: (Boolean) -> Unit,
-    proxySpeedPerHour: Int? = null,
-    runOnServer: Boolean = false,
-    onRequireLocal: (apply: () -> Unit) -> Unit = { it() }
+    proxySpeedPerHour: Int? = null
 ) {
     val activeOptions = buildList {
         if (recommendFilterEnabled) add(DeleteFilterOption(DeleteFilterType.RECOMMEND, minRecommendToKeep.ifBlank { "1" }))
@@ -144,16 +132,14 @@ fun PostDeleteConditionCard(
             )
             DeleteSectionDivider(uiColors)
             // "최근 … 부터 삭제"는 댓글 쪽처럼 맨 밑에 둔다.
-            AdvancedOptions(listOf(deleteNewestFirst, deleteQuestionPosts).count { it }) {
+            AdvancedOptions {
                 DeleteSwitchRow(
                     uiColors, "삭제 제한 말머리 글도 삭제하기", "켜면 묻지 않고 지워요 · 그 갤러리에서 차단돼요".keepWords(), deleteQuestionPosts,
                     if (deleteQuestionPosts) uiColors.warningText else uiColors.textSecondary, onDeleteQuestionPostsChange
                 )
                 DeleteSwitchRow(
-                    uiColors, "최근 글부터 삭제", "최근 글부터 한 페이지씩 지워요", deleteNewestFirst
-                ) { enabled ->
-                    if (runOnServer && enabled) onRequireLocal { onDeleteNewestFirstChange(true) } else onDeleteNewestFirstChange(enabled)
-                }
+                    uiColors, "최근 글부터 삭제", null, deleteNewestFirst, onDeleteNewestFirstChange
+                )
             }
             DeleteSectionDivider(uiColors)
             // The server is halved by the same filters that halve a local run.
@@ -197,25 +183,15 @@ internal fun DeleteSectionDivider(uiColors: UiColors) {
     HorizontalDivider(Modifier.padding(vertical = 8.dp), color = uiColors.outline)
 }
 
-/** 자주 안 쓰는 스위치를 접어 두는 줄. 켜진 게 있으면 처음부터 펼쳐 둔다. */
+/** 자주 안 쓰는 스위치 묶음. 늘 펼쳐 둔다(사용자 2026-12-07). */
 @Composable
-internal fun AdvancedOptions(enabledCount: Int, content: @Composable ColumnScope.() -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(enabledCount > 0) }
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { expanded = !expanded }
-            .heightIn(min = 48.dp).padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            if (enabledCount > 0) "고급 옵션 · ${enabledCount}개 켜짐" else "고급 옵션",
-            style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)
-        )
-        Icon(
-            if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-            contentDescription = if (expanded) "고급 옵션 접기" else "고급 옵션 펼치기"
-        )
-    }
-    AnimatedVisibility(expanded) { Column(content = content) }
+internal fun AdvancedOptions(content: @Composable ColumnScope.() -> Unit) {
+    Text(
+        // 같은 시트의 "갤러리"·"조건" 제목(SheetSectionTitle)과 같은 글자.
+        "고급 옵션", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 12.dp)
+    )
+    Column(content = content)
 }
 
 /** 줄 전체를 눌러도 켜고 끌 수 있는 스위치 줄. */
@@ -223,7 +199,7 @@ internal fun AdvancedOptions(enabledCount: Int, content: @Composable ColumnScope
 internal fun DeleteSwitchRow(
     uiColors: UiColors,
     title: String,
-    description: String,
+    description: String?,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) = DeleteSwitchRow(uiColors, title, description, checked, null, onCheckedChange)
@@ -233,7 +209,8 @@ internal fun DeleteSwitchRow(
 internal fun DeleteSwitchRow(
     uiColors: UiColors,
     title: String,
-    description: String,
+    /** null이면 제목만(제목과 같은 말을 되풀이하지 않는다). */
+    description: String?,
     checked: Boolean,
     descriptionColor: Color?,
     onCheckedChange: (Boolean) -> Unit
@@ -246,8 +223,10 @@ internal fun DeleteSwitchRow(
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            if (descriptionColor == null) DeleteOptionDescription(description)
-            else Text(description, Modifier.padding(end = 8.dp), color = descriptionColor, style = MaterialTheme.typography.bodySmall)
+            if (description != null) {
+                if (descriptionColor == null) DeleteOptionDescription(description)
+                else Text(description, Modifier.padding(end = 8.dp), color = descriptionColor, style = MaterialTheme.typography.bodySmall)
+            }
         }
         Switch(
             checked, null, colors = dccleanerSwitchColors(uiColors),

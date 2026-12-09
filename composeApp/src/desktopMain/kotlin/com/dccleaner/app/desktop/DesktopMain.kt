@@ -68,7 +68,7 @@ fun main(args: Array<String>) {
             Window(
                 state = windowState,
                 onCloseRequest = { closeRequested = true },
-                title = "디시클리너 모바일 & PC",
+                title = "디시클리너",
                 icon = appIcon
             ) {
                 LaunchedEffect(Unit) {

@@ -43,7 +43,7 @@ actual fun CommentCleanerTabContent(
     CommentCleanerScreen(
         state = rememberCommentMonitorState(remember(context) { androidCommentMonitorStorage(context) }),
         running = running,
-        platformNote = "앱을 닫아도 알림을 띄워 두고 백그라운드에서 계속 지켜봐요",
+        platformNote = "앱을 닫아도 알림을 띄워 두고 계속 지켜봐요",
         uiColors = uiColors,
         onStartCommentCleaner = onStartCommentCleaner,
         onStopCommentCleaner = onStopCommentCleaner,

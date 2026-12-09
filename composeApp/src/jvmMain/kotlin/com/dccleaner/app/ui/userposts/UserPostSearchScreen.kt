@@ -1,10 +1,11 @@
 package com.dccleaner.app.ui.userposts
 
 import com.dccleaner.app.ui.dialog.SubpageWork
-import com.dccleaner.app.ui.shared.DescriptionWithHelp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import com.dccleaner.app.ui.shared.PinnedBottomBar
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -63,23 +64,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.UiColors
-import com.dccleaner.app.platform.PlatformFamily
-import com.dccleaner.app.platform.currentPlatform
 import com.dccleaner.app.ranking.GalleryRankingCrawler
 import com.dccleaner.app.ranking.KST
 import com.dccleaner.app.ranking.RankingGallery
 import com.dccleaner.app.ui.theme.BusyBar
 import com.dccleaner.app.ui.theme.BusyIndicator
 import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
+import com.dccleaner.app.ui.theme.tabularNums
 import com.dccleaner.app.userposts.FoundPost
 import com.dccleaner.app.userposts.PostKind
 import com.dccleaner.app.userposts.UserPostSearchRequest
 import com.dccleaner.app.userposts.UserPostSearchRunner
 import com.dccleaner.app.userposts.UserPostSearchState
 import com.dccleaner.app.userposts.UserPostTargetKind
+import com.dccleaner.app.platform.PlatformFamily
+import com.dccleaner.app.platform.currentPlatform
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -182,15 +185,16 @@ actual fun UserPostSearchContent(uiColors: UiColors, modifier: Modifier) {
             UserPostSearchState.Idle -> Unit
         }
 
-        if (state == UserPostSearchState.Idle) DescriptionWithHelp("식별코드·IP로 한 사람이 갤러리에 쓴 글을 모아요", "user-posts", uiColors)
+        // 작은 폰에서 고정된 '글 찾기' 위로 식별코드 칸까지 보이게 입력 카드의 위아래 여백을 줄인다.
+        // 갤러리 칸은 위에 떠오르는 이름 자리(8dp)가 있어 위를 덜 둔다(보이는 여백은 위아래 12dp).
         SectionLabel("갤러리", uiColors)
-        SearchCard(uiColors) {
+        SearchCard(uiColors, Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 12.dp)) {
             OutlinedTextField(
                 value = gallery,
                 onValueChange = { gallery = it; inputError = null },
                 label = { Text("갤러리 주소 또는 ID") },
                 placeholder = { Text("gall.dcinside.com/board/lists/?id=…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                supportingText = { Text(errorOf(InputField.GALLERY) ?: "PC·모바일 주소, 갤러리 ID 모두 돼요") },
+                supportingText = errorOf(InputField.GALLERY)?.let { msg -> @Composable { Text(msg) } },
                 isError = errorOf(InputField.GALLERY) != null,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
@@ -200,14 +204,13 @@ actual fun UserPostSearchContent(uiColors: UiColors, modifier: Modifier) {
             )
         }
 
-        Spacer(Modifier.size(4.dp))
         SectionLabel("찾을 사람", uiColors)
-        SearchCard(uiColors) {
+        SearchCard(uiColors, Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             ChoiceRow(UserPostTargetKind.entries, kind, { if (it == UserPostTargetKind.UID) "식별코드" else "유동 IP" }, uiColors) {
                 kind = it
                 inputError = null
             }
-            Spacer(Modifier.size(12.dp))
+            Spacer(Modifier.size(4.dp))
             when (kind) {
                 UserPostTargetKind.UID -> SearchField(
                     value = uid, onValueChange = { uid = it; inputError = null }, label = "식별코드", placeholder = "예: cling2258",
@@ -223,7 +226,7 @@ actual fun UserPostSearchContent(uiColors: UiColors, modifier: Modifier) {
                     Spacer(Modifier.size(4.dp))
                     SearchField(
                         value = nickname, onValueChange = { nickname = it; inputError = null }, label = "글쓴이 닉네임", placeholder = DEFAULT_NICKNAME,
-                        hint = "디시 검색에 필요해요 · 유동 기본은 ㅇㅇ", error = errorOf(InputField.NICKNAME), uiColors = uiColors,
+                        hint = "디시 검색에 필요해요", error = errorOf(InputField.NICKNAME), uiColors = uiColors,
                         keyboardType = KeyboardType.Text, onDone = ::start
                     )
                     Spacer(Modifier.size(4.dp))
@@ -232,14 +235,16 @@ actual fun UserPostSearchContent(uiColors: UiColors, modifier: Modifier) {
             }
         }
 
-        Spacer(Modifier.size(8.dp))
-        Button(
-            onClick = ::start,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
-            shape = RoundedCornerShape(12.dp)
-        ) { Text("글 찾기", fontWeight = FontWeight.Bold) }
-        SearchNotes(uiColors)
+        // 작은 폰에서도 스크롤 없이 누를 수 있게 탭 바 위에 고정한다(찾는 중·결과에서는 같은 자리에 그때 할 일이 온다).
+        com.dccleaner.app.ui.shared.PinnedBottomBar {
+            Button(
+                onClick = ::start,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("글 찾기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+        }
+        // 찾기 전에는 안내를 두지 않는다(멈춤 안내는 찾는 동안, 닉네임 한계는 결과 아래와 "사용법"에 있다, 사용자 2026-12-03).
     }
 }
 
@@ -272,10 +277,11 @@ private fun SearchField(
     )
 }
 
-/** 찾기가 언제 멈추는지와 결과를 믿기 전에 알아야 할 한계를 늘 보인다. */
+/** 찾는 동안·결과 아래에 찾기가 언제 멈추는지와 결과를 믿기 전에 알아야 할 한계를 보인다. */
 @Composable
 private fun SearchNotes(uiColors: UiColors) {
     // 찾기는 이 기기에서 돈다. 안드로이드는 앱을 내려도 이어 찾지만 시스템이 멈출 수 있고(돌아오면 한 번 이어 찾는다), PC는 창을 내려도 계속된다.
+    // "앱을 내리면 멈춰요"는 사용자가 고른 안내(2026-12-01 통일 작업 14번). 2026-12-03 사용자가 찾기 전 화면에서는 빼고 찾는 동안만 보이게 바꿈.
     val stopsWhen = if (currentPlatform.family == PlatformFamily.Android) "앱을 내리면 멈출 수 있어요" else "앱을 끄면 멈춰요"
     for (note in listOf(stopsWhen, "닉네임을 바꾸기 전에 쓴 글은 찾지 못해요")) {
         Text(note, Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -315,11 +321,21 @@ private fun StartingCard(uiColors: UiColors, request: UserPostSearchRequest) {
             style = MaterialTheme.typography.bodyLarge)
         Spacer(Modifier.size(10.dp))
         BusyBar(Modifier.fillMaxWidth(), color = uiColors.primary)
-        OutlinedButton(
-            onClick = UserPostSearchRunner::stop,
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp)
-        ) { Text("찾기 중단") }
+    }
+    PinnedBottomBar { SearchingBar(uiColors, untilEnd = false) }
+}
+
+/** 찾는 동안 탭 바 위에 고정되는 한 줄: 찾는 중 표시와 중단 버튼. 목록 어디를 보고 있어도 찾는 중인지 알 수 있다. */
+@Composable
+private fun SearchingBar(uiColors: UiColors, untilEnd: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        // 매 프레임 움직이는 표시를 따로 그려, 화면의 다른 부분이 매 프레임 다시 그려지지 않게 한다.
+        BusyIndicator(Modifier.size(22.dp).graphicsLayer(), color = uiColors.primary, strokeWidth = 2.5.dp)
+        Spacer(Modifier.width(12.dp))
+        Text(if (untilEnd) "처음 글까지 찾는 중…" else "찾는 중…", style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f))
+        OutlinedButton(onClick = UserPostSearchRunner::stop, modifier = Modifier.heightIn(min = 52.dp),
+            shape = RoundedCornerShape(12.dp)) { Text("찾기 중단", maxLines = 1, color = uiColors.danger) }
     }
 }
 
@@ -372,7 +388,7 @@ private fun ActiveContent(uiColors: UiColors, state: UserPostSearchState.Active,
             }
         }
         Spacer(Modifier.size(10.dp))
-        // 진행률은 큰 갤러리에서 거의 늘지 않아 오해만 줘서 보여 주지 않는다. 찾는 중인지는 목록 아래에서 알린다.
+        // 진행률은 큰 갤러리에서 거의 늘지 않아 오해만 줘서 보여 주지 않는다. 찾는 중인지는 아래 고정 영역에서 알린다.
         // 작성자를 숨긴 갤러리라 멈춘 것도 끝(exhausted)으로 오므로, 그때는 다 확인했다고 하지 않는다.
         val done = state.exhausted && state.error == null
         // 비율 대신 최근 글을 얼마나(대략) 확인했는지 보여 준다. 첫 범위(글 약 1만 개)를 다 보기 전에는 붙이지 않는다.
@@ -381,12 +397,17 @@ private fun ActiveContent(uiColors: UiColors, state: UserPostSearchState.Active,
             state.checkedPosts >= 10_000 -> " · 최근 글 약 ${"%,d".format((state.checkedPosts + 5_000) / 10_000)}만 개 확인"
             else -> ""
         }
+        // 찾는 동안 늘어나는 숫자 폭을 고르게(갤창랭킹·리캡 진행 줄과 같게).
         Text("찾은 글 ${"%,d".format(state.posts.size)}개$checked",
-            style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+            style = MaterialTheme.typography.bodySmall.tabularNums, color = uiColors.textSecondary)
     }
     if (ipMode) IpWarning(uiColors, target.value)
 
-    Card(colors = CardDefaults.cardColors(containerColor = uiColors.card), shape = RoundedCornerShape(16.dp),
+    // 찾는 중 표시·오류(다시 시도할 수 있을 때)는 아래 고정 영역에 있어, 목록 끝에는 그 밖의 안내만 둔다.
+    val footerText = !state.loading && if (state.error != null) state.exhausted
+        else state.exhausted || state.lastRoundEmpty || state.posts.isEmpty()
+    // 아직 찾은 글도 알릴 말도 없으면(첫 찾기 중) 빈 카드를 그리지 않는다.
+    if (state.posts.isNotEmpty() || footerText) Card(colors = CardDefaults.cardColors(containerColor = uiColors.card), shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()) {
         // 매번 새 날짜 객체를 넘기면 글 줄이 모두 다시 그려져, 화면을 여는 동안 한 번만 정한다.
         val today = remember { LocalDate.now(KST) }
@@ -405,30 +426,40 @@ private fun ActiveContent(uiColors: UiColors, state: UserPostSearchState.Active,
                 Text("찾은 글 더 보기 · ${"%,d".format(hiddenCount)}개 남음", color = uiColors.primary)
             }
         }
-        if (state.posts.isNotEmpty()) HorizontalDivider(color = uiColors.outline)
-        ResultFooter(uiColors, state)
+        if (footerText) {
+            if (state.posts.isNotEmpty()) HorizontalDivider(color = uiColors.outline)
+            ResultFooter(uiColors, state)
+        }
+    }
+    // 목록이 길어도 다음 할 일을 스크롤 없이 누를 수 있게 탭 바 위에 한 줄로 고정한다(끝까지 찾았으면 없음).
+    if (state.loading || !state.exhausted) PinnedBottomBar {
+        when {
+            state.loading -> SearchingBar(uiColors, state.untilEnd)
+            // 왜 멈췄는지 버튼 바로 위에 보인다.
+            state.error != null -> Column {
+                Text(state.error, style = MaterialTheme.typography.bodyMedium, color = uiColors.danger,
+                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp))
+                FooterButton(uiColors, "다시 시도", untilEnd = state.untilEnd)
+            }
+            // 상태가 달라도 모양은 같다: 왼쪽 '처음 글까지', 오른쪽 주 버튼.
+            else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                UntilEndButton(uiColors, Modifier.weight(1f))
+                // 최근 범위에서 못 찾았거나 아직 하나도 없으면 '계속 찾기', 아니면 '더 불러오기'.
+                FooterButton(uiColors, if (state.lastRoundEmpty || state.posts.isEmpty()) "계속 찾기" else "더 불러오기",
+                    modifier = Modifier.weight(1f))
+            }
+        }
     }
 }
 
-/** 목록 아래: 지금 찾는 중인지, 더 찾을 수 있는지, 왜 멈췄는지. */
+/** 목록 아래: 왜 멈췄는지. 찾는 중 표시·다시 시도할 수 있는 오류·버튼은 [ActiveContent]가 탭 바 위에 고정한다. */
 @Composable
 private fun ResultFooter(uiColors: UiColors, state: UserPostSearchState.Active) {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         when {
-            state.loading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                // 매 프레임 움직이는 표시를 따로 그려, 같은 카드의 글 목록 전체가 매 프레임 다시 그려지지 않게 한다.
-                BusyIndicator(Modifier.size(22.dp).graphicsLayer(), color = uiColors.primary, strokeWidth = 2.5.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(if (state.untilEnd) "처음 글까지 찾는 중…" else "찾는 중…", style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = UserPostSearchRunner::stop, shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)) { Text("찾기 중단", maxLines = 1) }
-            }
-            state.error != null -> {
-                Text(state.error, style = MaterialTheme.typography.bodyMedium, color = uiColors.danger)
-                // 작성자를 숨긴 갤러리처럼 끝까지 간 뒤의 실패는 다시 해도 같아서 버튼을 두지 않는다.
-                if (!state.exhausted) FooterButton(uiColors, "다시 시도", primary = true, untilEnd = state.untilEnd)
-            }
+            state.loading -> Unit
+            // 작성자를 숨긴 갤러리처럼 끝까지 간 뒤의 실패는 다시 해도 같아서 '다시 시도' 없이 여기에만 알린다.
+            state.error != null -> Text(state.error, style = MaterialTheme.typography.bodyMedium, color = uiColors.danger)
             state.exhausted -> if (state.posts.isEmpty()) {
                 Text("찾은 글이 없어요", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text("닉네임을 바꾸기 전에 쓴 글은 지금 닉네임으로 찾지 못해요. 식별코드·IP가 맞는지도 확인해 주세요",
@@ -439,38 +470,29 @@ private fun ResultFooter(uiColors: UiColors, state: UserPostSearchState.Active) 
             state.lastRoundEmpty -> {
                 Text(if (state.posts.isEmpty()) "최근 범위에서는 글을 못 찾았어요. 더 예전 글까지 계속 찾을까요?"
                     else "최근 범위에서 더 못 찾았어요. 계속 찾을까요?", style = MaterialTheme.typography.bodyMedium)
-                FooterButton(uiColors, "계속 찾기", primary = true)
-                UntilEndButton(uiColors)
             }
             // 중지했거나 한 번 더 찾을 수 있을 때. 아무것도 못 찾고 멈췄으면 그 사실부터 알린다.
             state.posts.isEmpty() -> {
                 Text("아직 찾은 글이 없어요", style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
-                FooterButton(uiColors, "계속 찾기", primary = true)
-                UntilEndButton(uiColors)
             }
-            else -> {
-                FooterButton(uiColors, "더 불러오기", primary = false)
-                UntilEndButton(uiColors)
-            }
+            else -> Unit
         }
     }
 }
 
 /** 계속 누르지 않아도 처음 글까지 이어서 찾는다. 찾는 동안 중지할 수 있다. */
 @Composable
-private fun UntilEndButton(uiColors: UiColors) {
-    TextButton(onClick = { UserPostSearchRunner.loadMore(untilEnd = true) }, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
-        Text("처음 글까지 계속 찾기", color = uiColors.primary)
+private fun UntilEndButton(uiColors: UiColors, modifier: Modifier) {
+    TextButton(onClick = { UserPostSearchRunner.loadMore(untilEnd = true) }, modifier = modifier.heightIn(min = 52.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp)) {
+        Text("처음 글까지 계속 찾기", color = uiColors.primary, maxLines = 2, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
-private fun FooterButton(uiColors: UiColors, label: String, primary: Boolean, untilEnd: Boolean = false) {
-    val modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-    val onClick = { UserPostSearchRunner.loadMore(untilEnd) }
-    if (primary) Button(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)) { Text(label, fontWeight = FontWeight.Bold) }
-    else OutlinedButton(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(12.dp)) { Text(label) }
+private fun FooterButton(uiColors: UiColors, label: String, untilEnd: Boolean = false, modifier: Modifier = Modifier.fillMaxWidth()) {
+    Button(onClick = { UserPostSearchRunner.loadMore(untilEnd) }, modifier = modifier.heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)) { Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
 }
 
 /** 디시 글 목록 한 줄처럼: 종류 아이콘, [말머리] 제목 [댓글 수], 아래에 글쓴이·날짜·조회·추천. 줄 전체를 누르면 글을 연다. */
@@ -581,13 +603,13 @@ private fun <T> ChoiceRow(options: List<T>, selected: T, label: (T) -> String, u
 @Composable
 private fun SectionLabel(text: String, uiColors: UiColors) {
     Text(text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-        color = uiColors.textSecondary, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp))
+        color = uiColors.textSecondary, modifier = Modifier.padding(start = 4.dp))
 }
 
 @Composable
-private fun SearchCard(uiColors: UiColors, content: @Composable ColumnScope.() -> Unit) {
+private fun SearchCard(uiColors: UiColors, inner: Modifier = Modifier.padding(16.dp), content: @Composable ColumnScope.() -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = uiColors.card), shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), content = content)
+        Column(inner, content = content)
     }
 }

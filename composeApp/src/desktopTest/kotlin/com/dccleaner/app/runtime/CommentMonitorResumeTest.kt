@@ -36,6 +36,13 @@ class CommentMonitorResumeTest {
         assertEquals(CommentMatch.WORD, rules.match(mine, myUserId = ""))                 // 로그인 아이디를 모르면 예전처럼
     }
 
+    @Test fun aLookaroundLineSavedByAnOlderVersionDoesNotDropTheOtherPatterns() {
+        // 예전 판(자바 정규식)에서 저장된 앞뒤 확인 줄은 RE2로 못 읽어 그 줄만 빠지고, 다른 정규식 줄은 계속 지킨다.
+        val rules = SplitRules(listOf("정규식:광고(?=\\d)", "정규식:홍보\\d+"))
+        assertEquals(CommentMatch.WORD, rules.match(MonitoredPostComment("1", "홍보12")))
+        assertNull(rules.match(MonitoredPostComment("1", "광고1")))
+    }
+
     @Test fun resumesOnlyWithinTheWatchWindow() {
         val window = 10 * 60_000L
         assertEquals(SeenPost(5, 0), resumable(SeenPost(5, 0), wallNow = 9 * 60_000L, windowMillis = window))
@@ -117,21 +124,63 @@ class CommentMonitorResumeTest {
         assertNull(store.values["last_seen_post"])   // 0을 기준으로 남기면 다시 켤 때 옛 글 전부를 새 글로 본다
     }
 
-    @Test fun firstPostIsWatchedWhenTheGallogStartsEmpty() {
-        // 글을 다 지운 사람: 첫 확인은 빈 목록, 둘째 확인에 첫 글이 보이면 그 글을 지켜본다.
+    /** 첫 [emptyChecks]번은 빈 목록, 그 뒤엔 첫 글 하나. 그 글의 광고 댓글을 지웠는지 돌려준다. */
+    private fun firstPostWatched(emptyChecks: Int, noPosts: Boolean): Boolean {
         var round = 0
         val post = MonitoredWrittenPost(1, "g", "1", "minor", "https://example.invalid/1")
         val deleted = mutableListOf<String>()
         val dc = object : CommentMonitorPort {
             override suspend fun getRecentWrittenPosts(page: Int): List<MonitoredWrittenPost> {
-                if (page == 1 && ++round > 2) throw Stop()
-                return if (round == 1) emptyList() else listOf(post)
+                if (page == 1 && ++round > emptyChecks + 1) throw Stop()
+                return if (round <= emptyChecks) emptyList() else listOf(post)
             }
             override suspend fun getMonitoredPostComments(post: MonitoredWrittenPost) = listOf(MonitoredPostComment("c1", "광고"))
             override suspend fun deleteMonitoredPostComment(post: MonitoredWrittenPost, commentId: String) = deleted.add(commentId)
         }
+        runBlocking { runCatching { runCommentMonitor({ CommentMonitorConfig(dc, listOf("광고"), 0, 10, myUserId = "me1", noPosts = noPosts) }, { 0L }) } }
+        return deleted == listOf("c1")
+    }
+
+    @Test fun firstPostIsWatchedWhenTheGallogStartsEmpty() {
+        // 글이 없는 계정(로그인 때 글 0개): 첫 확인은 빈 목록, 둘째 확인에 첫 글이 보이면 그 글을 지켜본다.
+        assertEquals(true, firstPostWatched(emptyChecks = 1, noPosts = true))
+    }
+
+    @Test fun anAccountWithPostsWaitsOutOneEmptyList() {
+        // 글이 있거나 글 수를 모르는 계정: 빈 목록 한 번은 기준으로 쓰지 않아 다음에 보인 글은 켜기 전 글로 본다.
+        assertEquals(false, firstPostWatched(emptyChecks = 1, noPosts = false))
+        // 빈 목록이 연달아 오면 정말 빈 갤로그로 보고 그다음 첫 글을 지켜본다.
+        assertEquals(true, firstPostWatched(emptyChecks = 2, noPosts = false))
+    }
+
+    @Test fun oneEmptyListRightAfterTurningOnIsNotABaseline() {
+        // 켠 직후 디시가 한 번 빈 목록을 주고, 다음 확인에 켜기 전 글 둘이 보인다: 그 글들은 지켜보지 않는다.
+        var round = 0
+        val old = listOf(2L, 1L).map { MonitoredWrittenPost(it, "g", "$it", "minor", "https://example.invalid/$it") }
+        val deleted = mutableListOf<String>()
+        val dc = object : CommentMonitorPort {
+            override suspend fun getRecentWrittenPosts(page: Int): List<MonitoredWrittenPost> {
+                if (page == 1 && ++round > 2) throw Stop()
+                return if (round == 1) emptyList() else old
+            }
+            override suspend fun getMonitoredPostComments(post: MonitoredWrittenPost) = listOf(MonitoredPostComment("c${post.gallogNo}", "광고"))
+            override suspend fun deleteMonitoredPostComment(post: MonitoredWrittenPost, commentId: String) = deleted.add(commentId)
+        }
         runBlocking { runCatching { runCommentMonitor({ CommentMonitorConfig(dc, listOf("광고"), 0, 10, myUserId = "me1") }, { 0L }) } }
-        assertEquals(listOf("c1"), deleted)
+        assertEquals(emptyList(), deleted)
+    }
+
+    @Test fun unexpectedErrorStopsOnlyTheMonitorAndCancellationStillPropagates() {
+        val broken = object : CommentMonitorPort {
+            override suspend fun getRecentWrittenPosts(page: Int): List<MonitoredWrittenPost> = error("깨진 응답")
+            override suspend fun getMonitoredPostComments(post: MonitoredWrittenPost) = emptyList<MonitoredPostComment>()
+            override suspend fun deleteMonitoredPostComment(post: MonitoredWrittenPost, commentId: String) = false
+        }
+        // 던지지 않고 끝나야 안드로이드 서비스(같이 도는 삭제·방명록)가 꺼지지 않는다.
+        runBlocking { runCommentMonitor({ CommentMonitorConfig(broken, listOf("광고"), 0, 10) }, { 0L }) }
+        assertEquals("예상 못 한 오류로 멈췄어요", CommentCleanerLog.state.value.stopReason)
+        val cancelled = runBlocking { runCatching { runCommentMonitor({ CommentMonitorConfig(FakeDc(rounds = 0), listOf("광고"), 0, 10) }, { 0L }) } }
+        kotlin.test.assertIs<Stop>(cancelled.exceptionOrNull())
     }
 
     @Test fun newPostScanStopsAtFivePages() {

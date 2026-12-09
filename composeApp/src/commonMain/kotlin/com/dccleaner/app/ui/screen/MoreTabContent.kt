@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoDelete
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Forum
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.UiColors
+import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.ui.theme.dccleanerSwitchColors
 
 /** 자주 쓰지 않는 기능과 앱 설정을 모은 탭. 댓글 자동 정리·방명록은 여기서 들어간다. */
@@ -62,6 +64,9 @@ internal fun MoreTabContent(
     onOpenRanking: () -> Unit,
     userPostsStatus: String?,
     onOpenUserPosts: () -> Unit,
+    recapStatus: String?,
+    /** null이면 리캡 줄을 숨긴다(정해진 기간 밖). */
+    onOpenRecap: (() -> Unit)?,
     onDarkThemeChange: (Boolean) -> Unit,
     onOpenManual: () -> Unit,
     /** 운영자에게 문의하는 곳(충전 탭과 같은 카카오톡 오픈채팅)을 연다. */
@@ -74,18 +79,23 @@ internal fun MoreTabContent(
         SectionLabel("기능", uiColors)
         MoreCard(uiColors) {
             MoreRow(uiColors, Icons.Outlined.AutoDelete, uiColors.primary, "댓글 자동 정리",
-                "새로 쓴 내 글에 차단할 단어·사람·디시콘이 든 댓글이 달리면 지워요", badge = commentCleanerStatus, onClick = onOpenCommentCleaner,
+                "새로 쓴 내 글에 달린 차단할 댓글을 지워요", badge = commentCleanerStatus, onClick = onOpenCommentCleaner,
                 badgeColor = if (commentCleanerStatus == COMMENT_CLEANER_STOPPED_BADGE) uiColors.warningText else uiColors.primary)
-            // 아이콘 색끼리 모이게(파랑 둘, 초록 둘) 갤창랭킹을 방명록 앞에 둔다.
+            // 아이콘 색끼리 모이게(파랑 셋, 초록 둘) 갤창랭킹·리캡을 방명록 앞에 둔다.
             RowDivider(uiColors)
             MoreRow(uiColors, Icons.Outlined.Leaderboard, uiColors.primary, "갤창랭킹",
-                "갤러리에서 누가 제일 활발했는지 순위를 만들어요", badge = rankingStatus, onClick = onOpenRanking)
+                "갤러리 활동 순위를 만들어요", badge = rankingStatus, onClick = onOpenRanking)
+            if (onOpenRecap != null) {
+                RowDivider(uiColors)
+                MoreRow(uiColors, Icons.Outlined.AutoAwesome, uiColors.primary, "내 디시 리캡",
+                    "한 해 동안 쓴 글·댓글을 카드로 돌아봐요", badge = recapStatus, onClick = onOpenRecap)
+            }
             RowDivider(uiColors)
             MoreRow(uiColors, Icons.Outlined.Forum, uiColors.success, "방명록",
                 "여러 사람의 방명록에 한 번에 글을 남겨요", badge = guestbookStatus, onClick = onOpenGuestbook)
             RowDivider(uiColors)
             MoreRow(uiColors, Icons.Outlined.PersonSearch, uiColors.success, "반고닉 글 찾기",
-                "식별코드나 IP로 한 사람이 갤러리에 쓴 글을 모아 봐요", badge = userPostsStatus, onClick = onOpenUserPosts)
+                "한 사람이 갤러리에 쓴 글을 모아요", badge = userPostsStatus, onClick = onOpenUserPosts)
         }
 
         Spacer(Modifier.height(12.dp))
@@ -190,7 +200,7 @@ private fun MoreRow(
                     )
                 }
             }
-            if (description != null) Text(description, style = MaterialTheme.typography.bodySmall,
+            if (description != null) Text(description.keepWords(), style = MaterialTheme.typography.bodySmall,
                 color = uiColors.textSecondary)
         }
         if (trailing != null) {
@@ -198,5 +208,27 @@ private fun MoreRow(
             Spacer(Modifier.width(4.dp))
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = uiColors.textSecondary)
+    }
+}
+
+/** 로그인 화면 아래 "로그인 없이 쓰기" 묶음. 로그인·쿠키를 쓰지 않는 더보기 화면([NO_LOGIN_SUBPAGES])을 연다. */
+@Composable
+internal fun NoLoginToolsSection(
+    uiColors: UiColors,
+    rankingStatus: String?,
+    onOpenRanking: () -> Unit,
+    userPostsStatus: String?,
+    onOpenUserPosts: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel("로그인 없이 쓰기", uiColors)
+        MoreCard(uiColors) {
+            // 로그인 버튼이 주인공이라 아이콘은 회색으로 낮춘다(더보기 탭은 색 그대로).
+            MoreRow(uiColors, Icons.Outlined.Leaderboard, uiColors.textSecondary, "갤창랭킹",
+                "갤러리 활동 순위를 만들어요", badge = rankingStatus, onClick = onOpenRanking)
+            RowDivider(uiColors)
+            MoreRow(uiColors, Icons.Outlined.PersonSearch, uiColors.textSecondary, "반고닉 글 찾기",
+                "한 사람이 갤러리에 쓴 글을 모아요", badge = userPostsStatus, onClick = onOpenUserPosts)
+        }
     }
 }

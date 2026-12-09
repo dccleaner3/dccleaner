@@ -5,8 +5,19 @@ const val DELETE_PROGRESS_LOG_MARKER = "[[DCCLEANER_PROGRESS]]"
 fun String.isDeleteProgressLog(): Boolean =
     substringAfter("] ", this).startsWith(DELETE_PROGRESS_LOG_MARKER)
 
-fun String.deleteLogDisplayText(): String =
-    replace(DELETE_PROGRESS_LOG_MARKER, "").trimStart()
+// 줄 앞 이모지(✅·⚠️·🗑️ 등)는 줄 종류 표시로만 남기고 화면엔 그리지 않는다(사용자 2026-12-05: 기기마다 모양이 다름).
+// 판단 코드는 원문을 보므로 그대로 동작하고, 예전에 저장된 로그도 같이 깨끗해진다. ℹ️는 글자 분류가 달라서,
+// 🧹(유니코드 11)는 안드로이드 9 이하가 기호로 모를 수 있어서 따로 둔다.
+private val LEADING_EMOJI = Regex("""^(?:\p{So}|\u2139|\x{1F9F9})\uFE0F?\s+""")
+
+fun String.deleteLogDisplayText(): String {
+    val text = replace(DELETE_PROGRESS_LOG_MARKER, "").trimStart()
+    val head = if (text.startsWith("[") && "] " in text) text.substringBefore("] ") + "] " else ""
+    return head + text.removePrefix(head).replaceFirst(LEADING_EMOJI, "")
+}
+
+/** 경고·오류 줄(⚠️·❌로 시작). 화면은 이모지 대신 오류 색으로 구분한다. */
+internal fun String.isDeleteProblemLog(): Boolean = deleteLogMessage().let { it.startsWith("⚠") || it.startsWith("❌") }
 
 internal fun List<String>.replaceDeleteProgressLog(timestampedMessage: String): List<String> {
     val progressIndex = indexOfLast { it.contains(DELETE_PROGRESS_LOG_MARKER) }
@@ -93,4 +104,35 @@ fun List<String>.currentGalleryProgress(): Pair<Int, Int?>? {
     val line = lastOrNull { it.contains(DELETE_PROGRESS_LOG_MARKER) } ?: return null
     val match = GALLERY_PROGRESS_REGEX.find(line) ?: return null
     return match.groupValues[1].toInt() to match.groupValues[2].toIntOrNull()
+}
+
+private val LIST_COLLECTING_REGEX = Regex("""목록 수집 중: (\d+)/(\d+) 페이지""")
+
+/** 지금 갤러리 목록을 모으는 중이면 (읽은 쪽, 전체 쪽). 같은 진행 줄이 바뀌는 것이라 [currentGalleryProgress]와 동시에 있지 않다. */
+fun List<String>.currentListCollectingPages(): Pair<Int, Int>? {
+    val line = lastOrNull { it.contains(DELETE_PROGRESS_LOG_MARKER) } ?: return null
+    val match = LIST_COLLECTING_REGEX.find(line) ?: return null
+    return match.groupValues[1].toInt() to match.groupValues[2].toInt()
+}
+
+/** 진행 화면 상태 줄에 올릴 지금 일. [warning]이면 주황. */
+data class DeleteLiveNote(val text: String, val warning: Boolean)
+
+private val TWO_CAPTCHA_SOLVING_REGEX = Regex("""^2Captcha 캡챠 해결 중 \((\d+)/(\d+)\)""")
+private val TWO_CAPTCHA_RETRY_REGEX = Regex("""^⚠️ 2captcha 실패 - 재시도 중\.\.\. \((\d+)/(\d+)\)""")
+
+/**
+ * 일반 삭제 진행 줄(로그 맨 아래 한 줄을 없앤 대신)에서 상태 줄로 올릴 것: 2Captcha 푸는 중·재시도, 방명록 기록.
+ * 다시 푸는 중(2번째부터)도 한 번 실패한 뒤라 주황으로 둔다. 그 밖의 진행 줄은 null.
+ */
+fun List<String>.deleteLiveNote(): DeleteLiveNote? {
+    val message = lastOrNull { it.contains(DELETE_PROGRESS_LOG_MARKER) }?.deleteLogMessage() ?: return null
+    TWO_CAPTCHA_RETRY_REGEX.find(message)?.let { return DeleteLiveNote("2Captcha가 다시 시도해요 (${it.groupValues[1]}/${it.groupValues[2]})", true) }
+    TWO_CAPTCHA_SOLVING_REGEX.find(message)?.let {
+        val attempt = it.groupValues[1].toInt()
+        return if (attempt <= 1) DeleteLiveNote("2Captcha가 캡챠를 푸는 중이에요", false)
+        else DeleteLiveNote("2Captcha가 다시 푸는 중이에요 (${it.groupValues[1]}/${it.groupValues[2]})", true)
+    }
+    if (message.isGuestbookRunLogStart()) return DeleteLiveNote("방명록에 가동 기록을 남기는 중이에요", false)
+    return null
 }

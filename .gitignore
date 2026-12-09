@@ -379,3 +379,8 @@ research_notes/
 reports/
 ROADMAP.md
 개선찾기/
+build-signed-apk.sh
+
+# 에디터 설정(개인 설정이라 공개 저장소에 안 올림, 파일은 각자 컴퓨터에 그대로 남음)
+.idea/
+.vscode/

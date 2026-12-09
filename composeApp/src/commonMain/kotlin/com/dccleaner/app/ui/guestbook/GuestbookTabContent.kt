@@ -3,6 +3,7 @@ package com.dccleaner.app.ui.guestbook
 import com.dccleaner.app.ui.dialog.GuestbookConfirmDialog
 import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.ui.shared.DescriptionWithHelp
+import com.dccleaner.app.ui.shared.PinnedBottomBar
 
 import com.dccleaner.app.model.*
 
@@ -219,7 +220,7 @@ fun GuestbookTabContent(
                 isLoadingRawList -> "명단 불러오는 중"
                 resolved != null -> buildString {
                     append("${"%,d".format(resolved.size)}명에게 보내요")
-                    if (cachedSkippedCount > 0) append(" · 이미 보낸 ${cachedSkippedCount}명은 빼요")
+                    if (cachedSkippedCount > 0) append(" · 이미 보낸 ${"%,d".format(cachedSkippedCount)}명은 빼요")
                 }
                 isRawLinkInput -> "링크 ${rawLinkCount}개 · 보낼 때 명단을 불러와요"
                 else -> null
@@ -254,7 +255,7 @@ fun GuestbookTabContent(
             }
             if (showLinkHelp) {
                 Text(
-                    "식별코드만 줄마다 적힌 웹페이지 주소를 넣으면 명단을 불러와요. 식별코드와 주소는 함께 쓸 수 없어요. 갤로그 주소는 식별코드로 받아요.",
+                    "식별코드만 줄마다 적힌 웹페이지 주소를 넣으면 명단을 불러와요. 식별코드와 주소는 함께 쓸 수 없어요.",
                     style = MaterialTheme.typography.bodySmall,
                     color = uiColors.textSecondary
                 )
@@ -292,7 +293,7 @@ fun GuestbookTabContent(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (cachedUserCount > 0) "${cachedUserCount}명에게 보낸 적 있어요" else "아직 보낸 기록이 없어요",
+                            if (cachedUserCount > 0) "${"%,d".format(cachedUserCount)}명에게 보낸 적 있어요" else "아직 보낸 기록이 없어요",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -315,49 +316,76 @@ fun GuestbookTabContent(
             }
         }
 
-        Spacer(Modifier.height(4.dp))
-        if (!isBusy) {
-            val hint = when {
-                !hasRecipients -> "받는 사람을 넣어 주세요"
-                messageText.isBlank() -> "메시지를 써 주세요"
-                else -> null
-            }
-            hint?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = uiColors.textSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-        Button(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp),
-            onClick = {
-                if (isSending) {
-                    onOpenProgress()
-                    return@Button
-                }
-                rawListError = null
-                if (resolvedUserIds != null) {
-                    if (resolvedUserIds?.isEmpty() == true) {
-                        rawListError = allCachedMessage
-                    } else {
-                        onShowConfirmDialogChange(true)
+        // 받는 사람·메시지 칸 높이가 고정이라 작은 화면에서 밀리지 않게 탭 바 위에 고정한다(키보드가 올라오면 키보드 위).
+        PinnedBottomBar {
+            Button(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+                onClick = {
+                    if (isSending) {
+                        onOpenProgress()
+                        return@Button
                     }
-                    return@Button
-                }
-                if (!isRawLinkInput) {
-                    coroutine.launch {
-                        isApplyingCache = true
-                        try {
-                            val distinctUserIds = withContext(Dispatchers.Default) {
-                                userIds.distinct()
+                    rawListError = null
+                    if (resolvedUserIds != null) {
+                        if (resolvedUserIds?.isEmpty() == true) {
+                            rawListError = allCachedMessage
+                        } else {
+                            onShowConfirmDialogChange(true)
+                        }
+                        return@Button
+                    }
+                    if (!isRawLinkInput) {
+                        coroutine.launch {
+                            isApplyingCache = true
+                            try {
+                                val distinctUserIds = withContext(Dispatchers.Default) {
+                                    userIds.distinct()
+                                }
+                                val cacheResult = onFilterCachedUsers(distinctUserIds)
+                                resolvedUserIds = cacheResult.userIdsToSend
+                                cachedSkippedCount = cacheResult.skippedCount
+                                if (cacheResult.userIdsToSend.isEmpty()) {
+                                    rawListError = allCachedMessage
+                                    return@launch
+                                }
+                                onShowConfirmDialogChange(true)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                rawListError = e.message ?: "보낸 기록을 확인하지 못했어요"
+                            } finally {
+                                isApplyingCache = false
                             }
-                            val cacheResult = onFilterCachedUsers(distinctUserIds)
+                        }
+                        return@Button
+                    }
+                    coroutine.launch {
+                        isLoadingRawList = true
+                        try {
+                            val rawLinks = withContext(Dispatchers.Default) {
+                                parseRawLinks(userListText)
+                            }
+                            val resolvedTexts = rawLinks.mapIndexed { index, url ->
+                                try {
+                                    onResolveUserList(url)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    val detail = e.message?.takeIf { it.isNotBlank() }
+                                        ?: "명단을 불러오지 못했어요"
+                                    error("${index + 1}번째 링크를 불러오지 못했어요: $detail")
+                                }
+                            }
+                            val resolvedIds = withContext(Dispatchers.Default) {
+                                mergeUserListTexts(resolvedTexts)
+                            }
+                            if (resolvedIds.isEmpty()) {
+                                rawListError = "보낼 식별코드가 없어요"
+                                return@launch
+                            }
+                            val cacheResult = onFilterCachedUsers(resolvedIds)
                             resolvedUserIds = cacheResult.userIdsToSend
                             cachedSkippedCount = cacheResult.skippedCount
                             if (cacheResult.userIdsToSend.isEmpty()) {
@@ -368,83 +396,42 @@ fun GuestbookTabContent(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            rawListError = e.message ?: "보낸 기록을 확인하지 못했어요"
+                            rawListError = e.message ?: "링크에서 명단을 불러오지 못했어요"
                         } finally {
-                            isApplyingCache = false
+                            isLoadingRawList = false
                         }
                     }
-                    return@Button
-                }
-                coroutine.launch {
-                    isLoadingRawList = true
-                    try {
-                        val rawLinks = withContext(Dispatchers.Default) {
-                            parseRawLinks(userListText)
-                        }
-                        val resolvedTexts = rawLinks.mapIndexed { index, url ->
-                            try {
-                                onResolveUserList(url)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                val detail = e.message?.takeIf { it.isNotBlank() }
-                                    ?: "명단을 불러오지 못했어요"
-                                error("${index + 1}번째 링크를 불러오지 못했어요: $detail")
-                            }
-                        }
-                        val resolvedIds = withContext(Dispatchers.Default) {
-                            mergeUserListTexts(resolvedTexts)
-                        }
-                        if (resolvedIds.isEmpty()) {
-                            rawListError = "보낼 식별코드가 없어요"
-                            return@launch
-                        }
-                        val cacheResult = onFilterCachedUsers(resolvedIds)
-                        resolvedUserIds = cacheResult.userIdsToSend
-                        cachedSkippedCount = cacheResult.skippedCount
-                        if (cacheResult.userIdsToSend.isEmpty()) {
-                            rawListError = allCachedMessage
-                            return@launch
-                        }
-                        onShowConfirmDialogChange(true)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        rawListError = e.message ?: "링크에서 명단을 불러오지 못했어요"
-                    } finally {
-                        isLoadingRawList = false
-                    }
-                }
-            },
-            enabled = canSend || isSending,
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
-        ) {
-            if (isLoadingRawList || isApplyingCache) {
-                BusyIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = LocalContentColor.current
-                )
-                Spacer(Modifier.width(8.dp))
-            }
-            val sendCount = resolvedUserIds?.size ?: distinctIdCount
-            Text(
-                when {
-                    // 누르면 닫아 둔 진행 창을 연다. 다시 보내는 버튼으로 오해하지 않게 하는 일을 적는다.
-                    isSending -> "보내는 중 $progressDone/$progressTotal · 진행 보기"
-                    isLoadingRawList -> "명단 불러오는 중"
-                    isApplyingCache -> "보낸 기록 확인 중"
-                    isRawLinkInput && resolvedUserIds == null -> "명단 불러오기"
-                    sendCount > 0 -> "${"%,d".format(sendCount)}명에게 보내기"
-                    else -> "보내기"
                 },
-                // 보내는 동안 바뀌는 숫자 폭을 고르게 해 가운데 맞춘 글자가 흔들리지 않게 한다.
-                style = MaterialTheme.typography.titleMedium.tabularNums,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+                enabled = canSend || isSending,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+            ) {
+                if (isLoadingRawList || isApplyingCache) {
+                    BusyIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = LocalContentColor.current
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                val sendCount = resolvedUserIds?.size ?: distinctIdCount
+                Text(
+                    when {
+                        // 누르면 닫아 둔 진행 창을 연다. 다시 보내는 버튼으로 오해하지 않게 하는 일을 적는다.
+                        isSending -> "보내는 중 ${"%,d".format(progressDone)}/${"%,d".format(progressTotal)} · 진행 보기"
+                        isLoadingRawList -> "명단 불러오는 중"
+                        isApplyingCache -> "보낸 기록 확인 중"
+                        isRawLinkInput && resolvedUserIds == null -> "명단 불러오기"
+                        sendCount > 0 -> "${"%,d".format(sendCount)}명에게 보내기"
+                        else -> "보내기"
+                    },
+                    // 보내는 동안 바뀌는 숫자 폭을 고르게 해 가운데 맞춘 글자가 흔들리지 않게 한다.
+                    style = MaterialTheme.typography.titleMedium.tabularNums,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 
@@ -485,7 +472,7 @@ fun GuestbookTabContent(
             shape = RoundedCornerShape(16.dp),
             title = { Text("보낸 기록을 지울까요?") },
             text = {
-                Text("이 계정에서 보낸 ${cachedUserCount}명에게 다시 보낼 수 있게 돼요.")
+                Text("이 계정에서 보낸 ${"%,d".format(cachedUserCount)}명에게 다시 보낼 수 있게 돼요.")
             },
             confirmButton = {
                 TextButton(

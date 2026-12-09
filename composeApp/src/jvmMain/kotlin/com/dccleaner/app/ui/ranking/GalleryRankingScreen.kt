@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,7 +38,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import com.dccleaner.app.ui.dialog.keepWords
-import com.dccleaner.app.ui.shared.DescriptionWithHelp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -99,6 +99,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.ranking.CrawlProgress
 import com.dccleaner.app.ranking.GalleryRankingCrawler
@@ -138,6 +139,7 @@ import com.dccleaner.app.ui.theme.BusyIndicator
 import com.dccleaner.app.ui.theme.BusyBar
 import com.dccleaner.app.ui.theme.tabularNums
 import androidx.compose.foundation.layout.PaddingValues
+import com.dccleaner.app.ui.shared.PinnedBottomBar
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.ModalBottomSheet
@@ -156,11 +158,18 @@ import androidx.compose.runtime.key
 internal interface RankingPlatform {
     /** 만들기 시작 직후. 안드로이드는 앱을 내려도 끝까지 만들도록 포그라운드 서비스를 띄운다. */
     fun onStarted()
+    /** 내 디시 리캡을 읽기 시작한 직후. 안드로이드는 앱을 내려도 끝까지 읽도록 포그라운드 서비스를 띄운다. */
+    fun onRecapStarted() {}
     val keepsRunningInBackground: String
     /** [write]가 쓰는 대로 [name] 파일에 저장하고, 어디에 저장했는지 사용자에게 보여 줄 문구를 돌려준다. 실패하면 반쯤 쓴 파일을 남기지 않는다. */
-    suspend fun saveImage(name: String, write: (OutputStream) -> Unit): String
+    /** [folder]는 PC에서 내려받기 폴더 안의 저장 폴더 이름(안드로이드는 늘 사진 앱의 '디시클리너' 앨범). */
+    suspend fun saveImage(name: String, folder: String = RANKING_SAVE_FOLDER, write: (OutputStream) -> Unit): String
     /** 저장한 이미지가 있는 곳을 보여 준다("저장하고 갤로 가기"). PC는 폴더를 열고, 안드로이드는 첨부할 때 사진 앱에서 고르므로 아무것도 안 한다. */
-    fun showSavedImages() {}
+    fun showSavedImages(folder: String = RANKING_SAVE_FOLDER) {}
+    /** 사진 앱에 저장한 뒤 다른 앱으로 보내는 공유 창을 연다(안드로이드). 공유 창이 없는 플랫폼(PC)은 null. */
+    suspend fun shareImage(name: String, write: (OutputStream) -> Unit): String? = null
+    /** [shareImage]로 공유 창을 열 수 있는지. */
+    val canShare: Boolean get() = false
     /** 이미지에 쓰는 글꼴(Pretendard Medium을 줄인 DCCleaner Ranking). */
     val rankingFont: FontFamily
     /** 닉 아이콘(gif·png)을 풀고 [clearEdgeBackground]로 흰 배경을 지운다. 못 풀면 null. */
@@ -176,7 +185,10 @@ internal expect fun rememberRankingPlatform(): RankingPlatform
 
 internal const val DEFAULT_TOP = 10
 
-/** 저장·복사 뒤 버튼 아래 한 줄. 실패는 빨강으로 보인다(문구로 가리지 않고 종류로). */
+/** PC에서 갤창랭킹 이미지를 저장하는 폴더 이름(내려받기 폴더 안). */
+internal const val RANKING_SAVE_FOLDER = "디시클리너 갤창랭킹"
+
+/** 저장·복사 뒤 버튼 옆(결과 화면은 위, 크게 보기는 아래)에 뜨는 한 줄. 실패는 빨강으로 보인다(문구로 가리지 않고 종류로). */
 internal data class ResultNote(val text: String, val failed: Boolean = false) {
     fun color(uiColors: UiColors) = if (failed) uiColors.danger else uiColors.success
 }
@@ -213,7 +225,7 @@ actual fun galleryRankingBadge(): String? {
 }
 
 @Composable
-actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: (List<String>) -> Unit, guestbookSending: Boolean,
+actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: ((List<String>) -> Unit)?, guestbookSending: Boolean,
                                  modifier: Modifier) {
     val platform = rememberRankingPlatform()
     val state by GalleryRankingRunner.state.collectAsState()
@@ -263,7 +275,6 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: (List<Stri
             GalleryRankingState.Idle -> Unit
         }
 
-        if (state !is GalleryRankingState.Failed || failedInput != null) DescriptionWithHelp("갤러리에서 누가 제일 활발했는지 순위를 만들어요", "gallery-ranking", uiColors)
         SectionLabel("갤러리", uiColors)
         RankingCard(uiColors) {
             OutlinedTextField(
@@ -275,7 +286,7 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: (List<Stri
                 },
                 label = { Text("갤러리 주소 또는 ID") },
                 placeholder = { Text("gall.dcinside.com/board/lists/?id=…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                supportingText = { Text(inputError ?: failedInput ?: "PC·모바일 주소, 갤러리 ID 모두 돼요") },
+                supportingText = (inputError ?: failedInput)?.let { msg -> @Composable { Text(msg.keepWords()) } },
                 isError = inputError != null || failedInput != null,
                 singleLine = true,
                 // 완료 키·Enter로 바로 만든다(만드는 중이면 runner가 무시한다).
@@ -326,12 +337,8 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: (List<Stri
                 Spacer(Modifier.width(6.dp))
                 Text("달력에서 날짜 고르기")
             }
-            val note = buildList {
-                if (range.endInclusive == today) add("오늘은 지금까지의 활동만 세요")
-                if (period != RankingPeriod.DAY) add("기간이 길수록 오래 걸려요")
-            }.joinToString(" · ")
-            if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
-                modifier = Modifier.padding(top = if (period == RankingPeriod.DAY) 0.dp else 10.dp, start = 4.dp))
+            if (period != RankingPeriod.DAY) Text("기간이 길수록 오래 걸려요", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
+                modifier = Modifier.padding(top = 10.dp, start = 4.dp))
         }
 
         if (showDatePicker) RankingDatePicker(
@@ -341,16 +348,16 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: (List<Stri
             onDismiss = { showDatePicker = false }
         )
 
-        Spacer(Modifier.size(8.dp))
-        Button(
-            onClick = ::start,
-            enabled = !running,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
-            shape = RoundedCornerShape(12.dp)
-        ) { Text("갤창랭킹 만들기", fontWeight = FontWeight.Bold) }
-        Text(platform.keepsRunningInBackground, style = MaterialTheme.typography.bodySmall,
-            color = uiColors.textSecondary, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp))
+        // 작은 폰에서도 스크롤 없이 누를 수 있게 탭 바 위에 고정한다. 만드는 중에는 같은 자리에 '만들기 중단'이 온다.
+        com.dccleaner.app.ui.shared.PinnedBottomBar {
+            Button(
+                onClick = ::start,
+                enabled = !running,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("갤창랭킹 만들기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+        }
     }
 }
 
@@ -463,19 +470,17 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
             Spacer(Modifier.width(10.dp))
             Text("단계 $stepLabel", style = MaterialTheme.typography.labelMedium, color = uiColors.textSecondary)
         }
-        Spacer(Modifier.size(12.dp))
+        Spacer(Modifier.size(8.dp))
         Text(background, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
         // 댓글은 글보다 훨씬 오래 걸려, 기다리기 싫으면 글로만 순위를 만들 수 있다. 모은 댓글은 버려지니 한 번 묻는다.
         var confirmSkip by remember { mutableStateOf(false) }
         // 기다리는 대신 고를 수 있는 길이라 취소(회색 테두리)와 구분되게 옅은 파랑으로 둔다.
-        // 댓글 단계에 들어서면 건너뛰기 버튼 자리를 끝까지 둔다(누르거나 댓글을 다 받아 버튼이 사라져도 중단 버튼이 그대로).
         if (canSkip) Button(
             onClick = { confirmSkip = true },
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary.copy(alpha = 0.12f), contentColor = uiColors.primary)
         ) { Text("댓글 건너뛰고 글로만 만들기", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        else if (progress.stage == CrawlProgress.Stage.COMMENTS) Spacer(Modifier.padding(top = 12.dp).height(48.dp))
         if (confirmSkip && canSkip) AlertDialog(
             onDismissRequest = { confirmSkip = false },
             title = { Text("댓글을 건너뛸까요?") },
@@ -495,18 +500,21 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
         )
         // 오래 걸린 수집을 실수로 날리지 않게 한 번 더 묻는다. 그사이 끝나면 이 카드와 함께 창도 닫힌다.
         var confirmCancel by remember { mutableStateOf(false) }
-        OutlinedButton(
-            onClick = { confirmCancel = true },
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp)
-        ) { Text("만들기 중단") }
+        // '갤창랭킹 만들기'가 있던 자리(탭 바 위)에 고정한다.
+        com.dccleaner.app.ui.shared.PinnedBottomBar {
+            OutlinedButton(
+                onClick = { confirmCancel = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("만들기 중단", color = uiColors.danger) }
+        }
         if (confirmCancel) AlertDialog(
             onDismissRequest = { confirmCancel = false },
             // 제목은 휴대폰 폭에서도 한 줄에 들어가게 짧게, 본문은 잃는 양을 숫자로 보여 줘 판단을 돕는다.
             title = { Text("만들기를 중단할까요?") },
             text = {
-                Text(if (progress.posts > 0) "지금까지 모은 글 ${"%,d".format(progress.posts)}개가 사라져요.\n다시 만들면 처음부터 모아야 해요."
-                    else "지금까지 확인한 내용이 사라져요.\n다시 만들면 처음부터 시작해요.")
+                Text(if (progress.posts > 0) "지금까지 모은 글 ${"%,d".format(progress.posts)}개가 사라져요."
+                    else "지금까지 확인한 내용이 사라져요.")
             },
             confirmButton = {
                 Button(onClick = GalleryRankingRunner::cancel, shape = RoundedCornerShape(12.dp),
@@ -597,7 +605,7 @@ private data class SaveOptions(val timeline: Boolean, val perDay: Boolean, val s
  */
 @Composable
 private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform: RankingPlatform, onNew: () -> Unit,
-                     onSendGuestbook: (List<String>) -> Unit, guestbookSending: Boolean) {
+                     onSendGuestbook: ((List<String>) -> Unit)?, guestbookSending: Boolean) {
     // 대문을 받았어도 그림으로 못 풀면(그림이 아닌 응답 등) 대문이 없는 결과로 본다. 고를 수 있는 항목에서도 빠진다.
     val cover = remember(loaded) { loaded.cover?.let(platform::decodeImage) }
     val result = remember(loaded, cover) { if (loaded.cover != null && cover == null) loaded.copy(cover = null) else loaded }
@@ -863,35 +871,45 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
             }
         }
 
-        Button(
-            onClick = action,
-            enabled = !saving,
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 56.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
-            shape = RoundedCornerShape(14.dp)
-        ) { Text(actionLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
-        val note = message?.text ?: if (view == ResultView.IMAGE && imagePages > 1 && !saving) "길어서 디시에 올릴 수 있게 ${imagePages}장으로 나눠 저장해요" else null
-        note?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = message?.color(uiColors) ?: uiColors.textSecondary,
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite })
-        }
-        OutlinedButton(
-            onClick = uploadToGallery,
-            enabled = !saving,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            // 저장(복사)이 먼저라는 걸 이름에 담는다. 저장 다음 단계라 주 색 글자로.
-            Text(if (view == ResultView.IMAGE) "저장하고 갤로 가기" else "복사하고 갤로 가기",
-                color = if (saving) uiColors.textSecondary else uiColors.primary)
+        // 저장·갤로 가기는 미리보기가 길어도 늘 보이게 탭 바 위에 한 줄로 고정한다(오른쪽이 주 버튼).
+        // 결과 문구는 버튼 위에 둔다: 문구가 떠도 버튼이 다른 탭의 고정 주 버튼처럼 맨 아래에 붙게(사용자 2026-12-09).
+        PinnedBottomBar {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                message?.let {
+                    Text(it.text, style = MaterialTheme.typography.bodySmall, color = it.color(uiColors),
+                        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite })
+                }
+                // 큰 글씨에서 왼쪽 이름이 두 줄이 되어도 두 버튼 높이를 맞춘다.
+                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = uploadToGallery,
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        // 저장(복사)이 먼저라는 걸 이름에 담는다. 저장 다음 단계라 주 색 글자로.
+                        Text((if (view == ResultView.IMAGE) "저장하고 갤로 가기" else "복사하고 갤로 가기").keepWords(), maxLines = 2,
+                            textAlign = TextAlign.Center, color = if (saving) uiColors.textSecondary else uiColors.primary)
+                    }
+                    Button(
+                        onClick = action,
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) { Text(actionLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                }
+            }
         }
         // 방명록은 다른 일이라 조금 띄운다.
-        if (guestbookIds.isNotEmpty()) OutlinedButton(
+        if (guestbookIds.isNotEmpty() && onSendGuestbook != null) OutlinedButton(
             onClick = { onSendGuestbook(guestbookIds) },
             enabled = !guestbookSending,
             modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
-            shape = RoundedCornerShape(14.dp)
+            shape = RoundedCornerShape(12.dp)
         ) {
             Text(if (guestbookSending) "방명록을 보내는 중이에요. 끝나면 넣을 수 있어요"
                 else "방명록 받는 사람에 넣기 (${"%,d".format(guestbookIds.size)}명)", textAlign = TextAlign.Center,
@@ -1011,11 +1029,12 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
                     .background(Brush.verticalGradient(listOf(Color.Transparent, uiColors.card))))
                 }
                 // 크게 보고 바로 저장·복사할 수 있게. 지금 옵션으로 하고 결과 문구는 결과 화면과 같이 쓴다.
-                HorizontalDivider(color = uiColors.outline.copy(alpha = 0.35f))
+                // 시트의 고정 버튼 줄(SheetDoneBar)과 같은 경계선·모서리.
+                HorizontalDivider(color = uiColors.outline)
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Button(onClick = action, enabled = !saving, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary), shape = RoundedCornerShape(14.dp)) {
-                        Text(actionLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary), shape = RoundedCornerShape(12.dp)) {
+                        Text(actionLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
                     message?.let {
                         Text(it.text, style = MaterialTheme.typography.bodySmall, color = it.color(uiColors), textAlign = TextAlign.Center,
@@ -1036,7 +1055,7 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
     if (confirmNew) AlertDialog(
         onDismissRequest = { confirmNew = false },
         title = { Text("새로 만들까요?") },
-        text = { Text("지금 결과는 사라져요. 필요하면 먼저 이미지로 저장하거나 텍스트를 복사해 두세요.") },
+        text = { Text("지금 결과는 사라져요. 필요하면 먼저 저장하거나 복사해 두세요.") },
         confirmButton = {
             // 결과를 버리는 확인이라 반고닉 글 찾기의 '새로 찾기'와 같은 경고색을 쓴다.
             Button(onClick = { confirmNew = false; onNew() }, shape = RoundedCornerShape(12.dp),
@@ -1055,9 +1074,13 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
 private fun PreviewBox(uiColors: UiColors, onOpen: (() -> Unit)?, start: Float, startKey: Any?, content: @Composable () -> Unit) {
     val scroll = rememberScrollState()
     var contentHeight by remember { mutableStateOf(0) }
-    LaunchedEffect(startKey, contentHeight) { if (contentHeight > 0) scroll.scrollTo((contentHeight * start).toInt()) }
+    val startPx = (contentHeight * start).toInt()
+    // 시작 자리 아래로 그림이 상자 높이만큼 남지 않으면 상자를 그만큼 줄인다(끝까지 밀어도 앞 구역 끝이 위에 걸치지 않게).
+    val maxHeight = if (startPx > 0) with(LocalDensity.current) { minOf(PREVIEW_MAX_HEIGHT, (contentHeight - startPx).toDp()) }
+        else PREVIEW_MAX_HEIGHT
+    LaunchedEffect(startKey, contentHeight, scroll.maxValue) { if (contentHeight > 0) scroll.scrollTo(startPx) }
     // 얇은 테두리: 다크에서 검은 이미지가 카드 바탕과 섞이지 않게.
-    Box(Modifier.fillMaxWidth().heightIn(max = PREVIEW_MAX_HEIGHT).clip(RoundedCornerShape(14.dp)).background(uiColors.surfaceVariant)
+    Box(Modifier.fillMaxWidth().heightIn(max = maxHeight).clip(RoundedCornerShape(14.dp)).background(uiColors.surfaceVariant)
         .border(1.dp, uiColors.outline.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
         .then(if (onOpen != null) Modifier.clickable(onClickLabel = "미리보기 크게 보기", onClick = onOpen) else Modifier)) {
         // 넓은 창에서도 이미지를 키우지 않고 가운데 둔다(흐려지지 않게).
@@ -1128,7 +1151,7 @@ private fun OptionSheet(uiColors: UiColors, title: String, subtitle: String, onC
 private fun RuleRow(title: String, detail: String, uiColors: UiColors) {
     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-        Text(detail, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
+        Text(detail.keepWords(), style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
     }
 }
 

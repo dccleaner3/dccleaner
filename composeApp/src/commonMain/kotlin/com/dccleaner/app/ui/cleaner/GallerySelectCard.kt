@@ -1,5 +1,8 @@
 package com.dccleaner.app.ui.cleaner
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.PaddingValues
 
 import com.dccleaner.app.ui.screen.SheetTopSpacer
@@ -36,6 +39,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,10 +53,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.ui.semantics.Role
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.getValue
@@ -66,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.em
@@ -77,51 +79,6 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.border
 import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun GallerySelectCard(
-    uiColors: UiColors,
-    gallList: Map<String, String>,
-    deleteType: String,
-    onDeleteTypeChange: (String) -> Unit,
-    selected: List<String>,
-    onSelectedChange: (List<String>) -> Unit
-) {
-    val primaryColor = uiColors.primary
-    val cardColor = uiColors.card
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = cardColor),
-
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp)
-        ) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("posting" to "게시글", "comment" to "댓글").forEachIndexed { index, (type, label) ->
-                    SegmentedButton(
-                        selected = deleteType == type,
-                        onClick = { onDeleteTypeChange(type) },
-                        shape = SegmentedButtonDefaults.itemShape(index, 2)
-                    ) { Text(label) }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            GallListSelectUI(
-                gallList = gallList,
-                primaryColor = primaryColor,
-                uiColors = uiColors,
-                deleteType = deleteType,
-                selected = selected,
-                onSelectedChange = onSelectedChange
-            )
-        }
-    }
-}
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -254,10 +211,11 @@ internal fun GallerySelectSheetContent(
             .fillMaxWidth()
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = 20.dp)
     ) {
+        // 아래 완료 칸의 경계선은 다른 시트처럼 가로를 다 쓰므로 좌우 여백은 칸마다 준다.
+        val side = Modifier.padding(horizontal = 20.dp)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = side.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -282,7 +240,7 @@ internal fun GallerySelectSheetContent(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = side.fillMaxWidth(),
             placeholder = { Text("갤러리 이름 또는 ID 검색") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
@@ -297,35 +255,49 @@ internal fun GallerySelectSheetContent(
             colors = dccleanerOutlinedTextFieldColors(uiColors)
         )
 
+        // 전체 선택은 목록 줄과 같은 모양의 줄로 둔다(사용자 2026-12-09: 오른쪽 끝 글자 버튼만 있고 왼쪽이 비어 어색했음, 시안 채점 1등).
+        // 체크박스가 목록 체크박스와 같은 세로줄에 서고(시트 여백 20 + 카드 안 여백 12), 일부만 골랐으면 "−". 누르면 모두 골라지고, 다 골라져 있으면 모두 풀린다.
+        // 검색 중에는 보이는 결과에만 적용된다. 막대는 아래 구분선 자리에 둔다.
+        val targets = if (searching) filteredGalleries.map { it.first } else gallList.keys.toList()
+        val checkState = when {
+            targets.isNotEmpty() && (if (searching) allFilteredSelected else allSelected) -> ToggleableState.On
+            targets.any { it in selectedSet } -> ToggleableState.Indeterminate
+            else -> ToggleableState.Off
+        }
+        val canToggle = !searching || filteredGalleries.isNotEmpty()
+        Spacer(Modifier.height(4.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            Modifier.fillMaxWidth()
+                .then(if (canToggle) Modifier.toggleable(checkState == ToggleableState.On, role = Role.Checkbox) {
+                    onSelectedChange(if (searching) toggleGalleries(selected, targets) else if (allSelected) emptyList() else targets)
+                } else Modifier)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 32.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 종류 확인 진행은 이 줄에 붙이고 막대는 아래 구분선 자리에 둔다. 생기고 사라져도 목록이 밀리지 않는다.
+            if (canToggle) Text(
+                if (searching) "검색 결과 ${filteredGalleries.size}개 모두 선택" else "전체 선택",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(end = 8.dp)
+            )
+            // 진행 글은 같은 줄에 한 줄로 둔다. 확인이 끝나 글이 사라져도 줄 높이가 그대로라 목록이 움직이지 않는다.
+            // 결과가 없으면 고를 것이 없어 결과 수만 둔다(아래 "검색 결과가 없어요").
             Text(
-                (if (searchQuery.isEmpty()) "전체 ${gallList.size}개" else "검색 결과 ${filteredGalleries.size}개") +
-                    kindProgress?.let { " · ${it.label()}" }.orEmpty(),
+                listOfNotNull(if (canToggle) null else "검색 결과 0개", kindProgress?.label()).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                textAlign = if (canToggle) TextAlign.End else TextAlign.Start,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 12.dp)
             )
-            if (!searching) TextButton(
-                onClick = {
-                    onSelectedChange(if (allSelected) emptyList() else gallList.keys.toList())
-                }
-            ) {
-                Text(if (allSelected) "전체 선택 해제" else "전체 선택", color = primaryColor)
-            } else if (filteredGalleries.isNotEmpty()) TextButton(
-                onClick = { onSelectedChange(toggleGalleries(selected, filteredGalleries.map { it.first })) }
-            ) {
-                Text(if (allFilteredSelected) "검색 결과 선택 해제" else "검색 결과 ${filteredGalleries.size}개 선택", color = primaryColor)
-            }
+            if (canToggle) TriStateCheckbox(state = checkState, onClick = null, colors = CheckboxDefaults.colors(checkedColor = primaryColor))
         }
 
         val bar = kindProgress?.takeUnless { it.stopped }
         // 구분선과 막대가 같은 자리(높이 2dp)를 써서 막대가 생기고 사라져도 목록이 움직이지 않는다.
-        Box(Modifier.fillMaxWidth().height(2.dp), contentAlignment = Alignment.Center) {
+        Box(side.fillMaxWidth().height(2.dp), contentAlignment = Alignment.Center) {
             if (bar == null) HorizontalDivider(color = uiColors.outline)
             else LinearProgressIndicator(
                 progress = { if (bar.total == 0) 0f else bar.done.toFloat() / bar.total },
@@ -340,7 +312,7 @@ internal fun GallerySelectSheetContent(
 
         if (filteredGalleries.isEmpty()) {
             Box(
-                modifier = Modifier
+                modifier = side
                     .fillMaxWidth()
                     .weight(1f),
                 contentAlignment = Alignment.Center
@@ -352,6 +324,8 @@ internal fun GallerySelectSheetContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
+                // 위 여백: 고른 첫 줄의 테두리가 구분선에 붙어 전체 선택 줄과 한 덩어리로 읽히지 않게.
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(filteredGalleries, key = { it.first }) { (gno, name) ->
@@ -375,8 +349,10 @@ internal fun GallerySelectSheetContent(
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Row(
+                            // 줄 전체가 누르는 곳이라 높이를 48dp 이상으로 둔다(전에는 40dp).
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -405,18 +381,22 @@ internal fun GallerySelectSheetContent(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-        Button(
-            onClick = onDismiss,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Text("선택 완료 (${selectedSet.count { it in gallList }})")
-        }
-        Spacer(Modifier.height(8.dp))
+        // 검색하느라 키보드가 떠 있는 동안은 숨겨 목록 자리를 넓힌다(키보드를 내리면 다시 보인다, 시트 밖을 눌러도 닫힌다).
+        // 다른 시트의 완료 칸(SheetDoneBar)과 같이 경계선 아래 위아래 12dp.
+        if (WindowInsets.ime.getBottom(LocalDensity.current) == 0) {
+            HorizontalDivider(color = uiColors.outline)
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("선택 완료 (${selectedSet.count { it in gallList }})")
+            }
+        } else Spacer(Modifier.height(8.dp))
     }
 }
 

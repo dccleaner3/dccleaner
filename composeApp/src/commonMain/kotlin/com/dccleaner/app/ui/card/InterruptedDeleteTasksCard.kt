@@ -84,7 +84,9 @@ fun InterruptedDeleteTasksCard(
                     colors = CardDefaults.cardColors(
                         containerColor = if (task.id == focusedTaskId) {
                             uiColors.warning.copy(alpha = 0.16f)
-                        } else uiColors.surfaceVariant
+                        } else uiColors.surfaceVariant,
+                        // 이 회색은 다크에서 강조 상자 색과 같아 기본 글자색이 파랑이 된다(시작 창 갤러리 상자와 같은 까닭). 직접 정한다.
+                        contentColor = MaterialTheme.colorScheme.onSurface
                     ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -104,13 +106,6 @@ fun InterruptedDeleteTasksCard(
                         )
                         if (task.currentGalleryName.isNotBlank()) {
                             Text(task.currentGalleryName, style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (task.hasPersistedQueue || task.queueSize > 0) {
-                            Text(
-                                "남은 항목 ${(task.queueSize - task.queueCursor).coerceAtLeast(0)}개",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = uiColors.primary
-                            )
                         }
                         Text(
                             taskStatus(task),
@@ -142,7 +137,8 @@ fun InterruptedDeleteTasksCard(
                             Button(shape = RoundedCornerShape(12.dp),
                                 onClick = { onResume(task) },
                                 enabled = resumeEnabled,
-                                modifier = Modifier.fillMaxWidth()
+                                // 다른 화면의 주 버튼과 같은 높이.
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                             ) {
                                 if (task.id == restoringTaskId) {
                                     BusyIndicator(

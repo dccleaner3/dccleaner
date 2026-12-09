@@ -137,4 +137,31 @@ class DeleteTaskProgressCompatibilityTest {
             root.deleteRecursively()
         }
     }
+
+    /** "원글 확인 필요" 표시는 저장·다시 읽기·다시 시도 작업까지 남고, 표시가 없던 예전 기록도 그대로 읽힌다. */
+    @Test
+    fun postCheckMarksSurviveSaveLoadAndRetryAndOldRecordsStillLoad() {
+        val root = Files.createTempDirectory("dccleaner-postcheck-task").toFile()
+        try {
+            val checks = mapOf("9" to "https://gall.dcinside.com/board/view?id=g&no=1")
+            val failures = DeleteFailures(commentNumbers = listOf("9", "10"), network = 2, postChecks = checks)
+            val task = DeleteTaskProgress(loginId = "test", deleteType = "comment", selectedGalleries = listOf("1"),
+                galleryMap = mapOf("1" to "테스트"), failures = failures)
+            DesktopDeleteTaskStore(root).save(task)
+            val loaded = DesktopDeleteTaskStore(root).getAll().single()
+            assertEquals(checks, loaded.failures.postChecks)
+            val retry = DeleteRunResult("test", DeleteItemCounts(), loaded.failures).retryTask("")!!
+            assertEquals(listOf("9", "10"), retry.retryPostNumbers)
+            assertEquals(checks, retry.failures.postChecks)
+
+            val gson = Gson()
+            val old = JsonParser.parseString(gson.toJson(task)).asJsonObject.apply { getAsJsonObject("failures").remove("postChecks") }
+            File(root, "delete_tasks.json").writeText(gson.toJson(JsonArray().apply { add(old) }))
+            val oldLoaded = DesktopDeleteTaskStore(root).getAll().single()
+            assertEquals(emptyMap(), oldLoaded.failures.postChecks)
+            oldLoaded.hashCode()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

@@ -29,6 +29,11 @@ import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.dccleaner.app.runtime.REGEX_SYNTAX
+import com.dccleaner.app.runtime.compileDeletionRegex
+import com.dccleaner.app.runtime.containsMatchWithin
+import com.dccleaner.app.runtime.deletionRegexProblem
+import com.dccleaner.re2j.Pattern as Re2Pattern
 
 interface CleanerDebugLogger {
     fun d(tag: String, message: String)
@@ -63,6 +68,25 @@ internal fun gallogTotalCount(doc: org.jsoup.nodes.Document): Int? =
         ?.takeIf(String::isNotEmpty)
         ?.toIntOrNull()
 
+/** 갤로그 위 로그인 버튼이 "로그인"이면 로그인이 풀린 페이지(비공개 갤로그면 "게시물이 없습니다."가 와도 믿으면 안 된다). */
+internal fun gallogLoggedOut(doc: org.jsoup.nodes.Document): Boolean {
+    val button = doc.selectFirst("a.btn_top_loginout")
+    return button?.text()?.trim() == "로그인" || button?.attr("href")?.contains("sign.dcinside.com/login") == true
+}
+
+internal enum class GallogListPage { LIST, PAST_END, UNREADABLE }
+
+// 실제: 끝을 넘은 쪽은 HTTP 200 + `location.replace("?p=N")` 한 줄만 온다(갤로그 목록·방명록 모두).
+private val GALLOG_PAST_END_SCRIPT = Regex("""location\.replace\(\s*["']\?p=\d+["']\s*\)""")
+
+/** 갤로그 목록 응답의 종류. 로그인 풀림·목록 구조 없는 알 수 없는 페이지(알림 스크립트 등)는 [GallogListPage.UNREADABLE]. */
+internal fun gallogListPage(doc: org.jsoup.nodes.Document, html: String): GallogListPage = when {
+    gallogLoggedOut(doc) -> GallogListPage.UNREADABLE
+    doc.selectFirst(".cont_listbox, .gallog_empty, div.option_sort.gallog") != null -> GallogListPage.LIST
+    GALLOG_PAST_END_SCRIPT.containsMatchIn(html) -> GallogListPage.PAST_END
+    else -> GallogListPage.UNREADABLE
+}
+
 internal fun loginBoxShowsLoggedIn(html: String): Boolean =
     Jsoup.parse(html).select("#login_box .logout").isNotEmpty()
 
@@ -94,17 +118,71 @@ internal data class MonitoredCommentPage(
 
 const val COMMENT_CLEANER_REGEX_PREFIX = "정규식:"
 
-fun commentCleanerPatterns(rules: List<String>): List<Regex> =
-    rules.filter { it.startsWith(COMMENT_CLEANER_REGEX_PREFIX) }.map { rule ->
-        val pattern = rule.removePrefix(COMMENT_CLEANER_REGEX_PREFIX).trim()
-        require(pattern.isNotEmpty()) { "빈 정규식은 사용할 수 없습니다" }
-        // `광고|`·`a*`처럼 빈 글자에도 맞는 패턴은 모든 댓글에 걸린다(입력하다 멈춘 순간 그대로 감시에 넘어갈 수 있다).
-        Regex(pattern, RegexOption.IGNORE_CASE).also { require(!it.containsMatchIn("")) { "모든 댓글에 맞는 정규식은 사용할 수 없습니다" } }
-    }
+/** 쓸 수 없는 이유: `\W`·`\B`·`&&`(예전 판과 뜻이 달라 업데이트 뒤 더 많은 댓글에 맞을 수 있다). */
+const val COMMENT_REGEX_WIDENS = "widens"
 
-fun commentContainsBlockedKeyword(content: String, keywords: List<String>, patterns: List<Regex> = emptyList()): Boolean =
+/**
+ * `정규식:` 줄을 쓸 수 없는 이유(삭제 조건 정규식과 같은 RE2 규칙: [REGEX_SYNTAX]·[REGEX_TOO_LARGE]·[REGEX_MATCHES_EMPTY], 그리고 [COMMENT_REGEX_WIDENS]).
+ * 빈 식은 [REGEX_SYNTAX]. 쓸 수 있는 줄·낱말 줄은 null. `광고|`·`a*`처럼 빈 글자에도 맞으면 모든 댓글에 걸려 못 쓴다.
+ */
+fun commentCleanerRuleProblem(rule: String): String? {
+    if (!rule.startsWith(COMMENT_CLEANER_REGEX_PREFIX)) return null
+    val pattern = rule.removePrefix(COMMENT_CLEANER_REGEX_PREFIX).trim()
+    return when {
+        pattern.isEmpty() -> REGEX_SYNTAX
+        widensOnAndroid(pattern) || "&&" in pattern -> COMMENT_REGEX_WIDENS
+        else -> deletionRegexProblem(commentRegexText(pattern))
+    }
+}
+
+/**
+ * 대소문자 무시를 식 앞에 붙인다. 앞에 붙은 `(?i)` 덕에 `/광고/` 같은 줄도 삭제 조건의 `/식/플래그` 모양으로 읽히지 않고
+ * 예전 판처럼 글자 그대로 `/`를 찾는다(감싸는 괄호는 `광고)|(.` 같은 틀린 식을 맞는 식으로 바꿔 쓰지 않는다).
+ */
+private fun commentRegexText(pattern: String) = "(?i)$pattern"
+
+/**
+ * 안드로이드 예전 판(자바)은 `\w`에 한글을 넣었고 RE2는 영문·숫자만이라, 반대 뜻인 `\W`·`\B`와 `[^\w…]`는 한글 댓글까지 맞게 된다.
+ * 글자 모음은 `[`·`]`로 따라가고(첫 `]`는 글자, `[:alpha:]`는 건너뜀), 역슬래시는 다음 글자와 짝으로 센다.
+ */
+internal fun widensOnAndroid(pattern: String): Boolean {
+    var i = 0
+    var classBody = -1 // 지금 글자 모음 안이면 그 첫 글자 자리
+    var negated = false
+    while (i < pattern.length) {
+        val c = pattern[i]
+        when {
+            c == '\\' && i + 1 < pattern.length -> {
+                val n = pattern[i + 1]
+                if (n == 'W' || n == 'B' || (negated && classBody >= 0 && n == 'w')) return true
+                i += 2; continue
+            }
+            classBody < 0 && c == '[' -> {
+                negated = pattern.getOrNull(i + 1) == '^'
+                classBody = i + if (negated) 2 else 1
+                i = classBody; continue
+            }
+            classBody >= 0 && c == '[' && pattern.getOrNull(i + 1) == ':' -> {
+                val end = pattern.indexOf(":]", i + 2)
+                if (end >= 0) { i = end + 2; continue }
+            }
+            classBody >= 0 && c == ']' && i > classBody -> { classBody = -1; negated = false }
+        }
+        i++
+    }
+    return false
+}
+
+/** `정규식:` 줄을 대소문자 무시로 읽는다. 못 쓰는 줄(예전 판에 저장된 앞뒤 확인 등)은 그 줄만 빼고 나머지를 돌려준다. */
+fun commentCleanerPatterns(rules: List<String>): List<Re2Pattern> = rules.mapNotNull { rule ->
+    if (!rule.startsWith(COMMENT_CLEANER_REGEX_PREFIX) || commentCleanerRuleProblem(rule) != null) return@mapNotNull null
+    compileDeletionRegex(commentRegexText(rule.removePrefix(COMMENT_CLEANER_REGEX_PREFIX).trim()))
+}
+
+/** 시간 안에 판정하지 못한 정규식은 맞지 않은 것으로 본다(댓글을 남긴다). */
+fun commentContainsBlockedKeyword(content: String, keywords: List<String>, patterns: List<Re2Pattern> = emptyList()): Boolean =
     keywords.any { it.isNotBlank() && content.contains(it, ignoreCase = true) } ||
-        patterns.any { it.containsMatchIn(content) }
+        patterns.any { it.containsMatchWithin(content) == true }
 
 data class DcconPackage(val idx: String, val title: String, val paths: List<String>)
 
@@ -312,7 +390,9 @@ class Cleaner private constructor(
                 postUrl = postUrlMap[postNo],
                 isDccon = postDcconMap[postNo] ?: false,
                 text = postTextMap[postNo] ?: "",
-                date = postDateMap[postNo]?.toString()
+                date = postDateMap[postNo]?.toString(),
+                // 삭제 제한 말머리 질문에 갤러리 ID 대신 이름을 보이려고 큐에도 싣는다.
+                galleryName = postGalleryNameMap[postNo]
             )
         }
 
@@ -323,6 +403,7 @@ class Cleaner private constructor(
             post.postUrl?.let { postUrlMap[post.postNo] = it }
             postDcconMap[post.postNo] = post.isDccon
             postTextMap[post.postNo] = post.text
+            post.galleryName?.let { postGalleryNameMap[post.postNo] = it }
             post.date?.let { date ->
                 runCatching { LocalDate.parse(date) }.getOrNull()?.let {
                     postDateMap[post.postNo] = it
@@ -592,11 +673,19 @@ class Cleaner private constructor(
             }
         }
 
+    /** 마지막으로 읽은 (아이디, 내 글 수). 글 수를 못 읽었으면 남기지 않는다. */
+    @Volatile private var lastPostCount: Pair<String, Int>? = null
+
+    /** 이 계정의 글 수를 갤로그 첫 화면에서 읽어 알면 그 수, 모르면 null(댓글 자동 정리가 빈 목록을 믿을지 정할 때 쓴다). */
+    fun knownPostCount(): Int? = lastPostCount?.takeIf { it.first == userId && userId.isNotEmpty() }?.second
+
     /** 갤로그 첫 화면에서 닉네임·글·댓글 수를 읽는다. 못 읽으면(막 깨어난 폰의 네트워크·디시 오류 페이지) null. */
     suspend fun fetchUserInfo(): UserInfo? = withContext(Dispatchers.IO) {
         try {
             execute(buildRequest("https://gallog.dcinside.com/$userId", createLoginHeaders())).use { response ->
-                if (response.isSuccessful) parseUserInfo(response.body.string(), userId) else null
+                if (response.isSuccessful) parseUserInfo(response.body.string(), userId)?.also { info ->
+                    info.article_num.filter(Char::isDigit).toIntOrNull()?.let { lastPostCount = info.userId to it }
+                } else null
             }
         } catch (e: CancellationException) {
             throw e
@@ -697,6 +786,11 @@ class Cleaner private constructor(
                         return@withContext DeleteResult.Error("captcha required")
                     }
 
+                    // JSON 대신 로그인 페이지가 오면(로그인 풀림) 다시 보내도 같다.
+                    if ("sign.dcinside.com/login" in responseText) {
+                        logSink?.addLog("Cleaner", "로그인 필요 응답 - postNo: $postNo")
+                        return@withContext DeleteResult.Error("로그인 필요")
+                    }
 
                     if (deleteResponse.isSuccessful) {
                         try {
@@ -736,6 +830,12 @@ class Cleaner private constructor(
                                 debugLogger.w("Cleaner", "Captcha required in response msg - skip retry")
                                 logSink?.addLog("Cleaner", "캡챠 필요 감지 - postNo: $postNo")
                                 return@withContext DeleteResult.Error("captcha required")
+                            }
+
+                            // 로그인이 풀렸으면 다시 보내도 같은 답이다. 10초씩 5번(약 40초) 기다리지 않고 바로 실패로 알린다.
+                            if (result != "success" && msg?.contains("로그인") == true) {
+                                logSink?.addLog("Cleaner", "로그인 필요 응답 - postNo: $postNo")
+                                return@withContext DeleteResult.Error(data.toString())
                             }
 
                             if (result == "success" || isAlreadyDeleted) {
@@ -813,6 +913,11 @@ class Cleaner private constructor(
                     response.body.string()
                 }
                 val doc = Jsoup.parse(html)
+                when (gallogListPage(doc, html)) {
+                    GallogListPage.UNREADABLE -> return@withContext -1
+                    GallogListPage.PAST_END -> return@withContext 1
+                    GallogListPage.LIST -> Unit
+                }
                 if (gallogRequestedGalleryUnavailable(doc, html, gno)) return@withContext 1
 
                 var pages = 1
@@ -865,8 +970,12 @@ class Cleaner private constructor(
             }
             val doc = Jsoup.parse(html)
 
-            if (doc.selectFirst("body") == null) {
-                return@withContext PostListResult.Blocked
+            when (gallogListPage(doc, html)) {
+                // 로그인 풀림·알 수 없는 페이지를 빈 목록으로 보면 "0개 지움, 완료"가 된다.
+                GallogListPage.UNREADABLE -> return@withContext PostListResult.Failed
+                // 끝을 넘은 쪽 = 그 갤러리의 끝. 스크립트에 갤러리 번호가 없어도 다른 갤러리 응답이 아니다.
+                GallogListPage.PAST_END -> return@withContext PostListResult.Success(emptyList())
+                GallogListPage.LIST -> Unit
             }
 
             if (gallogRequestedGalleryUnavailable(doc, html, gno)) {
@@ -893,20 +1002,21 @@ class Cleaner private constructor(
                     val isDccon = linkElement?.selectFirst(".comment_dccon") != null
                     val text = gallogListItemText(linkElement, postType)
                     val postDate = parseGallogDate(linkElement?.selectFirst(".date")?.text())
+                    val galleryName = linkElement?.selectFirst(".gall_name")?.ownText()?.trim()?.takeIf(String::isNotEmpty)
                     if (cachePostData) {
                         postUrl?.takeIf(String::isNotEmpty)?.let { postUrlMap[postNoAttr] = it }
                         postDcconMap[postNoAttr] = isDccon
                         postTextMap[postNoAttr] = text
                         postDate?.let { postDateMap[postNoAttr] = it }
-                        linkElement?.selectFirst(".gall_name")?.ownText()?.trim()?.takeIf(String::isNotEmpty)
-                            ?.let { postGalleryNameMap[postNoAttr] = it }
+                        galleryName?.let { postGalleryNameMap[postNoAttr] = it }
                     }
                     CollectedPost(
                         postNo = postNoAttr,
                         postUrl = postUrl,
                         isDccon = isDccon,
                         text = text,
-                        date = postDate?.toString()
+                        date = postDate?.toString(),
+                        galleryName = galleryName
                     )
                 } else {
                     null
@@ -932,7 +1042,11 @@ class Cleaner private constructor(
                 val request = buildRequest("$GALLOG_URL/$userId/posting/index?p=$page")
                 execute(request).use { response ->
                     if (!response.isSuccessful) return@withContext null
-                    Jsoup.parse(response.body.string()).select(".cont_listbox > li").mapNotNull { item ->
+                    val html = response.body.string()
+                    val doc = Jsoup.parse(html)
+                    // 빈 목록으로 답하면 감시가 기준 0으로 예전 글까지 지켜본다. 끝을 넘은 쪽·로그인 풀림은 "모름".
+                    if (gallogListPage(doc, html) != GallogListPage.LIST) return@withContext null
+                    doc.select(".cont_listbox > li").mapNotNull { item ->
                         val gallogNo = item.attr("data-no").toLongOrNull() ?: return@mapNotNull null
                         val href = item.selectFirst(".gall_linkbox .link")?.attr("href")
                             ?.replace("&amp;", "&")
@@ -1153,10 +1267,10 @@ class Cleaner private constructor(
                 val legacyCommentElement = doc.selectFirst(".fr .gall_comment a")
                 val viewElement = doc.selectFirst(".fr .gall_count")
 
-                // 로그인/차단 페이지처럼 상세 정보 DOM 자체가 없으면 0으로 간주하지 않는다.
+                // 성인 인증·차단 안내처럼 상세 칸이 없는 200은 그 글만의 일이다. 수를 모르는 것(남김)으로 두고 연결 실패로 세지 않는다.
                 if (recommendElement == null && commentWrap == null && legacyCommentElement == null && viewElement == null) {
                     debugLogger.w("Cleaner", "Post details DOM not found - URL: $postUrl")
-                    return@withContext null
+                    return@withContext PostDetails(recommendCount = null, commentCount = null, viewCount = null)
                 }
 
                 val recommendCount = recommendElement?.text()
@@ -1195,12 +1309,15 @@ class Cleaner private constructor(
                     debugLogger.d("Cleaner", "Post returned 404, treating as my post (URL: $postUrl)")
                     return@withContext userId
                 }
+                // 5xx 등은 글을 못 읽은 것(null)이다. 읽었는데 글쓴이 코드가 없는 글(빈 글자)과 다르다.
+                if (!response.isSuccessful) return@withContext null
                 response.body.string()
             }
+            if (html.isBlank()) return@withContext null
             val doc = Jsoup.parse(html)
             val writerUid = doc.selectFirst(".gall_writer[data-uid]")?.attr("data-uid") ?: ""
             debugLogger.d("Cleaner", "Post writer UID: $writerUid (URL: $postUrl)")
-            return@withContext writerUid.ifEmpty { null }
+            return@withContext writerUid
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1214,24 +1331,20 @@ class Cleaner private constructor(
             try {
                 val request =
                     buildRequest("$GALLOG_URL/$userId/$postType")
-                val response = execute(request)
-                val html = response.body.string()
-                debugLogger.d("Cleaner", "getGallList response code: ${response.code}")
+                // 500 등 실패·알 수 없는 페이지는 "갤러리 없음"이 아니다(Blocked = 보이던 목록을 그대로 둔다).
+                val html = execute(request).use { response ->
+                    debugLogger.d("Cleaner", "getGallList response code: ${response.code}")
+                    if (!response.isSuccessful) return@withContext GallListResult.Blocked
+                    response.body.string()
+                }
                 val doc = Jsoup.parse(html)
 
-                if (doc.selectFirst("body") == null) {
-                    return@withContext GallListResult.Blocked
-                }
-
-                val loginButton = doc.selectFirst("a.btn_top_loginout")
-                val loginRequired =
-                    loginButton?.text()?.trim() == "로그인" ||
-                            loginButton?.attr("href")?.contains("sign.dcinside.com/login") == true
-                if (loginRequired) {
+                if (gallogLoggedOut(doc)) {
                     debugLogger.d("Cleaner", "getGallList detected an expired login session")
                     clearAuthenticationState()
                     return@withContext GallListResult.SessionExpired
                 }
+                if (gallogListPage(doc, html) != GallogListPage.LIST) return@withContext GallListResult.Blocked
 
                 val gallListElements =
                     doc.select("div.option_sort.gallog > div > ul > li")
@@ -1254,7 +1367,7 @@ class Cleaner private constructor(
                 throw e
             } catch (e: Exception) {
                 debugLogger.e("Cleaner", "getGallList Exception", e)
-                return@withContext GallListResult.Success(emptyMap())
+                return@withContext GallListResult.Blocked
             }
         }
 
@@ -1451,8 +1564,12 @@ class Cleaner private constructor(
             if (html.isBlank()) {
                 if (page == 1) return null else break
             }
+            // 끝을 넘은 쪽은 `location.replace("?p=1")`만 온다.
+            if (page > 1 && GALLOG_PAST_END_SCRIPT.containsMatchIn(html)) break
 
             val doc = Jsoup.parse(html)
+            // 다음 쪽 링크가 없으면 마지막 쪽이다(한 쪽뿐이면 쪽 칸이 <em>1</em>뿐). 없는 쪽을 5쪽까지 읽지 않는다.
+            val hasNextPage = doc.select(".bottom_paging_box a").any { it.text().trim() == "${page + 1}" || it.hasClass("page_next") }
             doc.select("#gb_comments li").mapNotNullTo(entries) { item ->
                 val writerHref = item.selectFirst(".user_data_list a[href]")?.attr("href").orEmpty()
                 val writerId = writerHref.trim('/').substringBefore('/').substringBefore('?')
@@ -1470,6 +1587,7 @@ class Cleaner private constructor(
                     null
                 }
             }
+            if (!hasNextPage) break
         }
         return entries
     }
@@ -1585,7 +1703,8 @@ internal fun parseUserInfo(html: String, userId: String): UserInfo? {
  * 빈 값. 예전에는 못 읽으면 빈 값으로 덮어써 앱에 돌아올 때 닉네임·글·댓글 수가 가끔 사라졌다(사용자 2026-11-14).
  */
 internal suspend fun pickUserInfo(shown: UserInfo?, userId: String, retryDelayMillis: Long = 3_000L, fetch: suspend () -> UserInfo?): UserInfo =
-    fetch() ?: shown?.takeIf { it.userId == userId }
+    // 닉네임이 빈 값(이어받은 직후·못 읽었을 때의 임시값)은 보이던 값으로 치지 않고 한 번 더 읽는다.
+    fetch() ?: shown?.takeIf { it.userId == userId && it.nickname.isNotBlank() }
         ?: run { delay(retryDelayMillis); fetch() }
         ?: UserInfo(nickname = "", article_num = "0", comment_num = "0", userId = userId)
 

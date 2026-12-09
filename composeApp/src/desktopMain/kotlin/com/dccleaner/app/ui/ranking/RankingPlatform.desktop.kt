@@ -44,21 +44,21 @@ private object DesktopRankingPlatform : RankingPlatform {
     override fun decodeImage(bytes: ByteArray): ImageBitmap? =
         runCatching { ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap() }.getOrNull()
 
-    private val saveDir: File get() {
+    private fun saveDir(folder: String): File {
         val home = File(System.getProperty("user.home"))
         val downloads = File(home, "Downloads").takeIf(File::isDirectory) ?: home
-        return File(downloads, "DCCleaner 갤창랭킹")
+        return File(downloads, folder)
     }
 
-    override suspend fun saveImage(name: String, write: (OutputStream) -> Unit): String = withContext(Dispatchers.IO) {
-        val dir = saveDir.apply { mkdirs() }
+    override suspend fun saveImage(name: String, folder: String, write: (OutputStream) -> Unit): String = withContext(Dispatchers.IO) {
+        val dir = saveDir(folder).apply { mkdirs() }
         writeFileSafely(File(dir, name), write)
         "${dir.absolutePath}에 저장했어요"
     }
 
     // 브라우저 첨부 창에서 찾기 쉽게 저장 폴더를 연다. 파일 탐색기가 늦게 떠도 화면을 막지 않게 따로 돈다.
-    override fun showSavedImages() {
-        val dir = saveDir
+    override fun showSavedImages(folder: String) {
+        val dir = saveDir(folder)
         Thread { runCatching { if (dir.isDirectory) java.awt.Desktop.getDesktop().open(dir) } }.apply { isDaemon = true }.start()
     }
 }

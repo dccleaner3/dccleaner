@@ -11,3 +11,13 @@ const val RESTRICTED_ALL_GALLERIES = "*"
  */
 @Immutable
 data class RestrictedGallery(val key: String, val name: String, val postNumbers: List<String>)
+
+/**
+ * 기기에 저장하는 삭제 제한 말머리 질문(앱·서비스가 다시 떠도 이어지게). [owner]는 질문이 나온 작업 id라 그 작업을 이어하면 지우지 않는다.
+ * [galleries]는 답을 기다리거나 "삭제"로 답하고 아직 못 지운 갤러리의 저장분, [answers]는 갤러리별 답(true = 삭제).
+ */
+data class RestrictedSnapshot(
+    val owner: String? = null,
+    val galleries: List<RestrictedGallery> = emptyList(),
+    val answers: Map<String, Boolean> = emptyMap()
+)

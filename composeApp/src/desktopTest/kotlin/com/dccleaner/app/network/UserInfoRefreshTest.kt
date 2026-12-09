@@ -27,5 +27,9 @@ class UserInfoRefreshTest {
         val reads = mutableListOf<Int>()
         assertEquals(fresh, pickUserInfo(shown.copy(userId = "other"), "abc", 0) { reads += 1; if (reads.size == 2) fresh else null })
         assertEquals(UserInfo("", "0", "0", "abc"), pickUserInfo(null, "abc", 0) { null })
+        // 닉네임이 빈 임시값(앱을 다시 열어 로그인을 이어받은 직후)은 보이던 값이 아니다: 한 번 더 읽는다(2026-12-04).
+        val placeholder = UserInfo("", "0", "0", "abc")
+        val tries = mutableListOf<Int>()
+        assertEquals(fresh, pickUserInfo(placeholder, "abc", 0) { tries += 1; if (tries.size == 2) fresh else null })
     }
 }

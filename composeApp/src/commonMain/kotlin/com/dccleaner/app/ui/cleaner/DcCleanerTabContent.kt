@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.DeleteConditions
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.ui.dialog.keepWords
+import com.dccleaner.app.ui.shared.LocalPinnedBottomBar
 
 @Composable
 fun DcCleanerTabContent(
@@ -76,8 +77,9 @@ fun DcCleanerTabContent(
     /** "어떻게 지울까요" 3줄([DeleteMethodPicker]). 삭제 시작 버튼 바로 위에 둔다. */
     methodPicker: @Composable () -> Unit = {},
     runOnServer: Boolean = false,
+    /** 시작 버튼 대신 쓰는 초고속 버튼([DeleteStartControls]의 startOverride). */
+    startOverride: Pair<String, () -> Unit>? = null,
     proxySpeedPerHour: Int? = null,
-    onRequireLocal: (apply: () -> Unit) -> Unit = { it() },
     deleteBoth: Boolean = false,
     /** 지울 대상을 하나도 안 골랐다. 시작 버튼이 꺼진다. */
     noDeleteTarget: Boolean = false,
@@ -219,9 +221,7 @@ fun DcCleanerTabContent(
                         onMinPostAgeDaysToDeleteChange = onMinPostAgeDaysToDeleteChange,
                         dateRecentOnly = dateRecentOnly,
                         onDateRecentOnlyChange = onDateRecentOnlyChange,
-                        proxySpeedPerHour = proxySpeedPerHour.takeIf { runOnServer },
-                        runOnServer = runOnServer,
-                        onRequireLocal = onRequireLocal
+                        proxySpeedPerHour = proxySpeedPerHour.takeIf { runOnServer }
                     ) else CommentDeleteConditionCard(
                         uiColors = uiColors,
                         myPostFilterEnabled = myPostFilterEnabled,
@@ -242,17 +242,18 @@ fun DcCleanerTabContent(
                         onMinPostAgeDaysToDeleteChange = onMinPostAgeDaysToDeleteChange,
                         dateRecentOnly = dateRecentOnly,
                         onDateRecentOnlyChange = onDateRecentOnlyChange,
-                        proxySpeedPerHour = proxySpeedPerHour.takeIf { runOnServer },
-                        runOnServer = runOnServer,
-                        onRequireLocal = onRequireLocal
+                        proxySpeedPerHour = proxySpeedPerHour.takeIf { runOnServer }
                     )
                 }
             )
         }
 
-        Spacer(Modifier.height(20.dp))
+        // 시작 버튼이 고정되면 작은 화면에서 "어떻게 지울까요" 줄이 버튼에 덜 가리게 간격을 줄인다.
+        val pinned = LocalPinnedBottomBar.current != null
+        Spacer(Modifier.height(if (pinned) 12.dp else 20.dp))
         Box(captchaSectionMarker) { methodPicker() }
-        Spacer(Modifier.height(20.dp))
+        // 고정되면 여기엔 방명록 체크 줄만 남는다. 삭제 중처럼 제자리에 그릴 때는 버튼과 원래 간격.
+        Spacer(Modifier.height(if (pinned) 8.dp else 20.dp))
         // 갤러리를 하나도 안 고른 종류(함께 지우면 댓글부터 본다). 지울 것을 안 골랐을 때처럼 버튼을 끄고 버튼 글자로 알린다.
         val noGalleryType = when {
             noDeleteTarget -> null
@@ -262,14 +263,17 @@ fun DcCleanerTabContent(
         DeleteStartControls(uiColors, recordGuestbookLog, onRecordGuestbookLogChange, onShowDeleteDialog, runOnServer,
             startLabel = when {
                 noDeleteTarget -> "지울 것을 먼저 골라 주세요"
+                // 목록을 다시 불러오는 동안은 아직 고를 수 없으니 고르라고 하지 않는다.
+                noGalleryType != null && LocalGalleryListReload.current?.loading == true -> "갤러리 목록 불러오는 중"
                 noGalleryType != null -> if (deleteBoth) "${if (noGalleryType == "posting") "게시글" else "댓글"} 갤러리를 먼저 골라 주세요"
                     else "갤러리를 먼저 골라 주세요"
                 deleteBoth -> (if (commentFirst) "댓글 → 게시글" else "게시글 → 댓글") + " 삭제 시작"
                 else -> "삭제 시작"
             },
             startEnabled = !noDeleteTarget && noGalleryType == null,
-            ultraLabel = if (deleteBoth) "게시글·댓글 함께 초고속 삭제" else "초고속 삭제 시작")
-        Spacer(Modifier.height(20.dp))
+            ultraLabel = if (deleteBoth) "게시글·댓글 함께 초고속 삭제" else "초고속 삭제 시작",
+            startOverride = startOverride)
+        if (!pinned) Spacer(Modifier.height(20.dp))
     }
 }
 

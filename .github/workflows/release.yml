@@ -51,7 +51,7 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: .\gradlew.bat :composeApp:verifyDesktopRuntimeRestore :composeApp:packageReleaseMsi
-      - name: Add launch checkbox to the installer's last screen
+      - name: Patch installer (Korean name, launch checkbox)
         shell: pwsh
         run: |
           Get-ChildItem composeApp/build/compose/binaries/main-release/msi/*.msi | ForEach-Object {

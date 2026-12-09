@@ -98,7 +98,7 @@ fun UltraButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
         Text(
             text,
             style = MaterialTheme.typography.titleMedium.tabularNums,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
             maxLines = 1,
             autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = MaterialTheme.typography.titleMedium.fontSize)

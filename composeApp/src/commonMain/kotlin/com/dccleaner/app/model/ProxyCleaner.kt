@@ -191,14 +191,18 @@ data class ProxyFollowUp(
     val galleries: List<String>,
     val dateFilterEnabled: Boolean,
     val minPostAgeDays: Int,
-    val dateRecentOnly: Boolean = false
+    val dateRecentOnly: Boolean = false,
+    val deleteNewestFirst: Boolean = false
 )
 
 class ProxyCleanerException(val code: String) : Exception(code)
 
 /** 클리너 탭의 초고속 진행 띠 한 줄. */
 fun proxyBandText(job: ProxyJob): String =
-    if (job.status == "queued") "초고속 삭제 대기 중 ›"
+    // 중단을 요청하면 진행 창 제목과 같은 "중단하는 중"(대기 중에 중단해도 같다).
+    if (job.isActive && job.cancelRequested) "초고속 삭제 중단하는 중 ›"
+    else if (job.status == "queued") "초고속 삭제 대기 중 ›"
+    else if (job.needsSettlement) "초고속 삭제 마무리 중 ›"
     else "초고속 삭제 ${(job.progress.coerceIn(0f, 1f) * 100).toInt()}% · ${formatCount(job.deletedCount.toLong())}개 지움 ›"
 
 /** 이보다 오래전에 끝난 작업은 "지난 초고속 삭제"로 띄우지 않는다(업데이트 직후 몇 주 전 작업이 뜨지 않게). */
@@ -274,7 +278,6 @@ private fun knownProxyCleanerErrorMessage(code: String): String? = when (code) {
     "unsupported_option" -> "초고속 삭제에서 쓸 수 없는 조건이에요. 삭제 조건을 확인해 주세요."
     "invalid_regex_filter" -> "정규식을 쓸 수 없어요. 200자 이하로, 아무 글자 없이도 맞지 않게 바꿔 주세요."
     "unsupported_regex_filter" -> "서버가 아직 이 조건을 받지 못해요. 잠시 후 다시 시도해 주세요."
-    "unsupported_newest_first" -> "최근부터 삭제는 일반 삭제에서만 사용할 수 있어요. 초고속 삭제를 끄고 다시 시도해 주세요."
     "invalid_credentials" -> "계정 정보를 암호화하지 못했어요. 앱을 최신 버전으로 업데이트해 주세요."
     "profile_missing" -> "문의용 내 번호를 확인하지 못했어요. 충전 탭을 열어 새로고침해 주세요."
     "job_not_found" -> "작업을 찾지 못했어요. 이미 끝났을 수 있어요."
@@ -304,11 +307,13 @@ fun proxyJobMessage(message: String, error: Boolean = false): String = when (val
     "서버 캡챠 설정 오류입니다.", "서버 캡챠 설정 오류입니다. 운영자에게 문의해 주세요.",
     "갤러리 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
     "삭제 응답을 확인하지 못했습니다.", "삭제 작업이 중단되었습니다.", "캡챠 재시도 한도를 초과했습니다.",
-    "삭제 응답을 확인하고 있습니다. 사용자 코드와 함께 문의해 주세요.", "삭제를 계속할 수 없어 작업을 멈췄습니다.",
+    "삭제를 계속할 수 없어 작업을 멈췄습니다.",
     "30분 동안 지울 항목을 찾지 못해 작업을 멈췄습니다. 삭제 조건을 확인해 주세요.",
     "이 정규식으로는 지울 수 없어요. 앱에서 정규식을 고친 뒤 다시 시작해 주세요.", "로그인 서버 연결이 불안정합니다. 잠시 후 다시 시도해 주세요.",
     "결제 확인 전까지 작업을 멈췄습니다.",
     PROXY_BALANCE_EXHAUSTED_MESSAGE -> value
+    // 서버·DB 허용 목록은 예전 이름 그대로 두고(예전 앱이 계속 알아봄), 화면만 지금 이름으로 부른다(사용자 2026-12-05).
+    "삭제 응답을 확인하고 있습니다. 사용자 코드와 함께 문의해 주세요." -> "삭제 응답을 확인하고 있습니다. 문의용 내 번호와 함께 문의해 주세요."
     else -> knownProxyCleanerErrorMessage(value)
         ?: if (error) "서버 오류로 중단되었습니다." else "작업 상태를 확인하고 있습니다."
 }

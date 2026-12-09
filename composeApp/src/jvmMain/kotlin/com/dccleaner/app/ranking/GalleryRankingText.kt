@@ -218,7 +218,7 @@ internal fun GalleryRankingResult.countingRules(): List<Pair<String, List<Pair<S
     )
     val gallery = listOf(
         "맨 위 글·댓글 수" to "갤 크기를 보여 주는 숫자라 기본 닉 유동까지 갤 전체로 세요. 순위와 갤 요약은 기본 닉 유동을 빼고 세요.",
-        "인기글·키워드" to "갤 전체를 보는 숫자라 기본 닉 유동의 글도 넣어요. 인기글의 '개념글 제외'에서는 개념글만큼 추천을 받은 글도 내려간 개념글로 보고 빼요.",
+        "인기글·키워드" to "인기글은 조회수 순위와 댓글 순위를 합쳐 골라요(추천 수는 보지 않아요). 둘 다 갤 전체를 보는 숫자라 기본 닉 유동의 글도 넣어요. 인기글의 '개념글 제외'에서는 개념글만큼 추천을 받은 글도 내려간 개념글로 보고 빼요.",
         "갤 요약의 삭제된 글" to "기간 첫 글과 마지막 글 번호 사이의 빈 번호를 세요(번호는 누가 썼든 이어지니 기본 닉 유동 글도 들어가요). 글쓴이·관리자·디시 도배 필터가 지운 글이 다 들어가고, " +
             "첫 글 앞·마지막 글 뒤에서 지워진 글은 못 세요. 비율은 그 사이에 쓰였던 글 전체 중 지워진 몫이에요."
     )
@@ -227,7 +227,12 @@ internal fun GalleryRankingResult.countingRules(): List<Pair<String, List<Pair<S
         listOf("이 결과에 없는 것" to listOf("댓글이 필요한 기준" to
             "댓글을 건너뛰어 ${RankingSort.entries.filter { it.needsComments }.joinToString("·") { it.label }}은 없어요."))
         else emptyList()
-    return missing + listOf("순위에서 빠지는 사람" to people, "빠지는 글·댓글" to posts, "갤 전체" to gallery)
+    // 결과를 보고 바로 헷갈릴 계산법만 맨 앞에 둔다. 활동시간은 GalleryRankingAggregator.mergeBlocks, 닉은 shownNick과 같은 규칙.
+    val counting = listOfNotNull(
+        if (has(RankingSort.TIME)) "활동시간" to "글·댓글 하나를 1분으로 치고, 앞 활동에서 6분 안에 또 쓰면 그 사이도 이어서 세요." else null,
+        "고닉·반고닉" to "닉을 바꿔도 한 줄로 세고, 그 기간에 가장 많이 쓴 닉을 적어요."
+    )
+    return missing + listOf("세는 방법" to counting) + listOf("순위에서 빠지는 사람" to people, "빠지는 글·댓글" to posts, "갤 전체" to gallery)
 }
 
 /** 빈 순위에 쓰는 말. 평균은 글이 모자란 사람을 빼서 비기 쉽다. */

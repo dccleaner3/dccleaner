@@ -98,8 +98,8 @@ internal fun CaptchaDialogContent(
             ) {
                 Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    // 마지막 낱말만 홀로 넘어가지 않게 두 줄로 나눠 둔다.
-                    Text("PC 버전 갤로그에서 글·댓글 하나를 지우면".keepWords() + "\n" + "자동으로 이어서 지워요".keepWords(),
+                    // 풀면 이어진다는 말은 위 경고 줄에 있어 할 일만 쓴다.
+                    Text("PC 버전 갤로그에서 글·댓글 하나를 지워\u00A0주세요".keepWords(),
                         style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center)
                     Text("모바일 갤로그에서는 안 돼요", style = MaterialTheme.typography.bodySmall, color = uiColors.warningText,
                         textAlign = TextAlign.Center)

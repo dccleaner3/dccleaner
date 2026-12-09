@@ -294,7 +294,8 @@ class DesktopTrayNotifier {
     @Volatile var onOpen: (NoticeScreen?) -> Unit = {}
     @Volatile private var lastScreen: NoticeScreen? = null
 
-    private val trayIcon: TrayIcon? by lazy {
+    // 쉬는 동안 툴팁만 바꾸려고 트레이 아이콘을 새로 만들지 않게, 만들었는지 따로 본다.
+    private val trayIconLazy = lazy {
         if (!SystemTray.isSupported()) return@lazy null
         // 트레이 아이콘이 알림 창의 아이콘도 된다. 트레이 크기로 미리 줄여야 자동 축소보다 덜 뭉개진다.
         val size = SystemTray.getSystemTray().trayIconSize
@@ -303,7 +304,7 @@ class DesktopTrayNotifier {
                 ?.use { ImageIO.read(it) }
                 ?.getScaledInstance(size.width, size.height, java.awt.Image.SCALE_SMOOTH)
         }.getOrNull() ?: BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
-        TrayIcon(image, "디시클리너 모바일 & PC").apply {
+        TrayIcon(image, TRAY_IDLE_TOOLTIP).apply {
             isImageAutoSize = true
             addActionListener {
                 val screen = lastScreen
@@ -314,10 +315,23 @@ class DesktopTrayNotifier {
         }
     }
 
+    private val trayIcon: TrayIcon? by trayIconLazy
+
+    /** 트레이 아이콘에 마우스를 올리면 보이는 글(진행). 아이콘이 아직 없고 쉬는 중이면 만들지 않는다. */
+    fun setTooltip(text: String) {
+        if (!trayIconLazy.isInitialized() && text == TRAY_IDLE_TOOLTIP) return
+        trayIcon?.toolTip = text
+    }
+
     /** [screen]은 알림을 눌렀을 때 열 화면. */
     fun notify(title: String, message: String, screen: NoticeScreen) {
         lastScreen = screen
         trayIcon?.displayMessage(title, message, TrayIcon.MessageType.INFO)
+    }
+
+    companion object {
+        /** 알림을 누르면 앱이 열리는지(맥은 신호가 오지 않는다). */
+        val clickOpensApp = !System.getProperty("os.name").lowercase().contains("mac")
     }
 }
 

@@ -33,9 +33,7 @@ fun CommentDeleteConditionCard(
     onMinPostAgeDaysToDeleteChange: (String) -> Unit,
     dateRecentOnly: Boolean,
     onDateRecentOnlyChange: (Boolean) -> Unit,
-    proxySpeedPerHour: Int? = null,
-    runOnServer: Boolean = false,
-    onRequireLocal: (apply: () -> Unit) -> Unit = { it() }
+    proxySpeedPerHour: Int? = null
 ) {
     val activeOptions = buildList {
         if (commentContentFilterEnabled) add(DeleteFilterOption(DeleteFilterType.COMMENT_CONTENT_REGEX, commentContentRegex, negate = commentContentRegexNegate))
@@ -80,18 +78,16 @@ fun CommentDeleteConditionCard(
                 }
             )
             DeleteSectionDivider(uiColors)
-            AdvancedOptions(listOf(myPostFilterEnabled, dcconOnlyFilterEnabled, deleteNewestFirst).count { it }) {
+            AdvancedOptions {
                 DeleteSwitchRow(
-                    uiColors, "내 글에 단 댓글만", "내가 쓴 글 아래 댓글만 지워요", myPostFilterEnabled, onMyPostFilterEnabledChange
+                    uiColors, "내 글에 단 댓글만", null, myPostFilterEnabled, onMyPostFilterEnabledChange
                 )
                 DeleteSwitchRow(
-                    uiColors, "디시콘 댓글만", "디시콘(이미지) 댓글만 지워요", dcconOnlyFilterEnabled, onDcconOnlyFilterEnabledChange
+                    uiColors, "디시콘 댓글만", null, dcconOnlyFilterEnabled, onDcconOnlyFilterEnabledChange
                 )
                 DeleteSwitchRow(
-                    uiColors, "최근 댓글부터 삭제", "최근 댓글부터 한 페이지씩 지워요", deleteNewestFirst
-                ) { enabled ->
-                    if (runOnServer && enabled) onRequireLocal { onDeleteNewestFirstChange(true) } else onDeleteNewestFirstChange(enabled)
-                }
+                    uiColors, "최근 댓글부터 삭제", null, deleteNewestFirst, onDeleteNewestFirstChange
+                )
             }
             DeleteSectionDivider(uiColors)
             // The server is halved by the same filter that halves a local run.

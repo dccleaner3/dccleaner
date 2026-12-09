@@ -3,7 +3,6 @@ package com.dccleaner.app.runtime
 import com.dccleaner.app.network.COMMENT_CLEANER_DCCON_PREFIX
 import com.dccleaner.app.network.COMMENT_CLEANER_IP_PREFIX
 import com.dccleaner.app.network.COMMENT_CLEANER_NICK_PREFIX
-import com.dccleaner.app.network.COMMENT_CLEANER_REGEX_PREFIX
 import com.dccleaner.app.network.COMMENT_CLEANER_USER_PREFIX
 import com.dccleaner.app.network.Cleaner
 import com.dccleaner.app.network.CommentMonitorPort
@@ -14,6 +13,7 @@ import com.dccleaner.app.ui.screen.KeyValueStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -28,7 +28,9 @@ data class CommentMonitorConfig(
     val intervalSeconds: Int,
     val monitorMinutes: Int,
     /** 로그인한 식별코드. 이 사람이 단 댓글은 단어·사람 규칙으로 지우지 않는다. 비면 구분하지 않는다. */
-    val myUserId: String = ""
+    val myUserId: String = "",
+    /** 로그인 때 읽은 내 글 수가 0이다. 그러면 켠 직후 빈 목록을 바로 기준으로 믿는다(모르거나 글이 있으면 한 번 기다린다). */
+    val noPosts: Boolean = false
 ) {
     val hasWork: Boolean get() = keywords.isNotEmpty()
 
@@ -43,7 +45,8 @@ data class CommentMonitorConfig(
             keywords.filter(String::isNotBlank).distinct(),
             intervalSeconds.coerceAtLeast(5),
             monitorMinutes.coerceAtLeast(1),
-            cleaner.getUserId()
+            cleaner.getUserId(),
+            noPosts = cleaner.knownPostCount() == 0
         )
     }
 }
@@ -95,6 +98,7 @@ data class CommentCleanerActivity(
 }
 
 /** 화면·알림이 같이 보는 댓글 자동 정리 기록. PC 앱과 안드로이드 서비스는 화면과 같은 프로세스라 하나로 충분하다. */
+
 object CommentCleanerLog {
     val state = MutableStateFlow(CommentCleanerActivity())
     private var account: String? = null
@@ -157,9 +161,7 @@ internal class SplitRules(rules: List<String>) {
     private val people = listOf(COMMENT_CLEANER_USER_PREFIX, COMMENT_CLEANER_IP_PREFIX, COMMENT_CLEANER_NICK_PREFIX)
     private val dccon = CommentRules(rules.filter { it.startsWith(COMMENT_CLEANER_DCCON_PREFIX) })
     private val person = CommentRules(rules.filter { rule -> people.any(rule::startsWith) })
-    private val word = rules.filterNot { rule -> rule.startsWith(COMMENT_CLEANER_DCCON_PREFIX) || people.any(rule::startsWith) }.let { words ->
-        runCatching { CommentRules(words) }.getOrElse { CommentRules(words.filterNot { it.startsWith(COMMENT_CLEANER_REGEX_PREFIX) }) }
-    }
+    private val word = CommentRules(rules.filterNot { rule -> rule.startsWith(COMMENT_CLEANER_DCCON_PREFIX) || people.any(rule::startsWith) })
 
     /**
      * 내가 단 댓글([myUserId]와 같은 식별코드)은 디시콘 규칙으로만 지운다(사용자 2026-11-23). 디시 앱 차단 목록을 가져오면
@@ -232,10 +234,11 @@ suspend fun runCommentMonitor(
         watchComments(latest, nowMillis, checkpoint, onFailing, onRecovered, wallMillis, onWatching)
     } catch (e: CancellationException) {
         throw e
-    } catch (e: Exception) {
-        // 화면에 멈춘 까닭을 한 줄로 보인다.
+    } catch (_: Exception) {
+        // 취소된 뒤 난 오류는 멈춤으로 남기지 않고 취소로 끝낸다.
+        currentCoroutineContext().ensureActive()
+        // 자동 정리만 멈추고 화면에 까닭을 한 줄로 보인다. 다시 던지면 안드로이드는 같이 돌던 삭제·방명록까지 앱째 꺼진다.
         CommentCleanerLog.state.update { it.stopped("예상 못 한 오류로 멈췄어요") }
-        throw e
     }
 }
 
@@ -294,6 +297,8 @@ private suspend fun watchComments(
     var lastSaved: SeenPost? = null
     var watching = false
     var firstCheck = true
+    // 기준 글 번호를 정하기 전에 빈 목록을 받은 횟수.
+    var emptyFirstChecks = 0
     // 마지막으로 지운 뒤 삭제를 거절당했는지. 그랬으면(로그인 풀림) 다시 지워질 때까지 알림을 남긴다.
     var deleteRefused = false
     // 지켜볼 시간이 끝난 글을 빼고, 폰을 깨워 둘 글([commentWatchNeedsWake])이 생기거나 없어졌으면 알린다.
@@ -330,9 +335,10 @@ private suspend fun watchComments(
         // 이어 볼 때는 지켜보던 글 중 가장 오래된 글 앞부터 훑는다.
         val baseline = latestGallogNo ?: resumed?.let { seen -> minOf(seen.latestNo, (seen.watched.keys.minOrNull() ?: Long.MAX_VALUE) - 1) }
         if (baseline == null) {
-            // 글이 하나도 없으면(다 지운 사람·새 계정) 기준 0으로 첫 글부터 지켜본다. 0은 기기에 남기지 않는다
-            // (디시가 잠깐 빈 목록을 주면 다시 켤 때 옛 글 전부를 새 글로 보지 않게). 넘기는 쪽 수도 아래에서 묶는다.
-            latestGallogNo = newest ?: 0L
+            // 글이 있는(또는 모르는) 계정의 빈 목록은 한 번 기다린다(디시가 잠깐 빈 목록을 주면 켜기 전 글까지 새 글로 본다).
+            // 글이 없는 계정(로그인 때 글 0개)이나 연달아 빈 목록이면 기준 0으로 첫 글부터 지켜본다. 0은 기기에 남기지 않는다.
+            // 넘기는 쪽 수도 아래에서 묶는다.
+            if (newest != null || config.noPosts || ++emptyFirstChecks >= 2) latestGallogNo = newest ?: 0L
         } else {
             var page = 1
             var posts: List<MonitoredWrittenPost> = firstPage

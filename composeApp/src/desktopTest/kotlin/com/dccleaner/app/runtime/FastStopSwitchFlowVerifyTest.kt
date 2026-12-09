@@ -10,7 +10,6 @@ import com.dccleaner.app.ui.cleaner.DeleteMethod
 import com.dccleaner.app.ui.cleaner.MethodAction
 import com.dccleaner.app.ui.cleaner.methodAction
 import com.dccleaner.app.ui.cleaner.methodAfterFastStop
-import com.dccleaner.app.ui.cleaner.startsOnServer
 import com.dccleaner.app.ui.proxy.ProxyCleanerController
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -91,7 +90,6 @@ class FastStopSwitchFlowVerifyTest {
             // 러너가 아직 멈추는 중(작업이 살아 있음)이어도 다음 시작은 서버가 아니다.
             assertTrue(controller.hasActiveJob, case)
             assertFalse(controller.runOnServer, case)
-            assertFalse(startsOnServer(controller.runOnServer, newestFirstAny = false), case)
 
             // 러너가 멈추고 정산: 10,000개 중 2,000개 썼고 8,000개가 돌아온다(서버 장부 맨 앞은 반환).
             server.job = running().copy(status = "cancelled", consumedCount = 2_000L, cancelRequested = true)

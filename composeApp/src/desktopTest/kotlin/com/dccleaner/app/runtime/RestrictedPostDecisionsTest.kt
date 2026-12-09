@@ -1,6 +1,8 @@
 package com.dccleaner.app.runtime
 
 import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
+import com.dccleaner.app.model.RestrictedGallery
+import com.dccleaner.app.model.RestrictedSnapshot
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -65,10 +67,43 @@ class RestrictedPostDecisionsTest {
     @Test
     fun restoreBringsBackSavedQuestionsOnlyWhenEmpty() {
         val d = RestrictedPostDecisions()
-        d.restore(listOf(com.dccleaner.app.model.RestrictedGallery("a", "에이", listOf("1", "2"))))
+        d.restore(RestrictedSnapshot(galleries = listOf(RestrictedGallery("a", "에이", listOf("1", "2")))))
         assertEquals(listOf("1", "2"), d.pending.value.single().postNumbers)
-        d.restore(listOf(com.dccleaner.app.model.RestrictedGallery("b", "비", listOf("3"))))
+        d.restore(RestrictedSnapshot(galleries = listOf(RestrictedGallery("b", "비", listOf("3")))))
         assertEquals(listOf("a"), d.pending.value.map { it.key })
+    }
+
+    /** 서비스가 죽은 뒤 되살린 질문은 같은 작업을 이어해도 남고, "삭제"로 답한 갤러리의 저장분·답도 돌아온다. */
+    @Test
+    fun savedSnapshotSurvivesResumeOfTheSameTask() {
+        val before = RestrictedPostDecisions()
+        before.claim("job1", keep = false)
+        before.record("a", "에이", "1")
+        before.record("b", "비", "2")
+        before.answer("b", delete = true)
+        val stored = encodeRestrictedSnapshot(before.snapshot.value)
+
+        val after = RestrictedPostDecisions()
+        after.restore(decodeRestrictedSnapshot(stored)!!)
+        after.claim("job1", keep = false) // 같은 작업 이어하기
+        assertEquals(listOf("a"), after.pending.value.map { it.key })
+        assertTrue(after.allows("b"))
+        assertEquals(listOf("2"), after.takeRetries())
+
+        // 다른 작업을 시작하면 예전처럼 비운다.
+        after.claim("job2", keep = false)
+        assertTrue(after.pending.value.isEmpty())
+        assertFalse(after.allows("b"))
+    }
+
+    /** 예전 저장 형식(답을 기다리는 갤러리 목록만)도 읽는다. 작업 id가 없어 이어하기 때 비우는 것은 예전과 같다. */
+    @Test
+    fun oldStoredFormatStillReads() {
+        val old = decodeRestrictedSnapshot("""[{"key":"a","name":"에이","postNumbers":["1","2"]},{"key":"","name":"x","postNumbers":["3"]}]""")!!
+        assertEquals(RestrictedSnapshot(galleries = listOf(RestrictedGallery("a", "에이", listOf("1", "2")))), old)
+        assertEquals(null, decodeRestrictedSnapshot("not json"))
+        val missing = decodeRestrictedSnapshot("""{"owner":"job1"}""")!!
+        assertEquals(RestrictedSnapshot(owner = "job1"), missing)
     }
 
     @Test

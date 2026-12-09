@@ -190,7 +190,7 @@ internal fun DcAppBackupGuideBody(onPc: Boolean, uiColors: UiColors) {
         "‘dcbackup_all’로 시작하는 파일 고르기"
     )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("디시 앱의 전체 갤러리 차단 목록을 가져와요. 먼저 디시 앱에서 백업 파일을 만들어 주세요.".keepWords(), style = body)
+        Text("먼저 디시 앱에서 백업 파일을 만들어 주세요.".keepWords(), style = body)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             steps.forEachIndexed { i, step ->
                 Row {

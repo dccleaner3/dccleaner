@@ -105,7 +105,7 @@ class DeletePhaseChainTest {
             assertEquals(listOf("c1", "c3"), fake.deleted.filter { it.second == "comment" }.map { it.first })
             assertEquals(setOf("p1", "p2", "p3"), fake.deleted.filter { it.second == "posting" }.map { it.first }.toSet())
             assertEquals(listOf(3 to 2), fake.guestbook)
-            val completed = notifications.filter { "삭제 완료" in it.first }
+            val completed = notifications.filter { it.first == DELETE_DONE_TITLE }
             assertEquals(1, completed.size)
             assertTrue("댓글 2개 · 글 3개" in completed.single().second, completed.single().second)
             assertTrue(engine.deleteLog.value.any { "댓글 삭제를 마쳤어요 (2개) · 이어서 게시글 삭제를 시작해요" in it })
@@ -197,7 +197,7 @@ class DeletePhaseChainTest {
             awaitIdle(engine)
             assertTrue(store.getAll().isEmpty())
             assertEquals(listOf(3 to 2), fake.guestbook)
-            assertTrue("댓글 2개 · 글 3개" in notifications.single { "삭제 완료" in it.first }.second)
+            assertTrue("댓글 2개 · 글 3개" in notifications.single { it.first == DELETE_DONE_TITLE }.second)
         }
     }
 

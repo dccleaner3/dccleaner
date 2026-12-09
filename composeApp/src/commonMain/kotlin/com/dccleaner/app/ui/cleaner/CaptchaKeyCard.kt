@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -73,9 +74,12 @@ fun TwoCaptchaSetupDialog(
                 HorizontalDivider(color = uiColors.outline)
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Button(onClick = onOpenAutoCaptchaGuide,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
+                    // 키를 넣은 뒤엔 키 확인이 주 버튼이라 키 얻기는 테두리 버튼으로 낮춘다.
+                    val getKeyModifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                    if (twocaptchaKey.isBlank()) Button(onClick = onOpenAutoCaptchaGuide, modifier = getKeyModifier, shape = RoundedCornerShape(12.dp)) {
                         Text("2Captcha 키 얻기")
+                    } else OutlinedButton(onClick = onOpenAutoCaptchaGuide, modifier = getKeyModifier, shape = RoundedCornerShape(12.dp)) {
+                        Text("2Captcha 키 얻기", color = MaterialTheme.colorScheme.onSurface)
                     }
                     CaptchaKeyCard(uiColors, twocaptchaKey, onTwocaptchaKeyChange, isTwocaptchaValid,
                         onTwocaptchaValidChange, isCheckingTwocaptcha, onIsCheckingTwocaptchaChange,

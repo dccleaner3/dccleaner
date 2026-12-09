@@ -2,6 +2,7 @@ package com.dccleaner.app.ui.card
 
 import com.dccleaner.app.model.*
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,8 +19,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -93,30 +92,26 @@ fun VersionInfoCard(
     onDeveloperModeToggle: () -> Unit
 ) {
     val primaryColor = uiColors.primary
-    val cardColor = uiColors.card
     val updateAvailable = latestVersion?.let {
         isVersionNewer(it, currentVersion)
     } == true
     var versionClickCount by remember { mutableIntStateOf(0) }
 
-    Card(
-        onClick = {
-            versionClickCount++
-            if (versionClickCount == 10) {
-                versionClickCount = 0
-                onDeveloperModeToggle()
-            }
-        },
+    // 앱 정보 창(AlertDialog) 본문에 바로 놓인다. 창 안에 카드를 한 겹 더 두면 들여쓰기·아래 빈 칸만 늘어서 카드 없이 둔다.
+    // 열 번 누르면 개발자 모드(전처럼 본문 어디를 눌러도 센다).
+    Column(
         modifier = Modifier
-            .fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = cardColor),
-
-        shape = RoundedCornerShape(16.dp)
+            .fillMaxWidth()
+            .clickable {
+                versionClickCount++
+                if (versionClickCount == 10) {
+                    versionClickCount = 0
+                    onDeveloperModeToggle()
+                }
+            }
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
@@ -193,7 +188,7 @@ fun VersionInfoCard(
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = onUpdateClick,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = primaryColor
                     ),

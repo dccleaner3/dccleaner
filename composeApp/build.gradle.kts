@@ -5,7 +5,10 @@ plugins {
     alias(libs.plugins.jetbrains.compose)
 }
 
+// 설치 이름(설치 폴더·실행 파일·.app 폴더·업데이트가 찾는 이름). 바꾸면 업데이트 때 앱이 두 개 생길 수 있어 그대로 둔다.
 val desktopPackageName = "DCCleaner Mobile"
+// 사람에게 보이는 이름(맥 실행 중 Dock·메뉴 막대). 윈도우 바로가기·앱 목록 이름은 CI가 MSI를 고쳐 넣는다(.github/scripts/msi-launch-checkbox.ps1).
+val desktopDisplayName = "디시클리너"
 val desktopPackageVersion = providers.gradleProperty("dccleaner.version").get()
 val generatedDesktopBuildConfigDir = layout.buildDirectory.dir("generated/source/desktopBuildConfig/kotlin")
 val desktopIconsDir = project.layout.projectDirectory.dir("src/desktopMain/resources/icons")
@@ -132,6 +135,8 @@ compose.desktop {
 
             macOS {
                 bundleID = "com.dccleaner.app"
+                // 실행 중 Dock·메뉴 막대 이름. Finder의 .app 이름은 업데이트가 덮어쓰는 이름이라 그대로 둔다.
+                dockName = desktopDisplayName
                 if (macIconFile.exists()) {
                     iconFile.set(macIconFile)
                 }
