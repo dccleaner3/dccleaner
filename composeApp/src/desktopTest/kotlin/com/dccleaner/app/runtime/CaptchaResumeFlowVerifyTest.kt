@@ -1,11 +1,9 @@
 package com.dccleaner.app.runtime
 
-import com.dccleaner.app.desktop.DesktopDeleteTaskStore
 import com.dccleaner.app.model.CaptchaWaitAllowance
 import com.dccleaner.app.model.CollectedPost
 import com.dccleaner.app.model.DeleteItemCounts
 import com.dccleaner.app.model.DeleteResult
-import com.dccleaner.app.model.DeleteTaskState
 import com.dccleaner.app.model.PostDetails
 import com.dccleaner.app.model.PostListResult
 import com.dccleaner.app.network.CleanerPort
@@ -13,8 +11,6 @@ import com.dccleaner.app.ui.cleaner.MethodSpeedBase
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import java.io.File
-import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -93,19 +89,15 @@ class CaptchaResumeFlowVerifyTest {
         override fun getPostList(): List<String> = queue.toList()
     }
 
-    private val root: File = Files.createTempDirectory("dccleaner-captcha-verify").toFile()
-    private val store = DesktopDeleteTaskStore(root)
-
     @AfterTest fun cleanUp() {
         ScreenInView.foreground = false
-        root.deleteRecursively()
     }
 
     private val captcha = DeleteResult.Error("captcha required")
     private val refused = DeleteResult.Error("""{"result":"fail","msg":"삭제할 수 없는 글입니다."}""")
     private fun nos(n: Int) = (1..n).map { it.toString().padStart(2, '0') }
 
-    private fun controllerFor(dc: Dc) = DccleanerTaskController(store, timing = DccleanerExecutionTiming.Immediate).also { it.setCleaner(dc) }
+    private fun controllerFor(dc: Dc) = DccleanerTaskController(timing = DccleanerExecutionTiming.Immediate).also { it.setCleaner(dc) }
 
     private fun DccleanerTaskController.start(comment: Boolean, newest: Boolean) = startDeletion(
         listOf("g"), if (comment) "comment" else "posting", mapOf("g" to "갤"), recordGuestbookLog = false, deleteNewestFirst = newest
@@ -163,7 +155,6 @@ class CaptchaResumeFlowVerifyTest {
                 repeat(2) {
                     returnToApp(dc)
                     assertTrue(c.showCaptchaDialog.value, case)
-                    assertEquals(DeleteTaskState.CAPTCHA_REQUIRED, store.getAll().single().state, case)
                     assertEquals(doneBefore, dc.successes.toList(), "막힌 동안 지움: $case")
                     assertEquals(0, c.itemCounts.value.failed, case)
                 }
@@ -177,7 +168,6 @@ class CaptchaResumeFlowVerifyTest {
                 val third = dc.calls.filter { it.first == "03" }
                 assertEquals(listOf("03" to "delete", "03" to "once", "03" to "once", "03" to "once"), third, case)
                 assertEquals(DeleteItemCounts(deleted = 5, skipped = 0, failed = 0), c.runResult.value?.counts, case)
-                assertTrue(store.getAll().isEmpty(), case)
             } finally { c.close() }
         }
     }

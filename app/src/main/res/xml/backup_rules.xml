@@ -10,6 +10,7 @@
     <exclude domain="file" path="kept_posts.tsv" />
     <exclude domain="file" path="gallery_kinds.tsv" />
     <exclude domain="sharedpref" path="comment_cleaner_seen.xml" />
+        <exclude domain="sharedpref" path="gallery_selection.xml" />
     <exclude domain="sharedpref" path="delete_task_progress.xml" />
     <exclude domain="file" path="delete_task_queues" />
     <exclude domain="sharedpref" path="permission_prompts.xml" />

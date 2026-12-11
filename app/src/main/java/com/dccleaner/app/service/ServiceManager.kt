@@ -34,7 +34,7 @@ class ServiceManager(context: Context) {
     private var serviceObserverJob: Job? = null
     private var isUiObservationEnabled = false
     private var pendingDeletion: PendingDeletion? = null
-    private var pendingResume: Pair<Cleaner, DeleteTaskProgress>? = null
+    private var pendingTask: Pair<Cleaner, DeleteTaskProgress>? = null
     private var pendingGuestbook: PendingGuestbook? = null
     private var pendingCommentCleaner: PendingCommentCleaner? = null
     val logManager = LogManager(context)
@@ -152,9 +152,9 @@ class ServiceManager(context: Context) {
             executePendingDeletion()
             executePendingGuestbook()
             executePendingCommentCleaner()
-            pendingResume?.let { (cleaner, task) ->
-                resumeDeletionInternal(cleaner, task)
-                pendingResume = null
+            pendingTask?.let { (cleaner, task) ->
+                startTaskInternal(cleaner, task)
+                pendingTask = null
             }
         }
 
@@ -310,7 +310,7 @@ class ServiceManager(context: Context) {
 
     suspend fun stopForLogout() {
         pendingDeletion = null
-        pendingResume = null
+        pendingTask = null
         pendingGuestbook = null
         pendingCommentCleaner = null
         val service = dcCleanerService ?: if (bindService()) {
@@ -449,39 +449,35 @@ class ServiceManager(context: Context) {
         context.startService(stopIntent)
     }
 
-    fun resumeDeletion(cleaner: Cleaner, task: DeleteTaskProgress): Boolean {
-        if (!DeleteTaskStartValidator.hasCompleteGalleryMap(
-                task.selectedGalleries,
-                task.galleryMap
-            )
-        ) {
-            _errorMessage.value = "저장된 작업의 갤러리 정보를 복원하지 못했어요."
+    /** 이미 만든 작업(못 지운 것 다시 시도)을 시작한다. 서비스 연결을 기다리면 연결된 뒤 시작한다. */
+    fun startTask(cleaner: Cleaner, task: DeleteTaskProgress): Boolean {
+        if (!DeleteTaskStartValidator.hasCompleteGalleryMap(task.selectedGalleries, task.galleryMap)) {
+            _errorMessage.value = "갤러리 목록을 불러온 뒤 다시 시도해 주세요."
             return false
         }
         _currentTaskLoginId.value = task.loginId
         _currentDeleteType.value = task.deleteType
         if (isServiceBound) {
-            return resumeDeletionInternal(cleaner, task)
+            return startTaskInternal(cleaner, task)
         } else {
-            pendingResume = cleaner to task
+            pendingTask = cleaner to task
         }
         return true
     }
 
-    private fun resumeDeletionInternal(cleaner: Cleaner, task: DeleteTaskProgress): Boolean {
+    private fun startTaskInternal(cleaner: Cleaner, task: DeleteTaskProgress): Boolean {
         dcCleanerService?.let { service ->
-            // 앱이 화면에 없으면(Android 12+, 초고속 전환에 실패해 다시 이어 갈 때 등) 포그라운드 서비스를 시작할 수 없다.
-            // 작업 기록은 남아 있으니 앱이 죽지 않게 하고 이어하기로 다시 시작하게 한다.
+            // 앱이 화면에 없으면(Android 12+) 포그라운드 서비스를 시작할 수 없다. 앱이 죽지 않게 하고 다시 시작하게 한다.
             try {
                 startForegroundService()
             } catch (e: IllegalStateException) {
-                _errorMessage.value = "앱이 화면에 없어 삭제를 이어 하지 못했어요. 이어하기 목록에서 다시 시작해 주세요."
+                _errorMessage.value = "앱이 화면에 없어 삭제를 시작하지 못했어요. 앱에서 다시 시작해 주세요."
                 return false
             }
             cleaner.restore2CaptchaKey(task.twoCaptchaApiKey)
             updateDeletionState(cleaner.has2CaptchaKey())
             service.setCleaner(cleaner)
-            service.resumeDeletion(task)
+            service.startTask(task)
         }
         return true
     }
@@ -516,13 +512,12 @@ class ServiceManager(context: Context) {
     fun useTwoCaptchaKey(key: String) {
         // 서비스 연결을 기다리는 작업도 새 키로 시작하게 한다.
         pendingDeletion = pendingDeletion?.copy(twoCaptchaApiKey = key)
-        pendingResume = pendingResume?.let { (cleaner, task) -> cleaner to task.copy(twoCaptchaApiKey = key) }
+        pendingTask = pendingTask?.let { (cleaner, task) -> cleaner to task.copy(twoCaptchaApiKey = key) }
         dcCleanerService?.useTwoCaptchaKey(key)
     }
 
-    /** 초고속 삭제로 바꾸려고 일반 삭제를 끝낸다(이어하기 기록도 지운다). 서비스 연결을 기다리는 삭제는 아직 끝낼 게 없어 그대로 둔다. */
-    /** 초고속으로 넘기려고 일반 삭제를 멈춘다. 남긴 이어하기 기록 ID, 멈출 게 없으면 null. */
-    suspend fun stopForHandOff(): String? = dcCleanerService?.stopForHandOff()
+    /** 초고속으로 넘기려고 일반 삭제를 멈춘다. 멈출 게 없으면(서비스 연결을 기다리는 삭제 포함) false. */
+    suspend fun stopForHandOff(): Boolean = dcCleanerService?.stopForHandOff() ?: false
 
     fun getCurrentTaskLoginId(): String = _currentTaskLoginId.value
 

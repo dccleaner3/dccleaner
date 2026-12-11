@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.recap
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,17 +26,22 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -57,10 +64,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -68,21 +78,37 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.dccleaner.app.ui.shared.PinnedBottomBar
 import com.dccleaner.app.ui.dialog.SubpageWork
 import com.dccleaner.app.ui.dialog.keepWords
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.isSpecified
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.model.calculateQuote
-import com.dccleaner.app.ranking.formatEta
+import com.dccleaner.app.recap.recapEtaText
 import com.dccleaner.app.ranking.formatMinutes
 import com.dccleaner.app.recap.MyRecap
+import com.dccleaner.app.recap.cleanRecapText
+import com.dccleaner.app.ranking.RankingKeywords
 import com.dccleaner.app.recap.MyRecapRunner
 import com.dccleaner.app.recap.MyRecapState
 import com.dccleaner.app.recap.RECAP_ZONE
 import com.dccleaner.app.recap.formatShare
 import com.dccleaner.app.recap.galleryShortName
 import com.dccleaner.app.recap.kindLabel
-import com.dccleaner.app.recap.recapEstimateSeconds
+import com.dccleaner.app.recap.recapBreakText
+import com.dccleaner.app.recap.recapBusiestDayLine
+import com.dccleaner.app.recap.recapNumberRows
+import com.dccleaner.app.recap.recapPeriodDays
+import com.dccleaner.app.recap.recapFillSeconds
+import com.dccleaner.app.recap.recapGuestbookLine
+import com.dccleaner.app.recap.recapImageLocks
+import com.dccleaner.app.recap.recapImageHeight
+import com.dccleaner.app.recap.RECAP_IMAGE_WIDTH
+import com.dccleaner.app.recap.RECAP_LOCK_SPIN
+import com.dccleaner.app.recap.recapLockSpots
+import com.dccleaner.app.recap.recapListLine
+import com.dccleaner.app.recap.weekdayName
 import com.dccleaner.app.recap.recapOpen
 import com.dccleaner.app.recap.recapProgress
 import com.dccleaner.app.recap.recapRange
@@ -112,14 +138,13 @@ private const val RECAP_SAVE_FOLDER = "디시클리너 리캡"
 private val STORY_HEIGHT = 380.dp
 
 
-/** 카드마다 바꾸는 그라데이션(넘길 때 장이 바뀐 게 보이게). 모두 흰 글자가 읽히는 진한 색. 첫 장은 앱 아이콘·공유 이미지와 같은 파랑. */
+/** 카드마다 바꾸는 그라데이션(넘길 때 장이 바뀐 게 보이게). 모두 흰 글자가 읽히는 진한 색. 첫 장은 앱 아이콘·공유 이미지와 같은 파랑. 첫 장 파랑과 닮은 색은 두지 않는다(돌아와 이웃하면 넘긴 게 안 보임). */
 private val STORY_COLORS = listOf(
     Color(0xFF2F9BEA) to Color(0xFF1F4FD6),
     Color(0xFF7B5CF0) to Color(0xFF4B34C8),
     Color(0xFFF0663A) to Color(0xFFC93A4E),
     Color(0xFF18A37E) to Color(0xFF0E6F86),
     Color(0xFFE04A8A) to Color(0xFF8B3CC4),
-    Color(0xFF3B6FE0) to Color(0xFF2A3FA8),
     Color(0xFF1E2A5A) to Color(0xFF3A2D7A)
 )
 
@@ -141,15 +166,145 @@ actual fun myRecapBadge(): String? {
     return if (state is MyRecapState.Loading) "만드는 중" else null
 }
 
+/** 줄바꿈이 안 되는 공백으로 한 덩어리로(숫자만 다음 줄로 떨어지지 않게). */
+private fun glue(text: String) = text.replace(' ', '\u00A0')
+
+/** 줄 단위로 나눠 보일 " · " 조각 수 한도. 넘는 목록(잠긴 카드의 6개 이름)은 줄이 너무 늘어 이어 쓴다. */
+private const val RECAP_DOT_LINES_MAX = 3
+
+/**
+ * " · "로 이은 화면 줄: 한 줄에 들면 그대로, 넘치면 "·"를 빼고 조각마다 한 줄씩(조각이 한 줄보다 길면 그 안에서 띄어쓰기로 꺾인다).
+ * [overflows]는 한 줄에 안 드는지. 조각이 [RECAP_DOT_LINES_MAX]개를 넘으면 "·"를 앞말에 붙여 이어 쓴다(줄 처음에 "·"가 없게,
+ * "?"·"!" 앞은 공백이 있어도 줄을 안 바꾸는 유니코드 규칙 때문에 "·" 뒤에 폭 없는 줄바꿈 자리를 둔다).
+ * 화면 글자에만 쓴다(공유 이미지·복사 글은 그대로).
+ */
+internal fun recapDotLines(text: String, overflows: (String) -> Boolean): String {
+    val parts = text.split(" · ")
+    return when {
+        parts.size < 2 || !overflows(text) -> text
+        parts.size > RECAP_DOT_LINES_MAX -> text.replace(" · ", "\u00A0· \u200B")
+        else -> parts.joinToString("\n")
+    }
+}
+
+/**
+ * 채우기 진행 제목 "갤러리·자주 쓴 말·디시콘 채우는 중": 한 줄에 들면 그대로, 넘치면 마지막 "·" 뒤 첫 띄어쓰기에서 꺾는다
+ * ("갤러리·자주 쓴 말·디시콘" / "채우는 중"). "·"가 없는 제목(기다리는 중)은 그대로 두어 띄어쓰기에서 저절로 꺾인다.
+ */
+internal fun recapFillTitleLines(text: String, overflows: (String) -> Boolean): String {
+    val dot = text.lastIndexOf('·')
+    val space = if (dot < 0) -1 else text.indexOf(' ', dot)
+    return if (space < 0 || !overflows(text)) text else text.substring(0, space) + "\n" + text.substring(space + 1)
+}
+
+/** [lines](기본 [recapDotLines])로 보이는 글자. 그리기 전에 재서 고르므로 깜박이지 않는다. */
+@Composable
+private fun DotText(
+    text: String, style: TextStyle, modifier: Modifier = Modifier, color: Color = Color.Unspecified,
+    fontWeight: FontWeight? = null, textAlign: TextAlign? = null,
+    // 읽기 영역(liveRegion)처럼 글자 노드 자신에 붙어야 하는 표시는 여기로(바깥 상자에 붙이면 TalkBack이 바뀐 글자를 안 읽는다).
+    textModifier: Modifier = Modifier,
+    lines: (String, (String) -> Boolean) -> String = ::recapDotLines
+) = BoxWithConstraints(modifier, contentAlignment = when (textAlign) {
+    TextAlign.Center -> Alignment.TopCenter
+    TextAlign.End -> Alignment.TopEnd
+    else -> Alignment.TopStart
+}) {
+    val measurer = rememberTextMeasurer()
+    val measured = if (fontWeight != null) style.copy(fontWeight = fontWeight) else style
+    val width = constraints.maxWidth
+    val shown = lines(text) { measurer.measure(it, measured, maxLines = 1, constraints = Constraints(maxWidth = width)).hasVisualOverflow }
+    Text(shown, textModifier, style = style, color = color, fontWeight = fontWeight, textAlign = textAlign)
+}
+
 private fun monthDay(date: LocalDate) = "${date.monthValue}월 ${date.dayOfMonth}일"
 private fun n(value: Int) = "%,d".format(value)
 
 /** 리캡 기간을 부르는 말: 올해 것이면 "올해", 1월에 보는 지난해 것이면 "2026년". */
 internal fun recapYearLabel(from: LocalDate, today: LocalDate) = if (from.year == today.year) "올해" else "${from.year}년"
 
-/** 소개 화면의 예상 시간 한 줄. 계정 전체 개수로 세어 실제는 이보다 짧거나 같다. 모르면 null. */
-internal fun recapEstimateLine(posts: Int, comments: Int): String? = recapEstimateSeconds(posts, comments)?.let { s ->
-    if (s < 60) "1분 안에 끝나요" else "길어도 ${formatMinutes(((s + 59) / 60).toInt())} 걸려요"
+/** 목록을 다 읽는 데 걸릴 어림 한 줄("약 21분", "약 1시간 50분", 1분 안이면 "1분 안"). 모르면 null. */
+internal fun recapDurationText(seconds: Long?): String? = seconds?.let { s ->
+    if (s < 60) "1분 안" else ((s + 59) / 60).toInt().let { m -> "약 ${if (m >= 60 && m % 60 == 0) "${m / 60}시간" else formatMinutes(m)}" }
+}
+
+/**
+ * 잠긴 칸(미리보기 덧붙인 줄)의 남은 시간: "약 12분". 1분 안이거나 남은 줄이 없으면 "1분 안"("곧"은 쓰지 않는다: 남은 시간을 말한다, 사용자 2026-12-10).
+ */
+internal fun recapLockText(seconds: Long?) = recapDurationText(seconds) ?: "1분 안"
+
+/**
+ * 미리보기 잠긴 칸의 상태 문장(값 자리 크기·굵기가 아니라 작고 흐리게, 사용자 2026-12-10):
+ * "읽는 중 · 약 12분 남음", 1분 안이거나 모르면 "읽는 중 · 1분 안에 끝나요"("곧"은 쓰지 않는다).
+ * 기다리거나 다시 받는 동안은 아래 진행 카드 제목과 같은 까닭만(시간은 숨긴다, 몇 시간 멈춘 것처럼 보이지 않게).
+ */
+internal fun recapLockStatus(state: MyRecapState.Loading, seconds: Long?): String = when {
+    recapFillPaused(state) -> recapFillTitle(state)
+    else -> "읽는 중 · " + if (seconds != null && seconds >= 60) "${recapDurationText(seconds)} 남음" else "1분 안에 끝나요"
+}
+
+/** 채우기가 멈춰 있는지(다른 작업을 기다리거나 디시 응답을 다시 받는 중). 그동안 도는 표시는 멈춘다. */
+internal fun recapFillPaused(state: MyRecapState.Loading) = state.waiting || state.retrying
+
+/**
+ * 자주 쓴 말 카드: 1위 아래 순위 줄 수와 "똑같은 댓글" 줄을 둘지. 순위 줄은 낮은 카드도 4줄(공유 이미지와 같은 5개, 사용자 2026-12-10,
+ * 낮은 카드는 1위 글자·줄 간격을 줄인다). 똑같은 댓글이 1위 말과 같으면 같은 말이라 숨기고, 순위 줄이 꽉 차면 뺀다(순위가 먼저).
+ */
+internal fun recapWordsLayout(words: List<String>, repeated: String?): Pair<Int, Boolean> {
+    val limit = 4
+    val rows = minOf(limit, (words.size - 1).coerceAtLeast(0))
+    // 자주 쓴 말은 소문자·ㅋㅠ 낱자를 뺀 말이라, 똑같은 댓글 원문("개추!", "개추ㅋㅋ")도 같은 방식으로 정리해 비교한다.
+    val same = repeated != null && words.firstOrNull()?.let { top ->
+        top.trim().equals(repeated.trim(), ignoreCase = true) || RankingKeywords.words(cleanRecapText(repeated)) == setOf(top)
+    } == true
+    return rows to (repeated != null && !same && rows < limit)
+}
+
+/** 잠긴 카드의 글: "약 12분이면 열려요", 1분 안이면 "1분 안에 열려요". */
+internal fun recapUnlockText(seconds: Long?) = recapLockText(seconds) + if (seconds == null || seconds < 60) "에 열려요" else "이면 열려요"
+
+/** 잠긴 칸·카드·채우기 진행이 같이 쓰는 진행(0~1, 처리한 양)과 화면에 보일 남은 시간(초). */
+internal data class RecapTimer(val progress: Float, val seconds: Long?)
+
+/** 어림이 화면 숫자보다 이만큼(2분) 넘게 늘면 오래 멈춘 것으로 보고 새 어림으로 한 번 올린다. */
+internal const val RECAP_TIMER_RAISE_SECONDS = 120L
+
+/**
+ * 다음 화면 값. 진행은 되돌아가지 않는다. 남은 시간은 어림이 줄면 따라 줄고, 조금 늘면 그대로 두며(숫자가 늘어 보이지 않게),
+ * 화면보다 [RECAP_TIMER_RAISE_SECONDS] 넘게 늘면 정직하게 새 어림으로 올린다(사용자 2026-12-10). 어림을 모르면 화면 값을 둔다.
+ */
+internal fun recapTimerStep(prev: RecapTimer?, progress: Float, estimate: Long?): RecapTimer {
+    val shown = prev?.seconds
+    val seconds = when {
+        shown == null || estimate == null -> estimate ?: shown
+        estimate <= shown || estimate - shown > RECAP_TIMER_RAISE_SECONDS -> estimate
+        else -> shown
+    }
+    return RecapTimer(maxOf(prev?.progress ?: 0f, progress), seconds)
+}
+
+/**
+ * "리캡 새로 만들기"를 누르면 확인 창에 쓸 본문(잘못 누르면 결과가 날아가서, 사용자 2026-12-10). 잃을 결과가 없으면 null(묻지 않고 바로).
+ * 빠른 리캡 뒤 목록을 읽는 중이면 읽은 것도 사라진다고 말한다.
+ */
+internal fun recapRemakeWarning(state: MyRecapState): String? = when {
+    state is MyRecapState.Loading && state.quick != null -> "지금 결과와 읽은 것까지 사라지고 처음부터 다시 읽어요"
+    state is MyRecapState.Done && state.recap.total > 0 -> "지금 결과는 사라지고 처음부터 다시 읽어요"
+    else -> null
+}
+
+/** 빠른 리캡 아래 채우기 진행 제목. 기다리는 동안은 그 까닭. */
+internal fun recapFillTitle(state: MyRecapState.Loading) = when {
+    state.waiting -> "다른 작업이 끝나길 기다리고 있어요"
+    state.retrying -> "디시 응답을 기다리고 있어요"
+    else -> "갤러리·자주 쓴 말·디시콘 채우는 중"
+}
+
+/** 채우기 진행 아래 한 줄: "약 12분 · 앱을 내려도 계속돼요"(남은 시간은 잠긴 칸과 같은 [seconds]). 기다리는 동안은 언제 이어지는지. */
+internal fun recapFillNote(state: MyRecapState.Loading, seconds: Long?, keepsRunning: String) = when {
+    state.waiting -> "삭제·방명록이 끝나면 이어서 채워요"
+    state.retrying -> "잠시 뒤 다시 받아요"
+    else -> "${recapLockText(seconds)} · $keepsRunning"
 }
 
 @Composable
@@ -178,49 +333,105 @@ actual fun MyRecapContent(
         MyRecapState.Idle -> me
     }
     val shown = if (owner.equals(me, ignoreCase = true)) state else MyRecapState.Idle
-    val start = rememberRecapStart(accountCounts)
+    val begin = rememberRecapBegin()
+    val start = { begin { MyRecapRunner.start(accountCounts = accountCounts) } }
+    val detail = { begin(MyRecapRunner::detail) }
+    // 빠른 리캡 뒤 목록을 읽는 중이면 빠른 리캡 결과를 보이고 진행은 그 아래에(사용자 2026-12-10).
+    // 읽는 중·그만 읽음·이어서 채우기가 한 자리(같은 열쇠)라 넘기던 카드·요약 스위치가 처음으로 돌아가지 않는다.
+    val fillingNow = (shown as? MyRecapState.Loading)?.takeIf { it.quick != null }
+    val wanted = (shown as? MyRecapState.Done ?: fillingNow?.let { MyRecapState.Done(it.userId, it.quick!!, it.view) })?.let { it to fillingNow }
+    // 스위치·저장 안내·확인 창은 화면 열쇠 밖에 둔다: 다 읽는 순간(새 결과) 풀리거나 사라지지 않게.
+    var showNick by rememberSaveable(owner) { mutableStateOf(false) }
+    var hideGalleries by rememberSaveable(owner) { mutableStateOf(false) }
+    val share = remember(owner) { RecapShare() }
+    var confirmRemake by remember { mutableStateOf<String?>(null) }
+    // 확인 창이 떠 있거나 저장 중이면 다 읽은 결과(새 카드)로 넘기는 걸 그것이 끝날 때까지 미룬다.
+    val held = remember { arrayOfNulls<Pair<MyRecapState.Done, MyRecapState.Loading?>>(1) }
+    val view = held[0]?.takeIf { (old, _) ->
+        wanted != null && (confirmRemake != null || share.busy) && old.userId == wanted.first.userId && old.run != wanted.first.run
+    } ?: wanted
+    held[0] = view
+    val (result, filling) = view ?: (null to null)
+    // 잠긴 칸·카드·채우기 진행의 남은 시간과 진행(숫자가 늘어 보이지 않게 앞 값을 이어 받는다).
+    val timerBox = remember { arrayOfNulls<RecapTimer>(1) }
+    val timer = filling?.let { f -> recapRange(today).let { (from, to) -> recapTimerStep(timerBox[0], recapProgress(f, from, to), recapFillSeconds(f)) } }
+    timerBox[0] = timer
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        when (val s = shown) {
-            MyRecapState.Idle -> IntroCard(uiColors, today, accountCounts, fitHeight, start)
+        if (result != null) key(result.userId, result.run) {
+            if (result.recap.total == 0) RecapCard(uiColors) {
+                Text("${recapYearLabel(result.recap.from, today)} 남아 있는 글·댓글이 없어요", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("지운 글·댓글은 리캡에 들어가지 않아요".keepWords(), style = MaterialTheme.typography.bodyMedium,
+                    color = uiColors.textSecondary, modifier = Modifier.padding(top = 4.dp))
+                PinnedBottomBar { PrimaryButton("다시 만들기", uiColors, onClick = start) }
+            } else {
+                val remake = {
+                    recapRemakeWarning(shown)?.let { confirmRemake = it }
+                        ?: begin { MyRecapRunner.start(accountCounts = accountCounts, restart = true) }
+                }
+                val toggles = RecapToggles(showNick, { showNick = it }, hideGalleries, { hideGalleries = it })
+                DoneContent(uiColors, result, filling, timer, nickname, fitHeight, today, toggles, share, remake, detail)
+            }
+        } else when (val s = shown) {
+            MyRecapState.Idle -> IntroCard(uiColors, today, fitHeight, start)
             is MyRecapState.Loading -> LoadingCard(uiColors, s, today)
             is MyRecapState.Failed -> RecapCard(uiColors) {
-                Text("리캡을 만들지 못했어요", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = uiColors.danger)
+                // 빠른 리캡이 있으면 멈춘 건 자세히 보기뿐이라 제목에서 그렇게 말한다(빠른 리캡까지 잃은 줄 알지 않게).
+                Text(if (s.quick != null) "자세한 리캡을 만들지 못했어요" else "리캡을 만들지 못했어요",
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = uiColors.danger)
                 Text(s.message.keepWords(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
-                // 로그인이 풀렸으면 다시 시도해도 같은 실패라 안내대로 로그아웃으로 보낸다.
+                // 로그인이 풀렸으면 다시 시도해도 같은 실패라 안내대로 로그아웃으로 보낸다. 읽은 데가 남아 있으면 거기부터 이어 읽는다.
+                // 자세히 보기가 멈췄으면 이미 만든 빠른 리캡으로 돌아가는 보조 버튼을 주 버튼 바로 아래에(나란히 두면 큰 글씨에서 주 버튼 글자가 두 줄로 꺾인다).
                 PinnedBottomBar {
-                    if (s.loginExpired) PrimaryButton("로그아웃", uiColors, onClick = onLogout)
-                    else PrimaryButton("다시 시도", uiColors, onClick = start)
+                    Column {
+                        when {
+                            s.loginExpired -> PrimaryButton("로그아웃하고 다시 로그인", uiColors, onClick = onLogout)
+                            s.canResume -> PrimaryButton("이어서 다시 시도", uiColors) { begin { MyRecapRunner.resume(accountCounts) } }
+                            else -> PrimaryButton("다시 시도", uiColors, onClick = start)
+                        }
+                        if (s.quick != null && !s.loginExpired) TextButton(onClick = MyRecapRunner::backToQuick,
+                            modifier = Modifier.padding(top = 4.dp).fillMaxWidth().heightIn(min = 48.dp)) { Text("빠른 리캡 보기") }
+                    }
                 }
             }
-            is MyRecapState.Done -> key(s.userId, s.run) {
-                if (s.recap.total == 0) RecapCard(uiColors) {
-                    Text("${recapYearLabel(s.recap.from, today)} 남아 있는 글·댓글이 없어요", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("지운 글·댓글은 리캡에 들어가지 않아요".keepWords(), style = MaterialTheme.typography.bodyMedium,
-                        color = uiColors.textSecondary, modifier = Modifier.padding(top = 4.dp))
-                    PinnedBottomBar { PrimaryButton("다시 만들기", uiColors, onClick = start) }
-                } else DoneContent(uiColors, s, nickname, fitHeight, today, start)
-            }
+            is MyRecapState.Done -> Unit
+        }
+    }
+    confirmRemake?.let { body ->
+        RemakeDialog(uiColors, body, onDismiss = { confirmRemake = null }) {
+            confirmRemake = null
+            begin { MyRecapRunner.start(accountCounts = accountCounts, restart = true) }
         }
     }
 }
 
-/** 리캡 읽기를 시작하고, 시작됐으면 플랫폼에 알린다(안드로이드는 앱을 내려도 계속 읽게 서비스를 띄운다). */
+/** 요약의 두 스위치(화면 열쇠 밖에서 받는다). */
+private class RecapToggles(val showNick: Boolean, val setShowNick: (Boolean) -> Unit, val hideGalleries: Boolean, val setHideGalleries: (Boolean) -> Unit)
+
+/** 저장 중·저장 안내·PC 폴더 열기 버튼. 화면 열쇠 밖에 두어 다 읽는 순간에도 남는다. */
+private class RecapShare {
+    var busy by mutableStateOf(false)
+    var note by mutableStateOf<ResultNote?>(null)
+    var savedOnce by mutableStateOf(false)
+}
+
+/** 리캡 읽기(새로·자세히·이어서)를 시작하고, 시작됐으면 플랫폼에 알린다(안드로이드는 앱을 내려도 계속 읽게 서비스를 띄운다). */
 @Composable
-private fun rememberRecapStart(accountCounts: Pair<Int, Int>): () -> Unit {
+private fun rememberRecapBegin(): (() -> Unit) -> Unit {
     val platform = rememberRankingPlatform()
-    return remember(platform, accountCounts) {
-        {
-            MyRecapRunner.start(accountCounts = accountCounts)
+    return remember(platform) {
+        { action ->
+            action()
             if (MyRecapRunner.state.value is MyRecapState.Loading) platform.onRecapStarted()
         }
     }
 }
 
 @Composable
-private fun IntroCard(uiColors: UiColors, today: LocalDate, accountCounts: Pair<Int, Int>, fitHeight: Dp, start: () -> Unit) {
-    val estimate = recapEstimateLine(accountCounts.first, accountCounts.second)
-    // 버튼은 아래에 고정되고, 카드는 남은 칸을 채운다(아래 안내 줄: 간격 12 + 한 줄 20, 예상 시간 줄이 있으면 한 줄 더).
-    val below = if (estimate != null) 52.dp else 32.dp
+private fun IntroCard(uiColors: UiColors, today: LocalDate, fitHeight: Dp, start: () -> Unit) {
+    // 먼저 갤로그 달력(한 해 12번)으로 빠르게 만들어 계정 크기와 상관없이 1분 안이다.
+    val estimate = "1분 안에 먼저 보여 드려요"
+    // 버튼은 아래에 고정되고, 카드는 남은 칸을 채운다(아래 안내 줄: 간격 12 + 한 줄 20).
+    val below = 32.dp
     val height = if (fitHeight.isSpecified) (fitHeight - below).coerceIn(200.dp, 560.dp) else 240.dp
     val from = recapRange(today).first
     // 큰 글씨에서 제목이 카드 아래로 잘리지 않게 높이는 최소로만 정한다(넘치면 카드가 늘고 화면이 스크롤된다).
@@ -230,45 +441,53 @@ private fun IntroCard(uiColors: UiColors, today: LocalDate, accountCounts: Pair<
         Text("${recapYearLabel(from, today)} 나는 디시에서\n뭘 했을까?".keepWords(), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, color = Color.White)
         Spacer(Modifier.height(12.dp))
         Text("${recapYearLabel(from, today)} 남아 있는 내 글·댓글로 돌아봐요".keepWords(), style = MaterialTheme.typography.bodyMedium, color = Color.White)
+        // 비밀번호 받는 앱이라 "어디로 보내나" 걱정이 많아(디시 글 12-11) 회색 아래 줄 대신 카드 안에 둔다.
+        Text("기기 안에서만 세고 어디에도 보내지 않아요".keepWords(), style = MaterialTheme.typography.bodyMedium, color = Color.White,
+            modifier = Modifier.padding(top = 8.dp))
     }
     PinnedBottomBar { PrimaryButton("리캡 만들기", uiColors, onClick = start) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        estimate?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center) }
-        Text("기기 안에서만 세고 어디에도 보내지 않아요", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
-            textAlign = TextAlign.Center)
+        Text(estimate, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
 private fun LoadingCard(uiColors: UiColors, state: MyRecapState.Loading, today: LocalDate) {
     RecapCard(uiColors) {
-        // 삭제를 기다리는 동안은 그 까닭이 제목이다.
-        Text(if (state.waiting) "다른 작업이 끝나길 기다리고 있어요" else "리캡을 만들고 있어요",
-            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        // 삭제를 기다리는 동안·디시가 응답하지 않는 동안은 그 까닭이 제목이다.
+        Text(when {
+            state.waiting -> "다른 작업이 끝나길 기다리고 있어요"
+            state.retrying -> "디시 응답을 기다리고 있어요"
+            else -> "리캡을 만들고 있어요"
+        }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         // 목록은 오늘부터 거꾸로 읽는다. 줄 수가 바뀌지 않게 늘 세 줄을 둔다(숫자가 늘며 아래 버튼이 들썩이지 않게).
-        val list = if (state.posts) "글 읽는 중" else "댓글 읽는 중"
+        val list = recapListLine(state, today)
         // 기다리는 동안은 "읽는 중"이 제목과 어긋나 어디까지 읽었는지만 말한다.
         val kind = if (state.posts) "글" else "댓글"
-        Text(if (state.waiting) state.reached?.let { "$kind ${monthDay(it)}까지 읽었어요" } ?: "$kind 읽기 대기 중"
-            else state.reached?.let { "$list · ${monthDay(it)}까지" } ?: list,
+        val paused = state.waiting || state.retrying
+        Text(if (paused && state.calendar == null) state.reached?.let { "$kind ${monthDay(it)}까지 읽었어요" } ?: "$kind 읽기 대기 중" else list,
             style = MaterialTheme.typography.bodyMedium.tabularNums, color = uiColors.textSecondary, modifier = Modifier.padding(top = 4.dp))
-        Text(if (state.waiting) "삭제·방명록이 끝나면 이어서 읽어요" else "글·댓글 ${n(state.found)}개 찾았어요",
-            style = MaterialTheme.typography.bodyMedium.tabularNums, color = uiColors.textSecondary)
+        DotText(when {
+            state.waiting -> "삭제·방명록이 끝나면 이어서 읽어요"
+            state.retrying -> "잠시 뒤 다시 받아요 · 읽은 데까지는 남아 있어요"
+            else -> "글·댓글 ${n(state.found)}개 찾았어요"
+        }, style = MaterialTheme.typography.bodyMedium.tabularNums, color = uiColors.textSecondary)
         // 갤창랭킹과 같은 남은 시간 줄. 처음 몇 초는 흔들려 계산 중으로 두고, 기다리는 동안은 비운다.
-        val eta = formatEta(state.etaSeconds)
-        Text(if (state.waiting) "" else eta ?: "남은 시간 계산 중…", style = MaterialTheme.typography.bodyMedium.tabularNums,
+        val eta = recapEtaText(state.etaSeconds)
+        Text(if (paused) "" else eta ?: "남은 시간 계산 중…", style = MaterialTheme.typography.bodyMedium.tabularNums,
             color = if (eta != null) uiColors.primary else uiColors.textSecondary, fontWeight = if (eta != null) FontWeight.Bold else null,
             maxLines = 1, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Spacer(Modifier.height(14.dp))
         val (from, to) = recapRange(today)
         val fraction = recapProgress(state, from, to)
-        // 기다리는 동안은 막대를 채우지 않고 움직이는 막대로(거의 찬 막대에 "기다리는 중"이 붙어 보이지 않게).
-        if (fraction <= 0f || state.waiting) BusyBar(Modifier.fillMaxWidth(), color = uiColors.primary)
+        // 기다리거나 다시 받는 동안은 채우기 막대처럼 멈춘다(움직이지 않는 막대, 진행 값은 그대로).
+        if (fraction <= 0f && !paused) BusyBar(Modifier.fillMaxWidth(), color = uiColors.primary)
         else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = uiColors.primary, drawStopIndicator = {})
         Spacer(Modifier.height(14.dp))
         Text(rememberRankingPlatform().keepsRunningInBackground, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
         PinnedBottomBar {
-            OutlinedButton(onClick = MyRecapRunner::cancel, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            // 빠른 리캡 뒤 채우기는 요약 화면에서 보여 이 카드는 처음부터 만들 때만이다.
+            OutlinedButton(onClick = MyRecapRunner::stop, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 shape = RoundedCornerShape(12.dp)) { Text("만들기 중단", color = uiColors.danger) }
         }
     }
@@ -276,21 +495,31 @@ private fun LoadingCard(uiColors: UiColors, state: MyRecapState.Loading, today: 
 
 @Composable
 private fun DoneContent(
-    uiColors: UiColors, done: MyRecapState.Done, nickname: String, fitHeight: Dp, today: LocalDate, start: () -> Unit
+    uiColors: UiColors, done: MyRecapState.Done, filling: MyRecapState.Loading?, timer: RecapTimer?, nickname: String, fitHeight: Dp, today: LocalDate,
+    toggles: RecapToggles, share: RecapShare, start: () -> Unit, detail: () -> Unit
 ) {
-    var summary by rememberSaveable { mutableStateOf(false) }
-    if (!summary) Story(uiColors, done, fitHeight, today, onFinish = { summary = true })
-    else Summary(uiColors, done.recap, nickname, fitHeight, start, onReplay = { summary = false })
+    var summary by rememberSaveable { mutableStateOf(done.openSummary) }
+    // 다 읽은 뒤에도 "카드 다시 보기"와 같은 전체 순서(사용자 2026-12-10: 새 장만 보이면 일관성이 없다).
+    if (!summary) Story(uiColors, done, filling, timer, fitHeight, today, onFinish = { summary = true })
+    else Summary(uiColors, done, filling, timer, nickname, fitHeight, today, toggles, share, start, detail, onReplay = { summary = false })
 }
 
 @Composable
-private fun Story(uiColors: UiColors, done: MyRecapState.Done, fitHeight: Dp, today: LocalDate, onFinish: () -> Unit) {
+private fun Story(
+    uiColors: UiColors, done: MyRecapState.Done, filling: MyRecapState.Loading?, timer: RecapTimer?, fitHeight: Dp, today: LocalDate, onFinish: () -> Unit
+) {
     val recap = done.recap
     // 이전·다음은 아래에 고정되고(사용자 2026-12-08), 카드는 남은 칸을 채운다. 아주 낮은 창은 220dp까지만 줄이고 스크롤.
     val cardHeight = if (fitHeight.isSpecified) fitHeight.coerceIn(220.dp, 560.dp) else STORY_HEIGHT
     // 낮은 카드(작은 폰·PC 최소 창)는 여백·큰 글자를 한 단계 줄이고 순위 줄을 줄인다.
     val compact = cardHeight < 320.dp
-    val cards = storyCards(recap, compact, today)
+    val platform = rememberRankingPlatform()
+    // 1위 그림을 못 풀면 디시콘 카드를 뺀다(2·3위는 풀린 것만).
+    val dccons = remember(done) {
+        val decoded = recap.topDccons.map { (url, count) -> done.dcconImages[url]?.let { runCatching { platform.decodeImage(it) }.getOrNull() } to count }
+        if (decoded.firstOrNull()?.first == null) emptyList() else decoded.mapNotNull { (image, count) -> image?.let { it to count } }
+    }
+    val cards = storyCards(recap, compact, today, dccons, locked = timer, lockedPause = filling?.takeIf(::recapFillPaused)?.let(::recapFillTitle))
     val pager = rememberPagerState { cards.size }
     val scope = rememberCoroutineScope()
     val inset = if (compact) 20.dp else 24.dp
@@ -309,9 +538,12 @@ private fun Story(uiColors: UiColors, done: MyRecapState.Done, fitHeight: Dp, to
     // 첫 장에도 "이전" 자리를 두어 넘길 때 "다음" 버튼이 옆으로 튀지 않게 한다.
     PinnedBottomBar {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // 다크 모드에서 꺼진 "이전"이 바탕에 묻히지 않게 글자·테두리를 흐린 회색으로 둔다.
             OutlinedButton(
                 onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }, enabled = pager.currentPage > 0,
-                modifier = Modifier.heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)
+                modifier = Modifier.heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = uiColors.primary, disabledContentColor = uiColors.textSecondary),
+                border = BorderStroke(1.dp, uiColors.outline)
             ) { Text("이전") }
             PrimaryButton(if (last) "요약 보기" else "다음", uiColors, Modifier.weight(1f), onClick = next)
         }
@@ -321,15 +553,28 @@ private fun Story(uiColors: UiColors, done: MyRecapState.Done, fitHeight: Dp, to
 private typealias StoryCard = @Composable ColumnScope.() -> Unit
 
 /**
- * 카드 흐름(사용자 2026-12-08): 첫 댓글 → 총량·활동한 날 → 많이 간 갤 → 달력 → 말 → 댓글 습관 → 유형. 자료가 없는 장은 뺀다.
- * 카드 한 장에 숫자 하나: 머리말 → (가운데) 큰 숫자·한 줄 → 아래 짧은 줄. 위아래 빈 곳을 나눠 숫자가 가운데 온다.
+ * 리캡 카드 종류. 선언 순서가 전체 카드 순서다(사용자 2026-12-10 재구성): 총량 → 잔디(날 단위: 쓴 날·연속·많이 쓴 날·쉰 기간)
+ * → 첫 댓글·글 → 갤(+이동 한 줄) → 바빴던 달 → 요일 → 올해의 글 → 디시콘 → 올해의 숫자들(표) → 자주 쓴 말 → 칭호.
+ * [LOCKED]는 빠른 리캡 뒤 목록을 읽는 동안만 있는 "곧 열리는 카드" 한 장(칭호 바로 앞).
  */
-private fun storyCards(r: MyRecap, compact: Boolean, today: LocalDate): List<StoryCard> {
+internal enum class StoryKind { TOTAL, GRASS, FIRST, GALLERIES, MONTH, WEEKDAY, BEST_POST, DCCON, NUMBERS, WORDS, LOCKED, TYPE }
+
+/** 넘겨 볼 카드와 순서: 자료가 있는 장만 늘 전체 순서로(다 읽은 직후도 "카드 다시 보기"와 같다, 사용자 2026-12-10). */
+internal fun storyOrder(available: Set<StoryKind>): List<StoryKind> = StoryKind.entries.filter { it in available }
+
+/**
+ * 자료가 있는 장만 만들고 [storyOrder]로 줄 세운다.
+ * 카드 한 장에 숫자 하나: 머리말 → (가운데) 큰 숫자·한 줄 → 아래 짧은 줄. 위아래 빈 곳을 나눠 숫자가 가운데 온다.
+ * [locked](목록을 읽는 중의 진행·남은 시간)가 있으면 아직 없는 장(갤러리·말·디시콘·댓글 습관)을 한 장으로 묶어 유형 앞에 둔다.
+ */
+private fun storyCards(
+    r: MyRecap, compact: Boolean, today: LocalDate, dccons: List<Pair<ImageBitmap, Int>>, locked: RecapTimer? = null, lockedPause: String? = null
+): List<StoryCard> {
     val year = recapYearLabel(r.from, today)
-    val cards = mutableListOf<StoryCard>()
+    val cards = mutableMapOf<StoryKind, StoryCard>()
     // 첫 댓글로 연다. 댓글이 없으면 첫 글로.
     (r.firstComment?.let { it to "댓글" } ?: r.firstPost?.let { it to "글" })?.let { (first, what) ->
-        cards += {
+        cards[StoryKind.FIRST] = {
             StoryHead("$year 첫 $what")
             Spacer(Modifier.weight(1f))
             StoryBig(monthDay(first.date), compact = compact)
@@ -337,21 +582,48 @@ private fun storyCards(r: MyRecap, compact: Boolean, today: LocalDate): List<Sto
             if (first.text.isNotBlank()) Text("“${first.text.trim()}”", style = MaterialTheme.typography.bodyLarge, color = Color.White,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp))
             Spacer(Modifier.weight(1f))
-            if (what == "댓글") r.firstPost?.let { StoryNote("첫 글은 ${monthDay(it.date)} · ${if (it.gallery == first.gallery) "같은 갤러리" else it.gallery}") }
+            // 첫 글도 제목까지(사용자 2026-12-10). 한 카드에 둘: 첫 댓글은 크게, 첫 글은 아래 두 줄.
+            if (what == "댓글") r.firstPost?.let {
+                StoryNote("첫 글은 ${monthDay(it.date)} · ${if (it.gallery == first.gallery) "같은 갤러리" else it.gallery}")
+                if (it.text.isNotBlank()) Text("“${it.text.trim()}”", style = MaterialTheme.typography.bodyMedium, color = Color.White,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
-    cards += {
+    cards[StoryKind.TOTAL] = {
         StoryHead("$year 디시에 남긴 글·댓글")
         Spacer(Modifier.weight(1f))
         StoryBig("${n(r.total)}개", compact = compact)
         StoryLine("글 ${n(r.posts)}개 · 댓글 ${n(r.comments)}개")
         Spacer(Modifier.weight(1f))
-        val days = ChronoUnit.DAYS.between(r.from, r.to).toInt() + 1
-        StoryNote("${n(r.activeDays)}일 활동 · ${n(days)}일 중 ${Math.round(r.activeDays * 100.0 / days)}%")
-        StoryNote("지금 남아 있는 글·댓글 기준")
+        // 쓴 날·연속은 다음 장 잔디에(같은 줄이 두 번 나오지 않게). 잔디가 없을 때만 여기.
+        if (r.daily.isEmpty()) {
+            StoryNote("${n(r.activeDays)}일 활동 · ${n(recapPeriodDays(r))}일 중 ${Math.round(r.activeDays * 100.0 / recapPeriodDays(r))}%")
+            if (r.longestStreak >= 2) StoryNote("가장 길게는 ${n(r.longestStreak)}일 연속")
+        }
+        recapGuestbookLine(r)?.let { StoryNote(it) }
+    }
+    // 1년 잔디: 빠른 리캡은 달력, 다 읽은 뒤엔 목록의 날짜별 수.
+    if (r.daily.isNotEmpty()) cards[StoryKind.GRASS] = {
+        StoryHead("${year}의 잔디")
+        Spacer(Modifier.weight(1f))
+        // 낮은 카드는 큰 숫자를 한 단계 줄여 아래 줄(날짜까지)이 카드 안에 들게 하고, 머리말과는 띄운다.
+        // 낮은 카드 + 큰 글씨는 숫자 아래 줄 글자를 한 단계 줄인다(두 줄로 꺾이지 않아 아래 줄까지 카드 안에 들게, 잔디 폭은 그대로).
+        val tight = compact && LocalDensity.current.fontScale > 1f
+        StoryBig("${n(r.activeDays)}일", small = compact, compact = compact, modifier = Modifier.padding(top = if (compact) 8.dp else 0.dp))
+        val share = "${n(recapPeriodDays(r))}일 중 ${Math.round(r.activeDays * 100.0 / recapPeriodDays(r))}%"
+        StoryLine((if (r.longestStreak >= 2) "$share · 최장 ${n(r.longestStreak)}일 연속" else share).keepWords(),
+            if (tight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(if (compact) 8.dp else 20.dp))
+        RecapGrassChart(r)
+        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.weight(1f))
+        // 날 단위 줄은 여기로 모은다: 가장 많이 쓴 날(넘치면 갤 꼬리 빼기)·가장 오래 쉰 기간(넘치면 " · " 조각마다 한 줄).
+        recapBusiestDayLine(r)?.let { OneLineNote(it, recapBusiestDayLine(r, withGallery = false) ?: it) }
+        recapBreakText(r)?.let { StoryNote("가장 오래 쉰 건 $it") }
     }
     r.topGalleries.firstOrNull()?.let { top ->
-        cards += {
+        cards[StoryKind.GALLERIES] = {
             StoryHead("가장 많이 간 갤러리")
             Spacer(Modifier.weight(1f))
             StoryBig(top.name, small = true, compact = compact)
@@ -365,87 +637,173 @@ private fun storyCards(r: MyRecap, compact: Boolean, today: LocalDate): List<Sto
             if (r.kindShares.size > 1) StoryNote(r.kindShares.joinToString(" · ") { (k, p) -> "${kindLabel(k)} $p%" })
         }
     }
+    // 2.11.0처럼 바빴던 달 + 월 막대만(가장 많이 쓴 날·쉰 기간은 잔디 카드에).
     r.busiestMonth?.let { month ->
-        cards += {
+        cards[StoryKind.MONTH] = {
             StoryHead("가장 바빴던 달")
             Spacer(Modifier.weight(1f))
             StoryBig("${month}월", compact = compact)
             StoryLine("한 달에 ${n(r.busiestMonthCount)}개")
             Spacer(Modifier.weight(1f))
-            r.busiestDay?.let { StoryNote("가장 많이 쓴 날 ${monthDay(it)} · ${n(r.busiestDayCount)}개") }
-            StoryNote(if (r.longestStreak >= 2) "가장 길게는 ${n(r.longestStreak)}일 연속" else "하루씩 띄엄띄엄 썼어요")
             Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
-            MonthBars(r, compact)
+            Bars(r.monthly, r.busiestMonth?.minus(1), List(12) { "${it + 1}" }, compact)
+        }
+    }
+    // 요일별 활동: 빠른·자세한 리캡 모두(달력으로도 안다).
+    r.busiestWeekday?.let { day ->
+        cards[StoryKind.WEEKDAY] = {
+            StoryHead("요일별 활동")
+            Spacer(Modifier.weight(1f))
+            StoryBig(weekdayName(day), compact = compact)
+            StoryLine("글·댓글의 ${Math.round(r.weekdays[day - 1] * 100.0 / r.total)}%")
+            Spacer(Modifier.weight(1f))
+            val weekend = r.weekdays[5] + r.weekdays[6]
+            StoryNote("주말에 ${Math.round(weekend * 100.0 / r.total)}% · 평일에 ${Math.round((r.total - weekend) * 100.0 / r.total)}%")
+            Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+            Bars(r.weekdays, day - 1, "월화수목금토일".map { it.toString() }, compact)
+        }
+    }
+    // 올해의 글 + 내 글에 달린 댓글(한 장). 목록 숫자라 내가 단 댓글도 들어 있어 "받은"이 아니라 "달린".
+    r.topPost?.let { best ->
+        cards[StoryKind.BEST_POST] = {
+            StoryHead("올해의 글")
+            Spacer(Modifier.weight(1f))
+            // 긴 제목도 끝까지 네 줄까지. 낮은 카드 + 큰 글씨는 제목 글자를 한 단계 더 줄인다. 갤 이름은 한 덩어리.
+            StoryBig("“${best.title.ifBlank { "제목 없음" }}”", small = true, compact = compact, maxLines = 4,
+                style = if (compact && LocalDensity.current.fontScale > 1f) MaterialTheme.typography.headlineSmall else null)
+            StoryLine("댓글 ${n(best.replies)}개 · ${glue(galleryShortName(best.gallery)).keepWords()}")
+            Spacer(Modifier.weight(1f))
         }
     }
     val extras = listOfNotNull(r.laughs.takeIf { it > 0 }?.let { "ㅋ를 ${n(it)}번 쳤어요" }, r.dcconPercent?.takeIf { it > 0 }?.let { "디시콘 댓글 $it%" })
-    if (r.words.isNotEmpty() || extras.isNotEmpty()) cards += {
+    // 횟수를 앞에: 긴 댓글이 두 줄을 넘겨 말줄임돼도 횟수는 보인다.
+    val repeated = r.repeatedComment?.let { (text, count) -> "똑같은 댓글 ${n(count)}번 “${text}”" }
+    if (r.words.isNotEmpty() || extras.isNotEmpty() || repeated != null) cards[StoryKind.WORDS] = {
         StoryHead("자주 쓴 말")
         Spacer(Modifier.weight(1f))
-        if (r.words.isEmpty()) {
+        val repeatOnly = r.words.isEmpty() && extras.isEmpty()
+        val (wordRows, showRepeated) = recapWordsLayout(r.words.map { it.first }, r.repeatedComment?.first)
+        if (repeatOnly) r.repeatedComment?.let { (text, count) ->
+            StoryBig("“$text”", small = true, compact = compact)
+            StoryLine("똑같은 댓글을 ${n(count)}번 달았어요")
+        } else if (r.words.isEmpty()) {
             StoryBig(if (r.laughs > 0) "ㅋ ${n(r.laughs)}번" else extras.first(), small = true, compact = compact)
             StoryLine(if (r.laughs > 0) "${year} 친 ㅋ" else "두 번 넘게 쓴 말은 없어요")
         } else {
             val (word, count) = r.words.first()
-            StoryBig(word, small = true, compact = compact)
+            // 낮은 카드도 5개가 다 들게 1위 글자·순위 줄 글자를 한 단계 줄이고 간격을 좁힌다(머리말과는 띄운다).
+            if (compact) Text(word.keepWords(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+            else StoryBig(word, small = true)
             StoryLine("1위 · ${n(count)}번 썼어요")
-            Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
-            RankRows(r.words.drop(1).map { (w, c) -> w to "${n(c)}번" }.take(if (compact) 2 else 4))
+            Spacer(Modifier.height(if (compact) 4.dp else 16.dp))
+            // 순위 줄이 먼저(2.11.0과 같은 줄 수), 같은 말 반복 줄은 자리가 남을 때만([recapWordsLayout]).
+            RankRows(r.words.drop(1).map { (w, c) -> w to "${n(c)}번" }.take(wordRows), dense = compact)
         }
+        Spacer(Modifier.height(8.dp))
         Spacer(Modifier.weight(1f))
         if (r.words.isNotEmpty() && extras.isNotEmpty()) StoryNote(extras.joinToString(" · "))
+        // 같은 댓글을 여러 번 단 사람만. 긴 댓글은 두 줄까지.
+        if (!repeatOnly && (r.words.isEmpty() || showRepeated)) repeated?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis) }
     }
-    if (r.comments > 0) cards += {
-        StoryHead("댓글 습관")
+    // 가장 많이 쓴 디시콘(자세한 리캡만, 그림을 받은 것만). 그림은 남이 만든 것이라 공유 이미지에는 넣지 않고 카드로만.
+    dccons.firstOrNull()?.let { (image, count) ->
+        cards[StoryKind.DCCON] = {
+            StoryHead("가장 많이 쓴 디시콘")
+            Spacer(Modifier.weight(1f))
+            Image(image, contentDescription = "가장 많이 쓴 디시콘", contentScale = ContentScale.Fit,
+                modifier = Modifier.size(if (compact) 96.dp else 128.dp).clip(RoundedCornerShape(12.dp)))
+            StoryLine("${n(count)}번 썼어요")
+            Spacer(Modifier.weight(1f))
+            if (dccons.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                dccons.drop(1).forEachIndexed { i, (other, times) ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${i + 2}", color = Color.White, fontWeight = FontWeight.Bold)
+                        Image(other, contentDescription = "${i + 2}위 디시콘", contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
+                        Text("${n(times)}번", color = Color.White, style = MaterialTheme.typography.bodyMedium.tabularNums)
+                    }
+                }
+            }
+        }
+    }
+    // 댓글 습관 카드를 바꾼 표 한 장(사용자 2026-12-10). 값이 없는 줄은 숨긴다. 빠른 리캡은 달력으로 아는 줄(글댓비·쉰 기간)만.
+    val numbers = recapNumberRows(r)
+    if (numbers.isNotEmpty()) cards[StoryKind.NUMBERS] = {
+        StoryHead("올해의 숫자들")
         Spacer(Modifier.weight(1f))
-        if (r.commentedPosts > 0) {
-            StoryBig("${n(r.commentedPosts)}개", compact = compact)
-            StoryLine("글에 댓글을 달았어요")
-        } else {
-            StoryBig("${n(r.comments)}개", compact = compact)
-            StoryLine("댓글을 남겼어요")
+        // 값 칸은 값 길이만큼(최대 절반), 이름은 남는 폭을 다 쓰고 그래도 안 들 때만 꺾는다: 짧은 값("23개") 옆 이름이 괜히 꺾이지 않게,
+        // 큰 글씨·좁은 폰에서도 값 칸이 사라지지 않게. 이름은 두 줄까지. 낮은 카드는 한 단계 작은 글자.
+        val style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+        BoxWithConstraints {
+            val half = maxWidth / 2
+            Column {
+                numbers.forEach { (label, value) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 5.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top) {
+                        Text(label.keepWords(), color = Color.White.copy(alpha = 0.85f), style = style, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp))
+                        // 값은 이름보다 먼저 재진다(무게 없는 칸). 절반을 넘치면 " · " 조각마다 한 줄(말버릇 "ㅠ 12,345번 · ? 6,789번 · ! 1,000번"은 세 줄).
+                        DotText(value.keepWords(), style.tabularNums, Modifier.widthIn(max = half), Color.White, FontWeight.SemiBold, TextAlign.End)
+                    }
+                }
+            }
         }
         Spacer(Modifier.weight(1f))
-        // 아래는 두 줄까지: 한 글 최다·글댓비 / 내 글에 단 댓글 비율.
-        listOfNotNull(r.mostCommentsOnOnePost.takeIf { it >= 2 }?.let { "한 글에 최다 ${n(it)}개" }, r.ratioText?.let { "글댓비 $it" })
-            .takeIf { it.isNotEmpty() }?.let { StoryNote(it.joinToString(" · ")) }
-        r.ownPostCommentPercent?.takeIf { r.posts > 0 }?.let { StoryNote("댓글 중 내 글에 단 것 $it%") }
     }
-    cards += {
+    // 넷을 따로 잠그면 빈 카드를 네 번 넘겨야 해서 한 장으로(넘기기는 막지 않는다).
+    if (locked != null) cards[StoryKind.LOCKED] = {
+        StoryHead("목록을 읽는 중이에요")
+        Spacer(Modifier.weight(1f))
+        // 잠긴 칸과 같은 도는 표시(읽고 있다는 게 보이게) 안에 자물쇠. 기다리는 동안은 멈추고 그 까닭을 말한다(시간은 숨긴다).
+        Box(Modifier.size(if (compact) 48.dp else 56.dp), contentAlignment = Alignment.Center) {
+            if (lockedPause == null) CircularProgressIndicator(modifier = Modifier.fillMaxSize(), color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.3f), strokeWidth = 4.dp)
+            Icon(Icons.Rounded.Lock, null, Modifier.size(if (compact) 22.dp else 26.dp), tint = Color.White)
+        }
+        Spacer(Modifier.height(12.dp))
+        StoryBig(lockedPause ?: recapUnlockText(locked.seconds), small = true, compact = compact)
+        StoryLine("첫 댓글 · 갤러리 · 올해의 글 · 디시콘 · 댓글 숫자 · 자주 쓴 말".keepWords())
+        Spacer(Modifier.weight(1f))
+    }
+    cards[StoryKind.TYPE] = {
         StoryHead("${year}의 나는")
         Spacer(Modifier.weight(1f))
         StoryBig(recapTypeTitle(r), small = true, compact = compact)
-        StoryLine(recapTypeReason(r))
+        // 넘치면 " · " 조각마다 한 줄("1위 갤도 43%"가 한 줄). 숫자는 앞말과 떨어져 혼자 다음 줄로 가지 않게.
+        StoryLine(recapTypeReason(r).replace(Regex("(?<!·) (?=[0-9:])"), "\u00A0").keepWords())
         Spacer(Modifier.weight(1f))
     }
-    return cards
+    return storyOrder(cards.keys).map(cards::getValue)
 }
 
 /** 2위부터의 순위 줄(1위는 위에 크게). 갤러리·자주 쓴 말 카드가 같은 모양을 쓴다. */
 @Composable
-private fun RankRows(rows: List<Pair<String, String>>) {
+private fun RankRows(rows: List<Pair<String, String>>, dense: Boolean = false) {
+    val style = if (dense) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
     rows.forEachIndexed { i, (name, value) ->
-        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${i + 2}", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.width(24.dp))
-            Text(name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().padding(vertical = if (dense) 1.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${i + 2}", color = Color.White, fontWeight = FontWeight.Bold, style = style, modifier = Modifier.width(24.dp))
+            Text(name, color = Color.White, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text(value, color = Color.White, style = MaterialTheme.typography.bodyMedium.tabularNums)
         }
     }
 }
 
+/** 막대 그래프(달·요일). [top]번째(0부터)만 흰색으로 띄운다. */
 @Composable
-private fun ColumnScope.MonthBars(r: MyRecap, compact: Boolean) {
-    val max = r.monthly.maxOrNull()?.takeIf { it > 0 } ?: 1
-    // 낮은 카드에서는 막대 자리를 줄여 달 숫자까지 카드 안에 들게 한다.
+private fun ColumnScope.Bars(values: List<Int>, top: Int?, labels: List<String>, compact: Boolean) {
+    val max = values.maxOrNull()?.takeIf { it > 0 } ?: 1
+    // 낮은 카드에서는 막대 자리를 줄여 아래 숫자까지 카드 안에 들게 한다.
     Row(Modifier.fillMaxWidth().height(if (compact) 60.dp else 72.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
-        r.monthly.forEachIndexed { m, count ->
+        values.forEachIndexed { m, count ->
             Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
                 // 막대는 달 숫자를 뺀 자리 안에서만 자란다(큰 글씨에서 막대가 숫자를 덮지 않게).
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
                     Box(Modifier.fillMaxWidth().fillMaxHeight(maxOf(0.1f, count.toFloat() / max)).clip(RoundedCornerShape(3.dp))
-                        .background(if (m + 1 == r.busiestMonth) Color.White else Color.White.copy(alpha = 0.4f)))
+                        .background(if (m == top) Color.White else Color.White.copy(alpha = 0.4f)))
                 }
-                Text("${m + 1}", style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, softWrap = false)
+                Text(labels[m], style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -453,22 +811,32 @@ private fun ColumnScope.MonthBars(r: MyRecap, compact: Boolean) {
 
 @Composable
 private fun StoryHead(text: String) =
-    // 오른쪽 위 "n / 7" 자리를 비워 둔다.
-    Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(end = 52.dp))
+    // 오른쪽 위 "n / 10" 자리를 비워 둔다(큰 글씨에서도 겹치지 않게).
+    // 큰 글씨에서 "글·댓 / 글"처럼 낱말 가운데서 꺾이지 않게 띄어쓰기에서만 줄을 바꾼다.
+    Text(text.keepWords(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(end = 72.dp))
 
 @Composable
-private fun StoryBig(text: String, small: Boolean = false, compact: Boolean = false) =
+private fun StoryBig(text: String, small: Boolean = false, compact: Boolean = false, maxLines: Int = 2, modifier: Modifier = Modifier, style: TextStyle? = null) =
     // 긴 갤러리 이름·말이 낱말 중간에서 끊기지 않게 띄어쓰기에서만 줄을 바꾼다.
-    Text(text.keepWords(), style = with(MaterialTheme.typography) { if (small) (if (compact) headlineMedium else headlineLarge) else (if (compact) displaySmall else displayMedium) },
-        fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Text(text.keepWords(), style = style ?: with(MaterialTheme.typography) { if (small) (if (compact) headlineMedium else headlineLarge) else (if (compact) displaySmall else displayMedium) },
+        fontWeight = FontWeight.Bold, color = Color.White, maxLines = maxLines, overflow = TextOverflow.Ellipsis, modifier = modifier)
 
 @Composable
-private fun StoryLine(text: String) =
-    Text(text, style = MaterialTheme.typography.titleMedium, color = Color.White, modifier = Modifier.padding(top = 8.dp))
+private fun StoryLine(text: String, style: TextStyle = MaterialTheme.typography.titleMedium) =
+    DotText(text, style, Modifier.padding(top = 8.dp), Color.White)
 
 @Composable
 private fun StoryNote(text: String, modifier: Modifier = Modifier) =
-    Text(text.keepWords(), style = MaterialTheme.typography.bodyMedium, color = Color.White, modifier = modifier)
+    DotText(text.keepWords(), MaterialTheme.typography.bodyMedium, modifier, Color.White)
+
+/** [full]이 한 줄에 들면 그대로, 넘치면 [short](폰 폭에서 "· ○○갤에 N개"·쉰 날짜 꼬리 빼기). */
+@Composable
+private fun OneLineNote(full: String, short: String) = BoxWithConstraints {
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.bodyMedium
+    val fits = !measurer.measure(full.keepWords(), style, maxLines = 1, constraints = Constraints(maxWidth = constraints.maxWidth)).hasVisualOverflow
+    StoryNote(if (fits) full else short)
+}
 
 @Composable
 private fun StoryFrame(modifier: Modifier, colors: Pair<Color, Color>, inset: Dp = 24.dp, content: @Composable ColumnScope.() -> Unit) {
@@ -485,43 +853,56 @@ private fun StoryFrame(modifier: Modifier, colors: Pair<Color, Color>, inset: Dp
 
 @Composable
 private fun Summary(
-    uiColors: UiColors, recap: MyRecap, nickname: String, fitHeight: Dp, start: () -> Unit, onReplay: () -> Unit
+    uiColors: UiColors, done: MyRecapState.Done, filling: MyRecapState.Loading?, timer: RecapTimer?, nickname: String, fitHeight: Dp, today: LocalDate,
+    toggles: RecapToggles, share: RecapShare, start: () -> Unit, detail: () -> Unit, onReplay: () -> Unit
 ) {
+    val recap = done.recap
     val platform = rememberRankingPlatform()
     val measurer = rememberTextMeasurer()
     val scope = rememberCoroutineScope()
     // 글자 재기는 한 번에 한 곳만(미리보기와 저장이 겹치지 않게).
     val renderLock = remember { Mutex() }
-    var showNick by rememberSaveable { mutableStateOf(false) }
-    var hideGalleries by rememberSaveable { mutableStateOf(false) }
+    // 빠른 리캡 이미지에는 갤러리가 없어 가리기도 없다.
+    val hasGalleries = recap.topGalleries.isNotEmpty()
+    val hideGalleries = toggles.hideGalleries && hasGalleries
     // 공유 이미지는 요약 한 장(사용자 2026-12-08: 유형 이미지는 요약과 겹쳐 뺌).
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf<ResultNote?>(null) }
-    var savedOnce by remember { mutableStateOf(false) }
-    val shownNick = nickname.takeIf { showNick && it.isNotBlank() }
+    val shownNick = nickname.takeIf { toggles.showNick && it.isNotBlank() }
     fun render(nick: String?, hide: Boolean) = renderRecapImage(recap, nick, hide, measurer, platform.rankingFont)
-    LaunchedEffect(recap, shownNick, hideGalleries) {
-        preview = null
-        preview = renderLock.withLock { withContext(Dispatchers.Default) { render(shownNick, hideGalleries) } }
+    // 목록을 읽는 동안 미리보기는 아래 덧붙일 칸을 도는 표시·남은 시간과 함께 잠가 보인다. 저장·공유는 덧붙인 줄 없는 빠른 이미지(디시에 올라가는 이미지라).
+    val locks = recapImageLocks(recap, filling != null)
+    val lockText = filling?.let { recapLockStatus(it, timer?.seconds) }.orEmpty()
+    val paused = filling?.let(::recapFillPaused) == true
+    LaunchedEffect(recap, shownNick, hideGalleries, locks) {
+        if (locks.isEmpty()) preview = null
+        // 미리보기를 못 그려도 앱이 꺼지지 않게(빈 칸으로 두고 저장 때 다시 그려 본다).
+        preview = try {
+            renderLock.withLock { withContext(Dispatchers.Default) {
+                renderRecapImage(recap, shownNick, hideGalleries, measurer, platform.rankingFont, locks)
+            } }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            null
+        }
     }
     val fileName = "내디시리캡_${recap.from.year}_${"%02d%02d".format(recap.to.monthValue, recap.to.dayOfMonth)}.png"
 
-    fun export(share: Boolean) {
-        busy = true
-        note = null
+    fun export(sharing: Boolean) {
+        share.busy = true
+        share.note = null
         val (nick, hide) = shownNick to hideGalleries
         scope.launch {
-            note = runCatching {
+            share.note = runCatching {
                 withContext(NonCancellable) {
                     val image = renderLock.withLock { withContext(Dispatchers.Default) { render(nick, hide) } }
                     val write = { out: java.io.OutputStream -> writeRecapPng(image, out) }
-                    ResultNote(if (share) platform.shareImage(fileName, write) ?: platform.saveImage(fileName, RECAP_SAVE_FOLDER, write)
+                    ResultNote(if (sharing) platform.shareImage(fileName, write) ?: platform.saveImage(fileName, RECAP_SAVE_FOLDER, write)
                         else platform.saveImage(fileName, RECAP_SAVE_FOLDER, write))
                 }
             }.getOrElse { ResultNote("이미지를 저장하지 못했어요. 다시 시도해 주세요", failed = true) }
-            if (note?.failed == false && !share) savedOnce = true
-            busy = false
+            if (share.note?.failed == false && !sharing) share.savedOnce = true
+            share.busy = false
         }
     }
 
@@ -530,15 +911,48 @@ private fun Summary(
     val pinned = fitHeight.isSpecified
     Column {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // 빠른 리캡 뒤 목록 읽기는 저절로 이어진다(사용자 2026-12-10). 읽는 동안은 진행과 "그만 읽기"를 맨 위에(사용자 2026-12-11).
+            val density = LocalDensity.current
+            // 채우는 중 카드의 실제 높이(재기 전 첫 화면은 어림 136dp × 글씨 배율, 높이가 튀지 않게).
+            var fillHeight by remember { mutableStateOf<Dp?>(null) }
+            if (filling != null && timer != null) Box(Modifier.onSizeChanged { fillHeight = with(density) { it.height.toDp() } }) {
+                FillCard(uiColors, filling, timer)
+            }
             RecapCard(uiColors) {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     val bitmap = preview
                     // 큰 화면에서는 미리보기 전체가 버튼 줄 위에 들어오게 줄이고, 작은 화면은 읽을 수 있는 크기(260dp)를 지키고 스크롤.
-                    val maxHeight = if (pinned) (fitHeight - 100.dp).coerceAtLeast(260.dp) else Dp.Unspecified
-                    val frame = Modifier.widthIn(max = 360.dp).heightIn(max = maxHeight).aspectRatio(0.8f).clip(RoundedCornerShape(16.dp))
-                    if (bitmap != null) Image(bitmap, contentDescription = "리캡 요약 이미지 미리보기", contentScale = ContentScale.Fit, modifier = frame)
+                    // 아래 "카드 다시 보기"까지 보이게(읽는 중이면 상태 문장 한 줄만큼 더, 글자 크기만큼 늘림). 읽는 중엔 이미지가 길어
+                    // 작은 폰에서 버튼이 잘리지 않게 최소 높이를 낮춘다(다 읽은 뒤는 2.11.0과 같은 260dp).
+                    val fontScale = LocalDensity.current.fontScale
+                    // 읽는 중엔 위의 채우는 중 카드와 간격만큼 더 뺀다(아주 작은 폰은 최소 높이를 지키고 조금 스크롤된다).
+                    val above = if (filling != null && timer != null) (fillHeight ?: (136.dp * fontScale)) + 12.dp else 0.dp
+                    val maxHeight = if (pinned) (fitHeight - above - (if (filling != null) 152.dp else 124.dp) * fontScale)
+                        .coerceAtLeast(if (filling != null) 200.dp else 260.dp) else Dp.Unspecified
+                    // 다 읽은 이미지는 4:5 아래 한 줄을 덧붙여 더 길다.
+                    val ratio = bitmap?.let { it.width.toFloat() / it.height } ?: (RECAP_IMAGE_WIDTH.toFloat() / recapImageHeight(recap, locks))
+                    val frame = Modifier.widthIn(max = 360.dp).heightIn(max = maxHeight).aspectRatio(ratio).clip(RoundedCornerShape(16.dp))
+                    if (bitmap != null) BoxWithConstraints(frame) {
+                        Image(bitmap, contentDescription = "리캡 요약 이미지 미리보기", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                        // 비트맵은 멈춰 있어 잠긴 칸 값 자리에 도는 표시를 겹친다(이 미리보기가 잠긴 칸을 그렸을 때만, 기다리는 동안은 멈춤).
+                        if (!paused && bitmap.height == recapImageHeight(recap, locks)) {
+                            val px = maxWidth / bitmap.width
+                            // 작은 미리보기에서 최소 크기로 커지면 같은 가운데를 지키며 커진다(칸 밖으로 넘치지 않게).
+                            val spin = px * RECAP_LOCK_SPIN
+                            val side = spin.coerceAtLeast(10.dp)
+                            val shift = (side - spin) / 2
+                            recapLockSpots(locks).forEach { at ->
+                                CircularProgressIndicator(Modifier.offset(px * at.x - shift, px * at.y - shift).size(side),
+                                    color = Color.White, trackColor = Color.White.copy(alpha = 0.3f), strokeWidth = (px * 5f).coerceAtLeast(1.5.dp))
+                            }
+                        }
+                    }
                     else Box(frame.background(uiColors.surfaceVariant))
                 }
+                // 잠긴 칸 상태 문장은 미리보기 바로 아래 한 줄(칸을 가리지 않고 폰에서 읽히는 크기로).
+                if (filling != null) DotText(lockText.keepWords(), MaterialTheme.typography.bodySmall,
+                    Modifier.fillMaxWidth().padding(top = 8.dp), uiColors.textSecondary, textAlign = TextAlign.Center,
+                    textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 // 다시 보기는 미리보기 바로 아래 가운데에(사용자 2026-12-09: 카드 위 한 줄에 혼자 붙어 어색했음, 시안 채점 1등).
                 Spacer(Modifier.height(4.dp))
                 TextButton(onClick = onReplay, modifier = Modifier.align(Alignment.CenterHorizontally)) {
@@ -547,30 +961,95 @@ private fun Summary(
                     Text("카드 다시 보기")
                 }
                 Spacer(Modifier.height(12.dp))
-                ToggleRow("닉네임 보이기", showNick, uiColors) { showNick = it }
-                HorizontalDivider(color = uiColors.outline)
-                ToggleRow("갤러리 이름 가리기", hideGalleries, uiColors) { hideGalleries = it }
+                ToggleRow("닉네임 보이기", toggles.showNick, uiColors, toggles.setShowNick)
+                // 2.11.0 자리. 빠른 리캡(읽는 중·그만 읽음)은 이미지에 갤러리가 없어 다 읽은 뒤에 나온다.
+                if (hasGalleries) {
+                    HorizontalDivider(color = uiColors.outline)
+                    ToggleRow("갤러리 이름 가리기", toggles.hideGalleries, uiColors, toggles.setHideGalleries)
+                }
             }
 
-            // 맨 아래 보조 동작은 갤창랭킹 "어떻게 셌나요?"처럼 회색 글자로(위 카드 버튼·고정 버튼보다 낮게).
+            // 그만 읽었으면(또는 실패에서 돌아왔으면) 다시 이어 읽을 작은 버튼만(이 자리 그대로).
+            if ((filling == null || timer == null) && !recap.detailed) TextButton(onClick = detail, modifier = Modifier.fillMaxWidth()) {
+                DotText(listOfNotNull("갤러리까지 이어서 채우기", recapDurationText(done.detailSeconds)).joinToString(" · "), LocalTextStyle.current,
+                    color = uiColors.primary, textAlign = TextAlign.Center)
+            }
+
+            // 맨 아래 보조 동작은 갤창랭킹 "어떻게 셌나요?"처럼 회색 글자로(위 카드 버튼·고정 버튼보다 낮게). 누르면 한 번 묻는다.
             TextButton(onClick = start, modifier = Modifier.fillMaxWidth()) { Text("리캡 새로 만들기", color = uiColors.textSecondary) }
         }
       PinnedBottomBar { Column {
-        note?.let { Text(it.text, style = MaterialTheme.typography.bodySmall, color = it.color(uiColors), modifier = Modifier.padding(bottom = 8.dp)) }
+        // 위 "리캡 새로 만들기"처럼 가운데.
+        share.note?.let { Text(it.text, style = MaterialTheme.typography.bodySmall, color = it.color(uiColors), textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) }
+            // 읽는 동안은 미리보기(잠긴 칸)와 저장되는 이미지가 달라 저장 전에 한 줄로 알린다. 저장 결과가 뜨면 그 자리를 넘기고, 다 읽으면 사라진다.
+            // 빠진다는 말 대신 기다리면 생기는 것을 말한다(채우기 전에 바로 올리는 사람이 많을까 봐, 사용자 2026-12-11). 시간은 위에 이미 두 번 있어 안 쓴다.
+            ?: if (filling != null) Text("다 읽으면 갤러리·자주 쓴 말까지 저장돼요".keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) else Unit
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (platform.canShare) {
                 // 저장이 주 버튼(사용자 2026-12-08), 공유는 보조.
-                OutlinedButton(onClick = { export(share = true) }, enabled = !busy, shape = RoundedCornerShape(12.dp),
+                OutlinedButton(onClick = { export(sharing = true) }, enabled = !share.busy, shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.heightIn(min = 52.dp)) { Text("공유하기") }
-                PrimaryButton(if (busy) "만드는 중…" else "이미지 저장", uiColors, Modifier.weight(1f), enabled = !busy) { export(share = false) }
+                PrimaryButton(if (share.busy) "만드는 중…" else "이미지 저장", uiColors, Modifier.weight(1f), enabled = !share.busy) { export(sharing = false) }
             } else {
-                if (savedOnce) OutlinedButton(onClick = { platform.showSavedImages(RECAP_SAVE_FOLDER) }, shape = RoundedCornerShape(12.dp),
+                if (share.savedOnce) OutlinedButton(onClick = { platform.showSavedImages(RECAP_SAVE_FOLDER) }, shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.heightIn(min = 52.dp)) { Text("폴더 열기") }
-                PrimaryButton(if (busy) "저장 중…" else "이미지 저장", uiColors, Modifier.weight(1f), enabled = !busy) { export(share = false) }
+                PrimaryButton(if (share.busy) "저장 중…" else "이미지 저장", uiColors, Modifier.weight(1f), enabled = !share.busy) { export(sharing = false) }
             }
         }
       } }
     }
+}
+
+/** 빠른 리캡 요약 아래 채우기 진행: 제목 · 막대 · 남은 시간과 "그만 읽기"(멈추면 빠른 리캡에 머문다). */
+@Composable
+private fun FillCard(uiColors: UiColors, state: MyRecapState.Loading, timer: RecapTimer) {
+    val platform = rememberRankingPlatform()
+    val paused = state.waiting || state.retrying
+    var askStop by remember { mutableStateOf(false) }
+    // 그만 읽어도 빠른 리캡은 남고 읽은 데까지 기억해 "갤러리까지 이어서 채우기"로 이어 읽는다([MyRecapRunner.stop]·[MyRecapRunner.detail]).
+    if (askStop) ConfirmDialog(uiColors, "그만 읽을까요?", "지금 결과는 그대로 남고, 나중에 이어서 채울 수 있어요", confirm = "그만 읽기", dismiss = "계속 읽기",
+        onDismiss = { askStop = false }) {
+        askStop = false
+        MyRecapRunner.stopFill()
+    }
+    RecapCard(uiColors) {
+        // 끝 여유 8dp: 꼭 맞아 끝 글자가 카드 여백에 붙는 폭(큰 글씨)도 넘친 것으로 보고 꺾는다.
+        DotText(recapFillTitle(state).keepWords(), MaterialTheme.typography.bodyLarge, Modifier.padding(end = 8.dp), lines = ::recapFillTitleLines)
+        Spacer(Modifier.height(12.dp))
+        // 잠긴 칸 상태 문장과 같은 남은 시간([RecapTimer]), 막대는 처리한 양.
+        val fraction = timer.progress
+        // 기다리는 동안은 잠긴 칸 표시처럼 멈춘다(움직이지 않는 막대, 진행 값은 그대로).
+        if (fraction <= 0f && !paused) BusyBar(Modifier.fillMaxWidth(), color = uiColors.primary)
+        else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = uiColors.primary, drawStopIndicator = {})
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            DotText(recapFillNote(state, timer.seconds, platform.recapKeepsRunning).keepWords(), MaterialTheme.typography.bodySmall.tabularNums,
+                Modifier.weight(1f), uiColors.textSecondary, textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            TextButton(onClick = { askStop = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("그만 읽기") }
+        }
+    }
+}
+
+/** "리캡 새로 만들기" 확인. 결과를 잃는 일이라 앱의 되돌릴 수 없는 일 확인 창과 같은 모양(경고 아이콘·빨간 버튼). */
+@Composable
+private fun RemakeDialog(uiColors: UiColors, body: String, onDismiss: () -> Unit, onConfirm: () -> Unit) =
+    ConfirmDialog(uiColors, "리캡을 새로 만들까요?", body, confirm = "새로 만들기", dismiss = "취소", onDismiss = onDismiss, onConfirm = onConfirm)
+
+/** 리캡 확인 창(새로 만들기·그만 읽기가 같은 모양). */
+@Composable
+private fun ConfirmDialog(uiColors: UiColors, title: String, body: String, confirm: String, dismiss: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = uiColors.danger) },
+        title = { Text(title.keepWords()) },
+        text = { Text(body.keepWords()) },
+        confirmButton = {
+            Button(onClick = onConfirm, colors = ButtonDefaults.buttonColors(containerColor = uiColors.danger, contentColor = uiColors.onDanger),
+                shape = RoundedCornerShape(12.dp)) { Text(confirm) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(dismiss, color = uiColors.primary) } }
+    )
 }
 
 @Composable

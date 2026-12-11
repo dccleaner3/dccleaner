@@ -1,6 +1,5 @@
 package com.dccleaner.app.runtime
 
-import com.dccleaner.app.desktop.DesktopDeleteTaskStore
 import com.dccleaner.app.model.retryTask
 import com.dccleaner.app.network.Cleaner
 import com.dccleaner.app.network.FakeDc
@@ -8,7 +7,6 @@ import com.dccleaner.app.network.FakeGallog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
-import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -24,10 +22,7 @@ class OddDcResponseFlowTest {
         val gallog = FakeGallog("tester").apply(setup)
         val dc = FakeDc(maxRequests) { gallog.route(it) ?: FakeDc.Reply(404, "") }
         val cleaner = Cleaner().also { FakeDc.attach(it, dc, "tester") }
-        private val root = Files.createTempDirectory("odd-dc-flow").toFile()
-        val storeRoot get() = root
-        val store = DesktopDeleteTaskStore(root)
-        val controller = DccleanerTaskController(store, timing = DccleanerExecutionTiming.Immediate).also { it.setCleaner(cleaner) }
+        val controller = DccleanerTaskController(timing = DccleanerExecutionTiming.Immediate).also { it.setCleaner(cleaner) }
 
         fun start(galleries: List<String>, type: String, newest: Boolean, regex: String = "") = controller.startDeletion(
             galleries, type, galleries.associateWith { "갤러리$it" }, recordGuestbookLog = false, deleteNewestFirst = newest,
@@ -48,7 +43,7 @@ class OddDcResponseFlowTest {
         val log get() = controller.deleteLog.value.joinToString(" | ")
         val deletedCount get() = controller.runResult.value?.counts?.deleted
 
-        override fun close() { controller.close(); FakeDc.close(dc); root.deleteRecursively() }
+        override fun close() { controller.close(); FakeDc.close(dc) }
     }
 
     /** 평범한 경우(기준선): 두 순서 × 전체/한 갤러리 × 글/댓글. 고른 갤러리만, 하나씩 한 번만 지우고 개수가 맞는다. */
@@ -155,11 +150,10 @@ class OddDcResponseFlowTest {
     }
 
     /**
-     * 기본 순서로 갤러리 하나를 읽다 끊긴 뒤(2쪽에서 503), 이어하기 전에 다른 곳에서 글이 많이 지워져 1쪽만 남았다.
-     * 이어하기는 저장한 쪽 수대로 2쪽을 다시 읽는데, 실제 디시는 끝을 넘은 쪽에 리다이렉트 스크립트를 줘서
-     * "다른 갤러리 응답"으로 오류가 나고, 다시 이어해도 같은 자리에서 또 멈춘다.
+     * 기본 순서로 갤러리 하나를 지우다 끊긴 뒤(2쪽에서 503), 다시 시작하기 전에 다른 곳에서 글이 많이 지워져 1쪽만 남았다.
+     * 다시 시작하면 쪽 수를 새로 세어 끝을 넘은 쪽(실제 디시는 리다이렉트 스크립트)을 읽지 않고 끝낸다.
      */
-    @Test fun resumeAfterTheGalleryShrankBelowTheSavedPageFinishes() = runBlocking {
+    @Test fun restartAfterTheGalleryShrankFinishes() = runBlocking {
         Run {
             add("posting", "22", "프로그래밍", "programming", 50)
             var failed = false
@@ -168,15 +162,11 @@ class OddDcResponseFlowTest {
             run.start(listOf("22"), "posting", newest = false)
             run.awaitStopped("첫 실행")
             assertFalse(run.controller.isCompleted.value)
-            val saved = run.store.getAll().single()
             synchronized(run.gallog) { repeat(35) { run.gallog.items.removeAt(0) } } // 다른 곳에서 지움: 15개(1쪽) 남음
-            repeat(2) { attempt ->
-                val task = run.store.getAll().singleOrNull() ?: saved
-                run.controller.resumeDeletion(task)
-                run.awaitStopped("이어하기 ${attempt + 1}")
-                if (run.controller.isCompleted.value) return@runBlocking
-            }
-            fail("이어해도 두 번 다 멈춤: ${run.controller.errorMessage.value} | 남은 글 ${run.gallog.live("posting").size}개")
+            run.start(listOf("22"), "posting", newest = false)
+            run.awaitStopped("다시 시작")
+            assertTrue(run.controller.isCompleted.value, "다시 시작해도 멈춤: ${run.controller.errorMessage.value} | ${run.log}")
+            assertEquals(emptyList<Int>(), run.gallog.live("posting").map { it.no })
         }
     }
 
@@ -248,7 +238,7 @@ class OddDcResponseFlowTest {
 
     /**
      * "내 글에 단 댓글만": 원글을 못 읽으면(5xx) 글 조건처럼 실패로 세어 3번 연속이면 멈춘다(예전엔 모두 남기고 "완료").
-     * 멈추기 전 두 개는 남김으로 넘어가고, 이어서 하면 멈춘 댓글부터 다시 확인해 지운다.
+     * 원글을 읽을 수 있게 된 뒤 같은 설정으로 다시 시작하면 남은 댓글을 다시 확인해 지운다.
      */
     @Test fun unreadableOriginalPostStopsInsteadOfKeepingEverything() = runBlocking {
         for (newest in listOf(false, true)) Run { add("comment", "22", "프로그래밍", "programming", 5) }.use { run ->
@@ -258,23 +248,22 @@ class OddDcResponseFlowTest {
                 deleteNewestFirst = newest, myPostFilterEnabled = true))
             run.awaitStopped("newest=$newest 원글 못 읽음")
             assertFalse(run.controller.isCompleted.value, "newest=$newest 원글을 못 읽었는데 완료: ${run.log}")
-            val saved = run.store.getAll().single()
-            assertEquals(com.dccleaner.app.model.DeleteTaskState.NETWORK_ERROR, saved.state)
-            assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, saved.statusMessage)
+            assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, run.controller.stopReason.value)
             assertTrue(run.gallog.deleteCalls.isEmpty())
-            // 원글을 읽을 수 있게 되면(내 글) 이어서 모두 지운다.
+            // 원글을 읽을 수 있게 되면(내 글) 다시 시작해 모두 지운다.
             postPage = FakeDc.ok("""<div class="gall_writer ub-writer" data-uid="tester"></div>""")
-            run.controller.resumeDeletion(saved)
-            run.awaitStopped("newest=$newest 이어하기")
+            assertTrue(run.controller.startDeletion(listOf("22"), "comment", mapOf("22" to "갤러리22"), recordGuestbookLog = false,
+                deleteNewestFirst = newest, myPostFilterEnabled = true))
+            run.awaitStopped("newest=$newest 다시 시작")
             assertTrue(run.controller.isCompleted.value, run.log)
-            assertEquals(3, run.gallog.deleteCalls.size, "newest=$newest")
-            assertEquals(2, run.gallog.live("comment").size, "newest=$newest")
+            assertEquals(5, run.gallog.deleteCalls.size, "newest=$newest")
+            assertEquals(0, run.gallog.live("comment").size, "newest=$newest")
         }
     }
 
     /**
      * "내 글에 단 댓글만"에서 띄엄띄엄 원글을 못 읽은 댓글은 "못 지움"으로 세고 원글 확인 필요 표시를 남긴다(예전엔 "남김").
-     * 못 지운 것 다시 시도는 그 댓글만 원글을 다시 읽는다: 또 못 읽으면 못 지움(3번 연속이면 멈추고 이어하면 표시가 남아 있다),
+     * 못 지운 것 다시 시도는 그 댓글만 원글을 다시 읽는다: 또 못 읽으면 못 지움(3번 연속이면 멈춘다),
      * 남의 글이면 남기고, 내 글이거나 원글이 지워졌으면(404) 지운다. 번호만 보고 남의 글에 단 댓글을 지우지 않는다.
      */
     @Test fun unreadableOriginalPostIsFailedAndRetryChecksItAgain() = runBlocking {
@@ -303,42 +292,26 @@ class OddDcResponseFlowTest {
             assertEquals(listOf("1", "3", "5"), first.failures.commentNumbers.sorted(), label)
             assertEquals(setOf("1", "3", "5"), first.failures.postChecks.keys, label)
 
-            // 다시 시도 1: 원글을 또 못 읽는다 → 지우지 않고 3번째에서 멈춘다. 멈춘 기록에도 표시가 남는다.
-            run.controller.resumeDeletion(first.retryTask("")!!)
+            // 다시 시도 1: 원글을 또 못 읽는다 → 지우지 않고 3번째에서 멈춘다.
+            run.controller.startTask(first.retryTask("")!!)
             run.awaitStopped("$label 다시 시도 1")
             assertFalse(run.controller.isCompleted.value, "$label ${run.log}")
+            assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, run.controller.stopReason.value, label)
             assertEquals(listOf("2", "4"), run.gallog.deleteCalls.sorted(), "$label 못 읽었는데 지움")
-            val paused = run.store.getAll().single()
-            assertEquals(com.dccleaner.app.model.DeleteTaskState.NETWORK_ERROR, paused.state)
-            assertEquals(1, paused.retryPostNumbers.size, label)
-            assertTrue(paused.retryPostNumbers.single() in paused.failures.postChecks, "$label 남은 댓글의 표시")
-            assertEquals(2, paused.failures.commentNumbers.size, label)
-            assertTrue(paused.failures.commentNumbers.all { it in paused.failures.postChecks }, "$label 또 못 읽은 댓글의 표시")
 
-            // 앱을 다시 켠 것처럼 저장소에서 새로 읽어 이어 간다: 남은 댓글의 원글은 남의 글 → 남긴다.
-            val left = paused.retryPostNumbers.single().toInt()
-            writers[left] = "someone"
-            run.controller.resumeDeletion(com.dccleaner.app.desktop.DesktopDeleteTaskStore(run.storeRoot).get(paused.id)!!)
-            run.awaitStopped("$label 이어하기")
-            assertTrue(run.controller.isCompleted.value, "$label ${run.log}")
-            assertEquals(listOf("2", "4"), run.gallog.deleteCalls.sorted(), "$label 남의 글에 단 댓글을 지움")
-            val second = run.controller.runResult.value!!
-            assertEquals(2, second.counts.failed, "$label ${second.counts}")
-            assertEquals(1, second.counts.kept, "$label ${second.counts}")
-            assertFalse(left.toString() in second.failures.postChecks, label)
-
-            // 다시 시도 2: 하나는 내 글, 하나는 지워진 원글(404) → 둘 다 지운다.
-            val (mine, gone) = second.failures.commentNumbers.sorted().map(String::toInt)
-            writers[mine] = "tester"
-            writers[gone] = "404"
-            run.controller.resumeDeletion(second.retryTask("")!!)
+            // 다시 시도 2: 하나는 남의 글, 하나는 내 글, 하나는 지워진 원글(404) → 남의 글에 단 댓글만 남기고 지운다.
+            writers[1] = "someone"
+            writers[3] = "tester"
+            writers[5] = "404"
+            run.controller.startTask(first.retryTask("")!!)
             run.awaitStopped("$label 다시 시도 2")
             assertTrue(run.controller.isCompleted.value, "$label ${run.log}")
-            assertEquals(listOf("2", "4", "$mine", "$gone").sorted(), run.gallog.deleteCalls.sorted(), label)
-            assertEquals(listOf(left), run.gallog.live("comment").map { it.no }, label)
-            val third = run.controller.runResult.value!!
-            assertEquals(0, third.counts.failed, label)
-            assertEquals(emptyMap(), third.failures.postChecks, label)
+            assertEquals(listOf("2", "3", "4", "5"), run.gallog.deleteCalls.sorted(), "$label 남의 글에 단 댓글을 지움")
+            assertEquals(listOf(1), run.gallog.live("comment").map { it.no }, label)
+            val second = run.controller.runResult.value!!
+            assertEquals(0, second.counts.failed, label)
+            assertEquals(1, second.counts.kept, label)
+            assertEquals(emptyMap(), second.failures.postChecks, label)
         }
     }
 

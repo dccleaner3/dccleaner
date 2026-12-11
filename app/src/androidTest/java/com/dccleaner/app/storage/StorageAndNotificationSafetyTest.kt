@@ -57,16 +57,16 @@ class StorageAndNotificationSafetyTest {
         }
     }
 
-    @Test fun resumeIntentOnlyContainsAnActualTaskId() {
+    @Test fun stoppedNoticeIntentOnlyContainsAnActualLoginId() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val notifier = DcCleanerNotifier(context)
         val method = DcCleanerNotifier::class.java.getDeclaredMethod("createResumeIntent", String::class.java)
             .apply { isAccessible = true }
         for (id in listOf(null, "", "  ")) {
             val intent = method.invoke(notifier, id) as Intent
-            assertFalse(intent.hasExtra(DcCleanerNotifier.EXTRA_RESUME_TASK_ID))
+            assertFalse(intent.hasExtra(DcCleanerNotifier.EXTRA_STOPPED_LOGIN_ID))
         }
-        val intent = method.invoke(notifier, "saved-task-123") as Intent
-        assertEquals("saved-task-123", intent.getStringExtra(DcCleanerNotifier.EXTRA_RESUME_TASK_ID))
+        val intent = method.invoke(notifier, "tester") as Intent
+        assertEquals("tester", intent.getStringExtra(DcCleanerNotifier.EXTRA_STOPPED_LOGIN_ID))
     }
 }

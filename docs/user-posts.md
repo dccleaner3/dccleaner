@@ -39,6 +39,8 @@ faq:
 
 [디시클리너 무료 다운로드](https://github.com/dccleaner3/dccleaner/releases){: .cta} <span class="platforms">Android · Windows · macOS</span>
 
+{% include demo-video.html name="user-posts" caption="식별코드만 넣으면 그 사람이 쓴 글이 모여요" label="디시클리너 반고닉 글 찾기 화면에서 갤러리 ID와 식별코드를 넣고 글 찾기를 누르자 찾은 글이 한 줄씩 늘어나는 예시 영상" %}
+
 {: .jump}
 [어떻게 찾나요?](#how-it-works) [사용법](#how-to) [식별코드 찾는 법](#uid) [알아 두면 좋아요](#tips) [자주 묻는 질문](#faq)
 
@@ -162,7 +164,7 @@ faq:
 
 ## 자주 묻는 질문 {#faq}
 
-{% include faq.md %}
+{% include faq.md collapsed=true %}
 
 ---
 

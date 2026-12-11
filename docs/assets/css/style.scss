@@ -68,3 +68,47 @@
   font-size: 14px;
   &:hover { border-color: #0366d6; color: #0366d6; text-decoration: none; }
 }
+
+// 맨 위 움직이는 장면(앱 화면 녹화). 크기를 미리 잡아 글이 밀리지 않게 한다.
+.markdown-body .demo { margin: 28px 0; text-align: center; }
+.markdown-body .demo-frame { max-width: 320px; margin: 0 auto; }
+.markdown-body .demo-video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 360 / 640;
+  border: 1px solid #e1e4e8;
+  border-radius: 24px;
+  background: #f2f2f7;
+  cursor: pointer;
+}
+.markdown-body .demo figcaption { margin-top: 10px; color: #586069; font-size: 14px; line-height: 1.5; }
+.markdown-body .demo-tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: #f1f3f5;
+  color: #586069;
+  font-size: 12px;
+  line-height: 1.8;
+  vertical-align: 1px;
+}
+.markdown-body .demo-toggle {
+  display: block;
+  min-height: 44px;
+  margin: 8px auto 0;
+  padding: 4px 16px;
+  border: 1px solid #e1e4e8;
+  border-radius: 999px;
+  background: #fff;
+  color: #586069;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+// 자주 묻는 질문은 접어 두고, 펼치면 질문마다 이어서 읽는다.
+.markdown-body details.faq { margin-top: 8px; border: 1px solid #e1e4e8; border-radius: 12px; padding: 4px 18px; }
+.markdown-body details.faq > summary { cursor: pointer; padding: 10px 0; font-weight: 600; color: #0366d6; }
+.markdown-body details.faq[open] > summary { margin-bottom: 4px; }
+.markdown-body details.faq h3 { font-size: 16px; margin-top: 20px; }

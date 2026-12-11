@@ -61,6 +61,9 @@ internal fun gallogListItemText(linkElement: Element?, postType: String): String
         linkElement?.selectFirst("p.txt")?.text().orEmpty()
     }
 
+/** 갤로그 글 줄의 댓글 수 칸(`[3]`, 보이스리플이 붙으면 `[3/1]`)의 앞 숫자. 칸이 없으면(댓글 없음) 0. */
+internal fun gallogCommentNum(text: String?): Int = text?.let { Regex("""\d+""").find(it)?.value?.toIntOrNull() } ?: 0
+
 internal fun gallogTotalCount(doc: org.jsoup.nodes.Document): Int? =
     doc.selectFirst("div.option_sort.gallog > span.num")
         ?.text()
@@ -75,6 +78,19 @@ internal fun gallogLoggedOut(doc: org.jsoup.nodes.Document): Boolean {
 }
 
 internal enum class GallogListPage { LIST, PAST_END, UNREADABLE }
+
+/** 목록 위 공개 표시가 "비공개"인 갤로그(로그인이 풀렸거나 남의 눈으로 보면 글이 비어 보인다). */
+internal fun gallogShowsPrivate(doc: org.jsoup.nodes.Document): Boolean =
+    doc.select("div.option_sort.gallog span.greybox").any { it.text().trim() == "비공개" }
+
+/** 갤로그 목록 한 쪽을 읽은 결과. [failure]는 못 받은 까닭(로그용, 개인 정보 없음). */
+/** [loggedOut]면 갤로그가 로그인이 풀린 화면으로 왔다(다시 받아도 같아 바로 멈춘다). */
+internal class GallogListRead(
+    val result: PostListResult, val failure: String? = null, val privateGallog: Boolean = false, val loggedOut: Boolean = false
+)
+
+/** 갤로그 달력 한 달 응답. [html]이 null이면 못 받은 것, [blocked]면 403(다시 두드리지 않는다). */
+internal class GallogCalendarReply(val html: String?, val blocked: Boolean = false, val failure: String? = null)
 
 // 실제: 끝을 넘은 쪽은 HTTP 200 + `location.replace("?p=N")` 한 줄만 온다(갤로그 목록·방명록 모두).
 private val GALLOG_PAST_END_SCRIPT = Regex("""location\.replace\(\s*["']\?p=\d+["']\s*\)""")
@@ -955,7 +971,15 @@ class Cleaner private constructor(
         postType: String,
         page: Int,
         cachePostData: Boolean
-    ): PostListResult = withContext(Dispatchers.IO) {
+    ): PostListResult = readGallogList(gno, postType, page, cachePostData).result
+
+    /** [getPostList]와 같고, 못 받은 까닭([GallogListRead.failure])과 비공개 표시도 함께 준다(내 디시 리캡의 로그·안내에 쓴다). */
+    internal suspend fun readGallogList(
+        gno: String,
+        postType: String,
+        page: Int,
+        cachePostData: Boolean
+    ): GallogListRead = withContext(Dispatchers.IO) {
         val gallogUrl =
             "$GALLOG_URL/$userId/$postType/index?" +
                     (if (gno.isNotEmpty()) "cno=$gno&" else "") + "p=$page"
@@ -964,33 +988,37 @@ class Cleaner private constructor(
             val request = buildRequest(gallogUrl)
             val html = execute(request).use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext if (response.code == 403) PostListResult.Blocked else PostListResult.Failed
+                    return@withContext if (response.code == 403) GallogListRead(PostListResult.Blocked, "403")
+                        else GallogListRead(PostListResult.Failed, "HTTP ${response.code}")
                 }
                 response.body.string()
             }
             val doc = Jsoup.parse(html)
+            val privateMark = gallogShowsPrivate(doc)
 
             when (gallogListPage(doc, html)) {
                 // 로그인 풀림·알 수 없는 페이지를 빈 목록으로 보면 "0개 지움, 완료"가 된다.
-                GallogListPage.UNREADABLE -> return@withContext PostListResult.Failed
+                GallogListPage.UNREADABLE -> return@withContext if (gallogLoggedOut(doc)) {
+                    GallogListRead(PostListResult.Failed, "로그인 풀림", privateMark, loggedOut = true)
+                } else GallogListRead(PostListResult.Failed, if (html.isBlank()) "빈 응답" else "읽을 수 없는 페이지", privateMark)
                 // 끝을 넘은 쪽 = 그 갤러리의 끝. 스크립트에 갤러리 번호가 없어도 다른 갤러리 응답이 아니다.
-                GallogListPage.PAST_END -> return@withContext PostListResult.Success(emptyList())
+                GallogListPage.PAST_END -> return@withContext GallogListRead(PostListResult.Success(emptyList()))
                 GallogListPage.LIST -> Unit
             }
 
             if (gallogRequestedGalleryUnavailable(doc, html, gno)) {
-                return@withContext PostListResult.Success(emptyList(), totalCount = 0)
+                return@withContext GallogListRead(PostListResult.Success(emptyList(), totalCount = 0), privateGallog = privateMark)
             }
 
             val requestedGalleryMatched = gallogResponseMatchesRequestedGallery(html, gno)
             val totalCount = gallogTotalCount(doc)
             val postListElements = doc.select(".cont_listbox > li")
             if (postListElements.isEmpty()) {
-                return@withContext PostListResult.Success(
+                return@withContext GallogListRead(PostListResult.Success(
                     emptyList(),
                     requestedGalleryMatched = requestedGalleryMatched,
                     totalCount = totalCount
-                )
+                ), privateGallog = privateMark)
             }
 
             val collectedPosts = postListElements.reversed().mapNotNull { element ->
@@ -1000,6 +1028,10 @@ class Cleaner private constructor(
 
                 if (postNoAttr.isNotEmpty()) {
                     val isDccon = linkElement?.selectFirst(".comment_dccon") != null
+                    // 같은 디시콘은 src 주소가 글자 그대로 같다(리캡의 "가장 많이 쓴 디시콘"이 이 주소로 센다).
+                    val dcconUrl = linkElement?.selectFirst(".written_dccon")
+                        ?.let { it.attr("src").ifBlank { it.attr("data-src") }.ifBlank { it.selectFirst("source")?.attr("src").orEmpty() } }
+                        ?.takeIf(String::isNotBlank)
                     val text = gallogListItemText(linkElement, postType)
                     val postDate = parseGallogDate(linkElement?.selectFirst(".date")?.text())
                     val galleryName = linkElement?.selectFirst(".gall_name")?.ownText()?.trim()?.takeIf(String::isNotEmpty)
@@ -1016,24 +1048,62 @@ class Cleaner private constructor(
                         isDccon = isDccon,
                         text = text,
                         date = postDate?.toString(),
-                        galleryName = galleryName
+                        galleryName = galleryName,
+                        dcconUrl = dcconUrl,
+                        commentCount = if (postType == "posting") gallogCommentNum(linkElement?.selectFirst(".comment_num")?.text()) else null
                     )
                 } else {
                     null
                 }
             }
 
-            return@withContext PostListResult.Success(
+            return@withContext GallogListRead(PostListResult.Success(
                 posts = collectedPosts.map(CollectedPost::postNo),
                 requestedGalleryMatched = requestedGalleryMatched,
                 totalCount = totalCount,
                 collectedPosts = collectedPosts
-            )
+            ), privateGallog = privateMark)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return@withContext PostListResult.Failed
+            return@withContext GallogListRead(PostListResult.Failed, "통신 오류 ${e.javaClass.simpleName}")
         }
+    }
+
+    /**
+     * 내 갤로그 달력 한 달([year]년 [month]월). 활동한 날마다 글·댓글 수가 든 HTML 조각이 온다(풀기는 리캡이 한다).
+     * 디시 웹 달력처럼 `ci_c` 쿠키 값을 `ci_t`로 보낸다. 쿠키가 없으면 갤로그 첫 화면을 한 번 받아 만들고, 그래도 없으면 못 받은 것으로 본다.
+     */
+    internal suspend fun gallogCalendar(year: Int, month: Int): GallogCalendarReply = withContext(Dispatchers.IO) {
+        try {
+            // 다른 갤로그 요청(삭제·방명록)과 같은 방식으로 ci_c 쿠키를 찾는다.
+            fun token() = cookieManager.cookieStore.cookies.find { it.name == "ci_c" }?.value
+            if (token() == null) {
+                val code = execute(buildRequest("$GALLOG_URL/$userId")).use { it.code }
+                if (code == 403) return@withContext GallogCalendarReply(null, blocked = true, failure = "갤로그 첫 화면 403")
+                if (code !in 200..299) return@withContext GallogCalendarReply(null, failure = "갤로그 첫 화면 HTTP $code")
+                // 첫 화면과 달력 사이도 목록 쪽 사이와 같은 간격을 둔다.
+                delay(PAGE_REQUEST_DELAY)
+            }
+            val ciToken = token() ?: return@withContext GallogCalendarReply(null, failure = "ci_c 없음")
+            val url = "$GALLOG_URL/$userId/ajax/calendar_ajax/get_history?ci_t=${URLEncoder.encode(ciToken, "UTF-8")}&y=$year&m=$month&o=0"
+            execute(buildRequest(url, mapOf("X-Requested-With" to "XMLHttpRequest", "Referer" to "$GALLOG_URL/$userId"))).use { response ->
+                when {
+                    response.code == 403 -> GallogCalendarReply(null, blocked = true, failure = "403")
+                    !response.isSuccessful -> GallogCalendarReply(null, failure = "HTTP ${response.code}")
+                    else -> GallogCalendarReply(response.body.string())
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            GallogCalendarReply(null, failure = "통신 오류 ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** 앱 로그에 한 줄(개인 정보 없이 쓸 것). 리캡처럼 Cleaner 밖에서 도는 일이 쓴다. */
+    internal suspend fun appLog(tag: String, message: String) {
+        logSink?.addLog(tag, message)
     }
 
     override suspend fun getRecentWrittenPosts(page: Int): List<MonitoredWrittenPost>? =

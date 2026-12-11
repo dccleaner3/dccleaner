@@ -61,4 +61,39 @@ class DeleteTaskStartValidatorTest {
         assertEquals(SelectionRefresh(listOf("a"), null),
             DeleteTaskStartValidator.refreshSelection(listOf("a", "b"), null, listWasEmpty = false, galleryMap = list))
     }
+
+    @Test
+    fun selectAllStaysAllWhenANewGalleryAppears() {
+        // 전체를 고른 채 새 갤러리 c가 생기면 c도 고른다(고정 목록으로 굳어 저장되지 않게).
+        val list = mapOf("a" to "A갤", "b" to "B갤", "c" to "C갤")
+        val refreshed = DeleteTaskStartValidator.refreshSelection(listOf("a", "b"), null, listWasEmpty = false,
+            galleryMap = list, previous = listOf("a", "b"))
+        assertEquals(listOf("a", "b", "c"), refreshed.selection)
+        assertEquals(null, DeleteTaskStartValidator.selectionToSave(refreshed.selection, list))
+        // 일부만 골랐으면 새 갤러리는 고르지 않는다.
+        assertEquals(listOf("a"), DeleteTaskStartValidator.refreshSelection(listOf("a"), null, listWasEmpty = false,
+            galleryMap = list, previous = listOf("a", "b")).selection)
+    }
+
+    @Test
+    fun savedSelectionIsRestoredOnlyForGalleriesStillListed() {
+        val list = mapOf("a" to "A갤", "b" to "B갤", "c" to "C갤")
+        // 저장분이 없으면 로그인처럼 모두.
+        assertEquals(listOf("a", "b", "c"), DeleteTaskStartValidator.initialSelection(null, list))
+        // 저장분 ∩ 지금 목록. 다 지워 목록에서 빠진 갤러리는 뺀다.
+        assertEquals(listOf("a", "c"), DeleteTaskStartValidator.initialSelection(listOf("a", "gone", "c"), list))
+        // 저장한 갤러리가 모두 빠졌으면 빈 선택(전체로 넓히지 않는다).
+        assertEquals(emptyList(), DeleteTaskStartValidator.initialSelection(listOf("gone"), list))
+        // 로그인 때 목록을 못 받아 비었다가 돌아와도 저장분을 쓴다.
+        assertEquals(SelectionRefresh(listOf("b"), null),
+            DeleteTaskStartValidator.refreshSelection(emptyList(), null, listWasEmpty = true, galleryMap = list, saved = listOf("b")))
+    }
+
+    @Test
+    fun selectingEveryGalleryIsNotSavedSoNewGalleriesAreIncludedNextTime() {
+        val list = mapOf("a" to "A갤", "b" to "B갤")
+        assertEquals(null, DeleteTaskStartValidator.selectionToSave(listOf("b", "a"), list))
+        assertEquals(listOf("a"), DeleteTaskStartValidator.selectionToSave(listOf("a"), list))
+        assertEquals(emptyList(), DeleteTaskStartValidator.selectionToSave(emptyList(), list))
+    }
 }

@@ -15,6 +15,10 @@ internal fun formatEta(seconds: Long?): String? = when {
     else -> ((seconds + 59) / 60).toInt().let { m -> "약 ${if (m >= 60 && m % 60 == 0) "${m / 60}시간" else formatMinutes(m)} 남았어요" }
 }
 
+/** 갤창랭킹 진행 화면: '다 끝나기까지 약 1시간 5분'. 1분 안이면 '곧 다 끝나요', 아직 모르면 null. */
+internal fun formatTotalEta(seconds: Long?): String? =
+    formatEta(seconds)?.let { if (it.endsWith(" 남았어요")) "다 끝나기까지 ${it.removeSuffix(" 남았어요")}" else "곧 다 끝나요" }
+
 internal fun formatDate(date: LocalDate): String = "${date.monthValue}월 ${date.dayOfMonth}일"
 
 /** 올해가 아니면 앞에 "2023년 "을 붙인다. */
@@ -24,6 +28,8 @@ internal fun GalleryRankingResult.title(): String = when (period) {
     RankingPeriod.DAY -> "${dates.start.yearPrefix()}${formatDate(dates.start)} 갤창 리스트"
     RankingPeriod.WEEK -> "주간 갤창 리스트"
     RankingPeriod.MONTH -> "${dates.start.yearPrefix()}${dates.start.monthValue}월 갤창 리스트"
+    // 해는 이름만으로 어느 해인지 모르니 올해도 적는다.
+    RankingPeriod.YEAR -> "${dates.start.year}년 연간 갤창 리스트"
 }
 
 internal fun GalleryRankingResult.dateLabel(): String =
@@ -65,7 +71,9 @@ internal fun GalleryRankingResult.metricValue(user: RankedUser, sort: RankingSor
         RankingSort.REAL -> user.realComments
     }
     if (!average) return "${"%,d".format(count)}개"
-    return "${decimal(count.toDouble() / dates.days)}개"
+    val perDay = count.toDouble() / dates.days
+    // 활동시간의 '1분 미만'처럼, 있는데 0으로 반올림되면 0개로 보이지 않게 한다(연간이면 1년에 18개 이하).
+    return if (count > 0 && perDay < 0.05) "0.1개 미만" else "${decimal(perDay)}개"
 }
 
 /** 10 미만은 소수 한 자리(.0은 뗀다), 10 이상은 반올림. */

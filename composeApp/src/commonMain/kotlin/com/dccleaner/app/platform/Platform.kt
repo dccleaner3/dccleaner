@@ -153,10 +153,3 @@ expect suspend fun fetchRemoteBannerConfig(localJson: String?): RemoteBannerConf
 
 expect suspend fun fetchProxyCleanerPricing(): ProxyCleanerPricing?
 
-/**
- * 앱이 맨 앞인지(PC는 창이 활성인지). 공통 화면이 읽는다. 플랫폼은 `ScreenInView.foreground`를 바꿀 때 같이 바꾼다.
- * 모르면 앞에 있는 것으로 본다.
- */
-object AppForeground {
-    val state = kotlinx.coroutines.flow.MutableStateFlow(true)
-}

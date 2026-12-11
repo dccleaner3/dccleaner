@@ -56,7 +56,6 @@ class MyRecapDetailsTest {
         assertEquals(d(5, 5), r.busiestDay)
         assertEquals(4, r.busiestDayCount)
         assertEquals(5, r.laughs)
-        assertEquals(3, r.commentedPosts)
         assertEquals(3, r.mostCommentsOnOnePost)
         assertEquals(60, r.ownPostCommentPercent)
         // 같은 개수면 앞 날.
@@ -64,7 +63,6 @@ class MyRecapDetailsTest {
         // 댓글이 없으면 댓글 습관 값도 없다.
         val postsOnly = buildMyRecap(posts, emptyList(), from, to)
         assertNull(postsOnly.ownPostCommentPercent)
-        assertEquals(0, postsOnly.commentedPosts)
     }
 
     @Test
@@ -101,6 +99,10 @@ class MyRecapDetailsTest {
         assertEquals(RecapType.LOYAL, loyal.type)
         assertEquals("싱글벙글갤 고인물", recapTypeTitle(loyal))
         assertEquals("한 갤 고인물", recapTypeTitle(loyal, hideGalleries = true))
+        // 가리면 머리말·칭호·이유 어디에도 갤 이름이 남지 않는다(공유 이미지 칭호 칸).
+        val shown = recapTypeHead(loyal, true) + recapTypeTitle(loyal, true) + recapTypeReason(loyal, true)
+        assertEquals(false, "싱글벙글" in shown)
+        assertEquals("2026년의 나는", recapTypeHead(loyal))
         assertEquals("눈팅 고수", recapTypeTitle(buildMyRecap(emptyList(), emptyList(), from, to)))
     }
 

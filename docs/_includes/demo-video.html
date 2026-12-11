@@ -1,0 +1,36 @@
+<figure class="demo">
+  <div class="demo-frame">
+    <video class="demo-video" autoplay muted loop playsinline preload="{{ include.preload | default: 'metadata' }}" width="320" height="569" poster="{{ '/assets/video/' | append: include.name | append: '.webp' | relative_url }}" aria-label="{{ include.label | escape }}">
+      <source src="{{ '/assets/video/' | append: include.name | append: '.mp4' | relative_url }}" type="video/mp4">
+    </video>
+  </div>
+  <figcaption><span class="demo-tag">예시 화면</span> {{ include.caption }}</figcaption>
+</figure>
+<script>
+(function () {
+  if (window.demoVideoReady) return;
+  window.demoVideoReady = true;
+  document.addEventListener('DOMContentLoaded', function () {
+    var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    document.querySelectorAll('.demo-frame').forEach(function (frame) {
+      var video = frame.querySelector('video');
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'demo-toggle';
+      function sync() {
+        button.textContent = video.paused ? '▶ 재생' : '❚❚ 멈춤';
+        button.setAttribute('aria-label', video.paused ? '영상 재생' : '영상 멈추기');
+      }
+      function toggle() { if (video.paused) video.play(); else video.pause(); }
+      // 움직임 줄이기를 켠 사람에게는 정지 화면만 보여 주고, 누르면 그때 재생한다.
+      if (still) { video.removeAttribute('autoplay'); video.pause(); video.preload = 'none'; video.load(); }
+      video.addEventListener('play', sync);
+      video.addEventListener('pause', sync);
+      video.addEventListener('click', toggle);
+      button.addEventListener('click', toggle);
+      frame.parentNode.querySelector('figcaption').appendChild(button);
+      sync();
+    });
+  });
+})();
+</script>

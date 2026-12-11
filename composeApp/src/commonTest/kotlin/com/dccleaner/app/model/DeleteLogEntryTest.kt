@@ -108,12 +108,12 @@ class DeleteLogEntryTest {
     private fun live(message: String) = "[12:00:01] $DELETE_PROGRESS_LOG_MARKER$message"
 
     @Test
-    fun listCollectingPagesComeFromTheLiveLineOnly() {
-        val log = listOf("[12:00:00] 🚀 국내야구 게시글 삭제 시작", live("📋 국내야구 게시글 목록 수집 중: 12/40 페이지"))
-        assertEquals(12 to 40, log.currentListCollectingPages())
-        // 같은 진행 줄이 삭제 진행으로 바뀌면 목록 수집은 끝난 것이다.
-        assertNull((log + live(deleteGalleryProgressMessage(3, 0, 50))).currentListCollectingPages())
-        assertNull(listOf("[12:00:02] 📋 국내야구 게시글 목록 수집 중: 40/40 페이지").currentListCollectingPages())
+    fun recentPageSearchComesFromTheLiveLineOnly() {
+        val log = listOf("[12:00:00] 🚀 국내야구 글 삭제 시작", live("📋 국내야구 최근 글 찾는 중: 12페이지"))
+        assertEquals("글" to 12, log.currentRecentPageSearch())
+        // 같은 진행 줄이 삭제 진행으로 바뀌면 찾기는 끝난 것이다.
+        assertNull((log + live(deleteGalleryProgressMessage(3, 0, 50))).currentRecentPageSearch())
+        assertNull(listOf("[12:00:02] 📋 국내야구 최근 댓글 찾는 중: 40페이지").currentRecentPageSearch())
         assertNull(log.currentGalleryProgress())
     }
 

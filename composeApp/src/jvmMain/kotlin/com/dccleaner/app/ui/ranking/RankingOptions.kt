@@ -49,6 +49,10 @@ internal fun KeyValueStore.saveRankingOptions(options: RankingOptions) {
     flush()
 }
 
+/** 이 결과에서 고를 수 있는 기본 기준(기준 시트 '기본으로'). 다 빠지면 고를 수 있는 첫 기준(하나는 늘 고른다). */
+internal fun defaultSorts(singleDay: Boolean, available: List<RankingSort>): List<RankingSort> =
+    RankingOptions().sorts(singleDay).filter(available::contains).ifEmpty { available.take(1) }
+
 /**
  * 이 결과에서 고친 [chosen]을 저장된 [saved]에 합친다. 이 결과에서 고를 수 없던 것(댓글을 건너뛴 결과의 댓글 기준 등)은
  * 저장된 그대로 둬, 다음 결과에서 다시 나온다.

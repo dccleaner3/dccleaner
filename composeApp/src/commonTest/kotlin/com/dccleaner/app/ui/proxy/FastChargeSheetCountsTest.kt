@@ -91,12 +91,4 @@ class FastChargeSheetCountsTest {
         assertNull(pendingNotReusableNote(request(0), pricing, now))
         assertNull(pendingNotReusableNote(null, pricing, now))
     }
-
-    @Test fun aStoppedDeletionRecordIsDroppedOnlyWhenTheServerTookThisStart() {
-        assertEquals("t", taskToDiscardAfterProxyStart(ProxyStartResult.Started, "t"))
-        assertNull(taskToDiscardAfterProxyStart(ProxyStartResult.Started, null))
-        // 응답을 놓쳐 찾은 작업·시작 실패면 이어하기 기록을 남긴다.
-        assertNull(taskToDiscardAfterProxyStart(ProxyStartResult.Recovered, "t"))
-        assertNull(taskToDiscardAfterProxyStart(ProxyStartResult.Failed("x", maybeStarted = true), "t"))
-    }
 }

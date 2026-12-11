@@ -1,6 +1,5 @@
 package com.dccleaner.app.runtime
 
-import com.dccleaner.app.desktop.DesktopDeleteTaskStore
 import com.dccleaner.app.model.CollectedPost
 import com.dccleaner.app.model.DeleteFailures
 import com.dccleaner.app.model.DeleteItemCounts
@@ -107,7 +106,6 @@ class DeleteResultFlowTest {
     }
 
     private val root: File = Files.createTempDirectory("dccleaner-result-flow").toFile()
-    private val store = DesktopDeleteTaskStore(root)
 
     @AfterTest fun cleanUp() {
         KeptPosts.storeFile = null
@@ -115,7 +113,7 @@ class DeleteResultFlowTest {
     }
 
     private fun controllerFor(fake: FakeDc) =
-        DccleanerTaskController(store, timing = DccleanerExecutionTiming.Immediate).also { it.setCleaner(fake) }
+        DccleanerTaskController(timing = DccleanerExecutionTiming.Immediate).also { it.setCleaner(fake) }
 
     private suspend fun awaitFinished(controller: DccleanerTaskController) = withTimeout(30_000) {
         delay(20)
@@ -170,7 +168,7 @@ class DeleteResultFlowTest {
             assertEquals(listOf(RETRY_FAILED_GALLERY), retry.selectedGalleries)
             val listsBefore = fake.lists.size
             val deletesBefore = fake.deletes.size
-            controller.resumeDeletion(retry)
+            controller.startTask(retry)
             awaitFinished(controller)
             assertTrue(controller.isCompleted.value, "${controller.deleteLog.value}")
             assertEquals(listOf("3" to "posting", "4" to "posting"), fake.deletes.drop(deletesBefore))
@@ -179,7 +177,6 @@ class DeleteResultFlowTest {
             // 3은 이번엔 지웠고 4는 또 거절: 다시 못 지움으로 남아 한 번 더 시도할 수 있다.
             assertEquals(DeleteItemCounts(deleted = 1, skipped = 1, failed = 1), result.counts)
             assertEquals(listOf("4"), result.failures.postNumbers)
-            assertTrue(store.getAll().isEmpty())
         } finally { controller.close() }
     }
 
@@ -197,7 +194,7 @@ class DeleteResultFlowTest {
             assertEquals(DeleteItemCounts(deleted = 2, skipped = 2, failed = 2), first.counts)
             val deletesBefore = fake.deletes.size
             val listsBefore = fake.lists.size
-            controller.resumeDeletion(assertNotNull(first.retryTask("")))
+            controller.startTask(assertNotNull(first.retryTask("")))
             awaitFinished(controller)
             assertEquals(listOf("2" to "posting", "c2" to "comment"), fake.deletes.drop(deletesBefore))
             assertEquals(listsBefore, fake.lists.size)
@@ -208,7 +205,7 @@ class DeleteResultFlowTest {
         val emptyFake = FakeDc(listOf(Item("9")))
         val emptyController = controllerFor(emptyFake)
         try {
-            emptyController.resumeDeletion(DeleteTaskProgress(loginId = "tester", deleteType = "posting",
+            emptyController.startTask(DeleteTaskProgress(loginId = "tester", deleteType = "posting",
                 selectedGalleries = listOf(RETRY_FAILED_GALLERY), galleryMap = mapOf(RETRY_FAILED_GALLERY to "다시 시도")))
             awaitFinished(emptyController)
             assertTrue(emptyController.isCompleted.value)
@@ -230,24 +227,6 @@ class DeleteResultFlowTest {
             awaitFinished(controller)
             assertTrue(controller.isCompleted.value)
             assertEquals(DeleteItemCounts(deleted = 2, skipped = 0, failed = 0), controller.runResult.value?.counts)
-        } finally { controller.close() }
-    }
-
-    @Test fun resumeKeepsSplitCountsAndOldSkipsCountAsKept() = runBlocking {
-        val fake = FakeDc(listOf(Item("7"), Item("8", outcomes = listOf(network))))
-        val controller = controllerFor(fake)
-        try {
-            val checkpoint = DeleteTaskProgress(loginId = "tester", deleteType = "posting", selectedGalleries = listOf("done", "g"),
-                galleryMap = mapOf("done" to "끝난 갤", "g" to "갤"), currentGalleryIndex = 1, completedGalleries = 1,
-                totalDeleted = 5, totalSkipped = 3, failures = DeleteFailures(postNumbers = listOf("1"), network = 1))
-            assertTrue(store.save(checkpoint))
-            controller.resumeDeletion(store.getAll().single())
-            awaitFinished(controller)
-            // 이어 하기 전 5개는 이번 실행에서 지운 것이 아니다(남은 개수 계산에서 또 빼지 않는다).
-            assertEquals(DeleteItemCounts(deleted = 6, skipped = 4, failed = 2, deletedThisRun = 1), controller.itemCounts.value)
-            val result = assertNotNull(controller.runResult.value)
-            assertEquals(listOf("1", "8"), result.failures.postNumbers)
-            assertEquals(2, result.counts.kept)
         } finally { controller.close() }
     }
 
@@ -275,7 +254,7 @@ class DeleteResultFlowTest {
     }
 
     /**
-     * "내 글에 단 댓글만": 원글을 못 읽어 못 지움·원글 확인 필요로 남긴 댓글을 같은 작업에서 다시 보니(멈춘 뒤 목록을 다시 받음)
+     * "내 글에 단 댓글만": 원글을 못 읽어 못 지움·원글 확인 필요로 남긴 댓글을 같은 작업에서 다시 보니(최근부터 지우며 같은 쪽을 다시 읽음 등)
      * 남의 글이었다 → 못 지움과 표시에서 빠지고 남김으로만 센다. 내 글이었으면 지운다.
      */
     @Test fun anUncheckedCommentLaterCheckedInTheSameTaskLeavesTheFailures() = runBlocking {
@@ -283,13 +262,12 @@ class DeleteResultFlowTest {
             val fake = FakeDc(listOf(Item("8", comment = true, writer = "other"), Item("9", comment = true)))
             val controller = controllerFor(fake)
             try {
-                store.getAll().forEach { store.remove(it.id) }
-                assertTrue(store.save(DeleteTaskProgress(loginId = "tester", deleteType = "comment", selectedGalleries = listOf("g"),
+                controller.startTask(DeleteTaskProgress(loginId = "tester", deleteType = "comment", selectedGalleries = listOf("g"),
                     galleryMap = mapOf("g" to "갤"), deleteNewestFirst = newest, myPostFilterEnabled = true, totalSkipped = 2,
+                    recordGuestbookLog = false,
                     failures = DeleteFailures(commentNumbers = listOf("8", "9"), network = 2,
                         reasons = mapOf("comment:8" to "NETWORK", "comment:9" to "NETWORK"),
-                        postChecks = mapOf("8" to fake.urlOf("8"), "9" to fake.urlOf("9"))))))
-                controller.resumeDeletion(store.getAll().single())
+                        postChecks = mapOf("8" to fake.urlOf("8"), "9" to fake.urlOf("9")))))
                 awaitFinished(controller)
                 assertTrue(controller.isCompleted.value, "${controller.deleteLog.value}")
                 val result = assertNotNull(controller.runResult.value)
@@ -302,16 +280,15 @@ class DeleteResultFlowTest {
 
     @Test fun aFailureLaterDeletedInTheSameTaskLeavesTheFailures() = runBlocking {
         for (newest in listOf(false, true)) {
-            // 멈춘 뒤 목록을 다시 받는다: 8은 이번엔 지워지고 9는 또 못 지운다(이번엔 네트워크).
+            // 같은 작업에서 다시 본다: 8은 이번엔 지워지고 9는 또 못 지운다(이번엔 네트워크).
             val fake = FakeDc(listOf(Item("8"), Item("9", outcomes = listOf(network))))
             val controller = controllerFor(fake)
             try {
-                store.getAll().forEach { store.remove(it.id) }
-                assertTrue(store.save(DeleteTaskProgress(loginId = "tester", deleteType = "posting", selectedGalleries = listOf("g"),
+                controller.startTask(DeleteTaskProgress(loginId = "tester", deleteType = "posting", selectedGalleries = listOf("g"),
                     galleryMap = mapOf("g" to "갤"), deleteNewestFirst = newest, totalDeleted = 2, totalSkipped = 2,
+                    recordGuestbookLog = false,
                     failures = DeleteFailures(postNumbers = listOf("8", "9"), network = 1, refused = 1,
-                        reasons = mapOf("posting:8" to "NETWORK", "posting:9" to "REFUSED")))))
-                controller.resumeDeletion(store.getAll().single())
+                        reasons = mapOf("posting:8" to "NETWORK", "posting:9" to "REFUSED"))))
                 awaitFinished(controller)
                 assertTrue(controller.isCompleted.value, "${controller.deleteLog.value}")
                 val result = assertNotNull(controller.runResult.value)
@@ -325,12 +302,11 @@ class DeleteResultFlowTest {
     }
 
     /**
-     * 로그인 풀림·연결 끊김처럼 연달아 3번 못 지우면 남은 것을 못 지움으로 넘기지 않고 멈춘다. 멈추게 한 글은 이어하면 다시 지운다.
-     * 최근 글부터 지우기는 이어할 때 그 쪽에서 이미 남기거나 못 지운 글을 다시 지우거나 세지 않는다.
+     * 로그인 풀림·연결 끊김처럼 연달아 3번 못 지우면 남은 것을 못 지움으로 넘기지 않고 멈춘다.
+     * 같은 설정으로 다시 시작하면 지운 것은 목록에서 빠져 있어 남은 것(못 지운 것 포함)부터 지우고, 조건으로 남길 글은 지우지 않는다.
      */
-    @Test fun threeFailuresInARowPauseAndResumeRetriesTheLastOne() = runBlocking {
+    @Test fun threeFailuresInARowStopAndARestartDeletesWhatIsLeft() = runBlocking {
         for (newest in listOf(false, true)) {
-            store.getAll().forEach { store.remove(it.id) }
             // 1: 추천이 많아 남김, 2~4: 처음 한 번 네트워크로 못 지움, 5: 지움
             val fake = FakeDc(listOf(Item("1", details = PostDetails(10, 0, 0))) +
                 listOf("2", "3", "4").map { Item(it, outcomes = listOf(network)) } + Item("5"))
@@ -341,48 +317,19 @@ class DeleteResultFlowTest {
                 awaitFinished(first)
                 assertFalse(first.isCompleted.value, label)
                 assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, first.stopReason.value, label)
-                val saved = store.getAll().single()
-                assertEquals(com.dccleaner.app.model.DeleteTaskState.NETWORK_ERROR, saved.state, label)
-                val stoppedAt = fake.deletes.last().first
-                assertEquals(if (newest) "2" else "4", stoppedAt, label)
-                first.close()
-                val second = controllerFor(fake)
-                try {
-                    second.resumeDeletion(saved)
-                    awaitFinished(second)
-                    assertTrue(second.isCompleted.value, "$label ${second.deleteLog.value}")
-                    val tries = fake.deletes.map { it.first }.groupingBy { it }.eachCount()
-                    assertEquals(mapOf("2" to 1, "3" to 1, "4" to 1, "5" to 1) + (stoppedAt to 2), tries, label)
-                    val result = assertNotNull(second.runResult.value)
-                    assertEquals(DeleteItemCounts(deleted = 2, skipped = 3, failed = 2), result.counts, label)
-                    assertEquals(listOf("2", "3", "4") - stoppedAt, result.failures.postNumbers.sorted(), label)
-                    assertTrue(store.getAll().isEmpty(), label)
-                } finally { second.close() }
+                assertEquals(if (newest) "2" else "4", fake.deletes.last().first, label)
             } finally { first.close() }
-        }
-    }
-
-    /** 최근 글부터: 남긴 글을 지나 멈춘 뒤 이어해도 그 글을 다시 남김으로 세지 않는다. */
-    @Test fun newestFirstResumeDoesNotRecountKeptPosts() = runBlocking {
-        // 최근 글부터라 5 → 1 순서. 5·4는 추천이 많아 남김, 3·2·1은 처음 한 번 네트워크로 실패 → 1에서 멈춤.
-        val fake = FakeDc(listOf("1", "2", "3").map { Item(it, outcomes = listOf(network)) } +
-            listOf("4", "5").map { Item(it, details = PostDetails(10, 0, 0)) })
-        val first = controllerFor(fake)
-        try {
-            first.startPosting(true)
-            awaitFinished(first)
-            assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, first.stopReason.value)
-            val saved = store.getAll().single()
-            first.close()
             val second = controllerFor(fake)
             try {
-                second.resumeDeletion(saved)
+                second.startPosting(newest)
                 awaitFinished(second)
-                assertTrue(second.isCompleted.value, second.deleteLog.value.toString())
+                assertTrue(second.isCompleted.value, "$label ${second.deleteLog.value}")
+                val tries = fake.deletes.map { it.first }.groupingBy { it }.eachCount()
+                assertEquals(mapOf("2" to 2, "3" to 2, "4" to 2, "5" to 1), tries, label)
                 val result = assertNotNull(second.runResult.value)
-                assertEquals(DeleteItemCounts(deleted = 1, skipped = 4, failed = 2), result.counts)
+                assertEquals(DeleteItemCounts(deleted = if (newest) 3 else 4, skipped = 1, failed = 0), result.counts, label)
             } finally { second.close() }
-        } finally { first.close() }
+        }
     }
 
     /** 디시가 글마다 거절한 답(권한 없음)은 연달아 와도 멈추지 않고, 로그인 필요 답은 멈춘다. */
@@ -394,7 +341,6 @@ class DeleteResultFlowTest {
             awaitFinished(c1)
             assertTrue(c1.isCompleted.value, c1.deleteLog.value.toString())
         } finally { c1.close() }
-        store.getAll().forEach { store.remove(it.id) }
         val login = DeleteResult.Error("""{"result":"fail","msg":"로그인 후 이용 가능합니다."}""")
         val loggedOut = FakeDc(listOf("1", "2", "3", "4").map { Item(it, outcomes = listOf(login)) })
         val c2 = controllerFor(loggedOut)
@@ -416,7 +362,6 @@ class DeleteResultFlowTest {
             assertTrue(c1.isCompleted.value)
             assertEquals(listOf("2" to "posting"), once.deletes)
         } finally { c1.close() }
-        store.getAll().forEach { store.remove(it.id) }
         val broken = FakeDc(listOf("1", "2", "3", "4").map { Item(it, details = null) })
         val c2 = controllerFor(broken)
         try {
@@ -429,23 +374,22 @@ class DeleteResultFlowTest {
         } finally { c2.close() }
     }
 
-    @Test fun retryPausesAfterThreeFailuresInARowAndKeepsTheRest() = runBlocking {
+    @Test fun retryStopsAfterThreeFailuresInARow() = runBlocking {
         val fake = FakeDc(listOf("1", "2", "3", "4").map { Item(it, outcomes = listOf(network, network)) })
         val controller = controllerFor(fake)
         try {
             val retry = DeleteRunResult("tester", DeleteItemCounts(), DeleteFailures(postNumbers = listOf("1", "2", "3", "4"), network = 4)).retryTask("")
-            controller.resumeDeletion(assertNotNull(retry))
+            controller.startTask(assertNotNull(retry))
             awaitFinished(controller)
             assertFalse(controller.isCompleted.value)
             assertEquals(listOf("1", "2", "3"), fake.deletes.map { it.first })
-            assertEquals(listOf("3", "4"), store.getAll().single().retryPostNumbers)
+            assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, controller.stopReason.value)
         } finally { controller.close() }
     }
 
     /** 다시 시도에서 삭제 제한 말머리로 답이 오면 못 지움으로 남고, 그 갤러리를 "삭제"로 답했으면 확인을 넣어 지운다. */
     @Test fun retryHandlesRestrictedPostsByTheGalleryAnswer() = runBlocking {
         for (answer in listOf(true, false)) {
-            store.getAll().forEach { store.remove(it.id) }
             val fake = FakeDc(listOf(Item("3", outcomes = listOf(network), restricted = true), Item("6", restricted = true)))
             val controller = controllerFor(fake)
             try {
@@ -453,7 +397,7 @@ class DeleteResultFlowTest {
                 awaitFinished(controller)
                 assertEquals(listOf("3"), controller.runResult.value?.failures?.postNumbers)
                 controller.answerRestricted(controller.restrictedPending.value.single().key, answer)
-                controller.resumeDeletion(assertNotNull(controller.runResult.value?.retryTask("")))
+                controller.startTask(assertNotNull(controller.runResult.value?.retryTask("")))
                 awaitFinished(controller)
                 assertTrue(controller.isCompleted.value, "answer=$answer")
                 val result = assertNotNull(controller.runResult.value)
@@ -470,8 +414,8 @@ class DeleteResultFlowTest {
         }
     }
 
-    /** 안드로이드 서비스가 죽었다 다시 떠 질문을 되살린 뒤 같은 작업을 이어해도 답을 기다리던 질문이 남는다. */
-    @Test fun restoredRestrictedQuestionSurvivesResumingTheSameTask() = runBlocking {
+    /** 안드로이드 서비스가 죽었다 다시 떠도 답을 기다리던 질문을 되살린다. */
+    @Test fun restoredRestrictedQuestionSurvivesAServiceRestart() = runBlocking {
         val fake = FakeDc(listOf(Item("6", restricted = true)) + listOf("7", "8", "9").map { Item(it, outcomes = listOf(network)) })
         val first = controllerFor(fake)
         val stored: String
@@ -484,9 +428,6 @@ class DeleteResultFlowTest {
         val second = controllerFor(fake)
         try {
             second.restoreRestricted(assertNotNull(decodeRestrictedSnapshot(stored)))
-            second.resumeDeletion(store.getAll().single())
-            awaitFinished(second)
-            assertTrue(second.isCompleted.value, "${second.deleteLog.value}")
             assertEquals(listOf("6"), second.restrictedPending.value.flatMap { it.postNumbers })
         } finally { second.close() }
     }
@@ -606,21 +547,5 @@ class DeleteResultFlowTest {
             // 예전에 저장된 쓸 수 없는 정규식(되돌려 쓰기)은 뒤집어도 아무것도 지우지 않는다.
             assertEquals(emptyList<String>(), runRegex(comment, "(.)\\1", negate = true, newest).first, case)
         }
-    }
-
-    @Test fun regexNegateSurvivesASavedTaskResume() = runBlocking {
-        val fake = FakeDc(regexItems(comment = false))
-        val controller = controllerFor(fake)
-        try {
-            val saved = DeleteTaskProgress(
-                loginId = "tester", deleteType = "posting", selectedGalleries = listOf("g"), galleryMap = mapOf("g" to "갤"),
-                recordGuestbookLog = false, postContentFilterEnabled = true, postContentRegex = "공지", postContentRegexNegate = true
-            )
-            store.save(saved)
-            controller.resumeDeletion(assertNotNull(store.get(saved.id)).withStoredDefaults())
-            awaitFinished(controller)
-            assertTrue(controller.isCompleted.value, "${controller.deleteLog.value}")
-            assertEquals(listOf("2"), fake.deletes.map { it.first })
-        } finally { controller.close() }
     }
 }

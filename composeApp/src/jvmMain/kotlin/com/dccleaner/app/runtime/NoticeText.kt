@@ -13,8 +13,10 @@ const val DELETE_DONE_TITLE = "삭제가 끝났어요"
 /** 삭제 중 캡챠를 풀어야 할 때 제목·본문(두 플랫폼 같게). */
 const val CAPTCHA_NOTICE_TITLE = "캡챠 해결이 필요해요"
 const val CAPTCHA_NOTICE_BODY = "캡챠를 풀면 이어서 지워요"
-/** 앱이 꺼져 삭제가 멈췄을 때(작업 기록에도 남아 다음에 앱을 열면 보인다). */
-const val APP_CLOSED_PAUSE_MESSAGE = "앱이 꺼져서 삭제가 멈췄어요. 다음에 앱을 열면 이어서 할 수 있어요."
+/** 멈춘 일반 삭제를 잇는 법. 지운 것은 목록에서 빠지므로 같은 갤러리·조건으로 다시 시작하면 남은 것부터 지운다. */
+const val RESTART_HINT = "다시 시작하면 멈춘 곳부터 지워요"
+/** 앱이 꺼져 삭제가 멈췄을 때. */
+const val APP_CLOSED_PAUSE_MESSAGE = "앱이 꺼져서 삭제가 멈췄어요. $RESTART_HINT."
 
 /**
  * 삭제 완료 본문. 앱 결과 카드와 같은 이름(지움·남김·못 지움)으로, 0개인 남김·못 지움은 뺀다.
@@ -37,7 +39,7 @@ fun pausedNoticeTitle(state: DeleteTaskState): String = when (state) {
 }
 
 /** 멈춘 삭제를 이어 가는 법. 멈춤 알림 본문(제목이 이미 멈췄다고 말한다). */
-const val PAUSED_RESUME_HINT = "앱을 열면 멈춘 곳부터 이어서 할 수 있어요"
+const val PAUSED_RESUME_HINT = "앱에서 $RESTART_HINT"
 
 /**
  * 멈춤 알림 본문. 작업 기록 문구([message])가 제목과 같은 말("멈췄어요")만 되풀이하는 경우는 이어 가는 법만 쓰고,

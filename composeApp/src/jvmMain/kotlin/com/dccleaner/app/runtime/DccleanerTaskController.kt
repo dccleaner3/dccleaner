@@ -10,18 +10,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
 class DccleanerTaskController(
-    deleteTaskStore: DeleteTaskStorePort,
     logSink: RuntimeLogSink = NoOpRuntimeLogSink,
     notifier: RuntimeNotifier = NoOpRuntimeNotifier,
     timing: DccleanerExecutionTiming = DccleanerExecutionTiming(),
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    stopTrace: StopTraceStore? = null
 ) {
     private val engine = DccleanerExecutionEngine(
-        deleteTaskStore = deleteTaskStore,
         logSink = logSink,
         notifier = notifier,
         scope = scope,
-        timing = timing
+        timing = timing,
+        stopTrace = stopTrace
     )
 
     val isDeleting = engine.isDeleting
@@ -114,7 +114,7 @@ class DccleanerTaskController(
     )
 
     fun getCurrentTaskId(): String? = engine.getCurrentTaskId()
-    fun resumeDeletion(task: DeleteTaskProgress) = engine.resumeDeletion(task)
+    fun startTask(task: DeleteTaskProgress) = engine.startTask(task)
     fun stopDeletion(preserveTask: Boolean = false) = engine.stopDeletion(preserveTask)
     fun interruptDeletion(
         state: DeleteTaskState = DeleteTaskState.INTERRUPTED,

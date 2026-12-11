@@ -106,13 +106,16 @@ fun List<String>.currentGalleryProgress(): Pair<Int, Int?>? {
     return match.groupValues[1].toInt() to match.groupValues[2].toIntOrNull()
 }
 
-private val LIST_COLLECTING_REGEX = Regex("""목록 수집 중: (\d+)/(\d+) 페이지""")
+private val RECENT_PAGE_SEARCH_REGEX = Regex("""최근 (\S+) 찾는 중: (\d+)페이지""")
 
-/** 지금 갤러리 목록을 모으는 중이면 (읽은 쪽, 전체 쪽). 같은 진행 줄이 바뀌는 것이라 [currentGalleryProgress]와 동시에 있지 않다. */
-fun List<String>.currentListCollectingPages(): Pair<Int, Int>? {
+/**
+ * "최근 N일만"에서 지울 쪽을 찾느라 1쪽부터 읽는 중이면 (글·댓글, 읽는 쪽). 같은 진행 줄이 바뀌는 것이라
+ * [currentGalleryProgress]와 동시에 있지 않다.
+ */
+fun List<String>.currentRecentPageSearch(): Pair<String, Int>? {
     val line = lastOrNull { it.contains(DELETE_PROGRESS_LOG_MARKER) } ?: return null
-    val match = LIST_COLLECTING_REGEX.find(line) ?: return null
-    return match.groupValues[1].toInt() to match.groupValues[2].toInt()
+    val match = RECENT_PAGE_SEARCH_REGEX.find(line) ?: return null
+    return match.groupValues[1] to match.groupValues[2].toInt()
 }
 
 /** 진행 화면 상태 줄에 올릴 지금 일. [warning]이면 주황. */

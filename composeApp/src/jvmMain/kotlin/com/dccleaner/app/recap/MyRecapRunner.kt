@@ -2,14 +2,18 @@ package com.dccleaner.app.recap
 
 import com.dccleaner.app.model.PostListResult
 import com.dccleaner.app.network.Cleaner
+import com.dccleaner.app.network.GallogListRead
+import com.dccleaner.app.network.dcconPath
 import com.dccleaner.app.ranking.EtaClock
 import com.dccleaner.app.runtime.GallogWork
+import com.dccleaner.app.runtime.KeepAwake
 import com.dccleaner.app.ui.screen.CommentDccons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,60 +24,82 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
-
-internal class RecapLoadException(message: String) : Exception(message)
-
-/** 목록 한 쪽을 못 받았을 때 같은 쪽을 다시 받는 횟수와 간격. 그래도 안 되면 멈춘다. */
-private const val PAGE_RETRIES = 2
-private const val PAGE_RETRY_DELAY_MILLIS = 3_000L
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 내 갤로그 목록(전체 갤러리, 최신순)을 1쪽부터 읽어 [from] 이후 줄만 모은다. 쪽 사이는 삭제 수집과 같은 간격([pageDelayMillis])이고
- * 한 번에 한 쪽만 받는다. 한 쪽의 줄이 모두 날짜를 알고 모두 [from] 전이면 그 뒤 쪽은 더 오래돼 멈춘다(삭제의 "최근 N일만"과 같은 규칙).
- * 삭제·방명록(초고속 포함)이 도는 동안은 쪽을 받기 전에 기다린다([awaitIdle]). 못 받으면 [PAGE_RETRIES]번 다시 해 보고 [RecapLoadException].
+ * 내 갤로그 목록(전체 갤러리, 최신순)을 [cursor]가 가리키는 쪽부터 읽어 [from] 이후 줄을 [RecapCursor.entries]에 모은다.
+ * 쪽 사이는 삭제 수집과 같은 간격([pageDelayMillis])이고 한 번에 한 쪽만 받는다. 한 쪽을 읽고 [recapPageIsPast]면 멈춘다.
+ * 삭제·방명록(초고속 포함)이 도는 동안은 쪽을 받기 전에 기다린다([awaitIdle]).
+ * 못 받으면(서버 오류·빈 응답·이상한 페이지·연결 끊김) [retryDelays] 간격으로 다시 받고, 그래도 안 되면 [RecapStop].
+ * 막혔으면(403)·로그인이 풀린 화면이면 다시 두드리지 않고 바로 멈춘다. 멈춰도 모은 줄과 멈춘 쪽은 [cursor]에 남는다.
+ * 이어 읽을 때는 한 쪽 앞부터 받고 이미 넣은 줄은 버린다. [listMark]가 마지막으로 읽은 뒤 바뀌었으면(이 기기에서 삭제가 돌았으면)
+ * 목록이 크게 당겨졌을 수 있어 그 목록을 처음부터 다시 읽는다(지운 줄도 빠진다).
  */
 internal suspend fun readRecapEntries(
     from: LocalDate,
     // 1월 1~10일의 지난해 리캡은 올해 1월 글이 앞에 와서, 기간 뒤 글을 "찾은 수"에서 뺀다.
     to: LocalDate? = null,
-    fetch: suspend (page: Int) -> PostListResult,
+    cursor: RecapCursor = RecapCursor(),
+    fetch: suspend (page: Int) -> GallogListRead,
     awaitIdle: suspend () -> Unit = {},
     pageDelayMillis: Long = Cleaner.PAGE_REQUEST_DELAY,
-    retryDelayMillis: Long = PAGE_RETRY_DELAY_MILLIS,
-    onPage: (page: Int, oldest: LocalDate?, found: Int) -> Unit = { _, _, _ -> }
+    retryDelays: List<Long> = RECAP_RETRY_DELAYS,
+    /** 다시 받으려고 쉬기 시작할 때(몇 번째, 까닭), 다시 받기가 끝났을 때(null). */
+    onRetry: suspend (attempt: Int?, reason: String) -> Unit = { _, _ -> },
+    onPage: (page: Int, oldest: LocalDate?, found: Int) -> Unit = { _, _, _ -> },
+    /** 이 기기에서 삭제(초고속 포함)가 시작될 때마다 바뀌는 값. */
+    listMark: () -> Long = { 0L },
+    /** 달력으로 안 이 목록의 기간 안 개수. 모르면 null(첫 쪽이 비면 그냥 0개). */
+    expectedRows: Int? = null
 ): List<RecapEntry> {
-    val entries = mutableListOf<RecapEntry>()
-    var page = 1
-    var oldest: LocalDate? = null
-    while (true) {
+    if (cursor.mark != null && cursor.mark != listMark()) cursor.reset()
+    // 그사이 다른 곳에서 몇 개 지워져 목록이 당겨졌어도 건너뛰지 않게 한 쪽 앞부터(겹친 줄은 [RecapCursor.seen]으로 버린다).
+    else if (cursor.mark != null && !cursor.done && cursor.page > 1) cursor.page--
+    while (!cursor.done) {
         var attempt = 0
-        var result: PostListResult
+        var read: GallogListRead
+        var mark: Long
         while (true) {
             // 쉰 뒤에 삭제·방명록이 도는지 본다(쉬는 사이 시작된 삭제와 요청이 겹치지 않게). 첫 쪽 앞에도 쉰다(글 목록 끝 → 댓글 1쪽 사이).
-            delay(if (attempt > 0) retryDelayMillis else pageDelayMillis)
+            delay(if (attempt > 0) retryDelays[attempt - 1] else pageDelayMillis)
             awaitIdle()
-            result = fetch(page)
-            // 막혔으면(403) 다시 두드리지 않는다.
-            if (result !is PostListResult.Failed || attempt >= PAGE_RETRIES) break
+            mark = listMark()
+            // 기다리는 사이 이 기기에서 삭제가 돌았으면 이 목록을 처음부터 다시.
+            if (cursor.mark != null && mark != cursor.mark) cursor.reset()
+            read = fetch(cursor.page)
+            if (read.result !is PostListResult.Failed || read.loggedOut || attempt >= retryDelays.size) break
             attempt++
+            onRetry(attempt, read.failure ?: "읽을 수 없음")
         }
-        val items = (result as? PostListResult.Success)?.collectedPosts ?: throw RecapLoadException("page $page")
-        if (items.isEmpty()) break
+        if (attempt > 0) onRetry(null, "")
+        val result = read.result
+        val items = (result as? PostListResult.Success)?.collectedPosts ?: throw RecapStop(read.failure ?: "읽을 수 없음",
+            blocked = result is PostListResult.Blocked, privateGallog = read.privateGallog, loggedOut = read.loggedOut)
+        if (items.isEmpty()) {
+            // 달력엔 있는데 첫 쪽이 비공개 표시와 함께 비면 "글 없음"으로 끝내지 않는다(주인에게는 비공개여도 목록이 보이니,
+            // 달력을 모르면 정말 없는 것으로 본다).
+            if (cursor.page == 1 && read.privateGallog && (expectedRows ?: 0) > 0) throw RecapStop("비공개 갤로그", privateGallog = true)
+            cursor.done = true
+            cursor.mark = mark
+            break
+        }
         val dated = items.map { it to it.date?.let(LocalDate::parse) }
         // 목록 한 쪽은 오래된 것부터 오므로 뒤집어, 모은 줄이 갤로그처럼 최신 먼저가 되게 한다(같은 날 "첫" 줄 고르기에 쓴다).
         dated.asReversed().forEach { (item, date) ->
-            if (date != null && !date.isBefore(from) && (to == null || !date.isAfter(to))) {
+            if (date != null && !date.isBefore(from) && (to == null || !date.isAfter(to)) && cursor.seen.add(item.postNo)) {
                 val address = parseRecapPostUrl(item.postUrl)
-                entries += RecapEntry(date, item.galleryName ?: "이름 모를 갤러리", item.text, item.isDccon,
-                    kind = address?.first, galleryId = address?.second, postNo = address?.third)
+                val dccon = item.isDccon || item.dcconUrl != null
+                cursor.entries += RecapEntry(date, item.galleryName ?: "이름 모를 갤러리", recapRowText(item.text, dccon), dccon,
+                    kind = address?.first, galleryId = address?.second, postNo = address?.third, dcconUrl = item.dcconUrl,
+                    replies = item.commentCount ?: 0)
             }
         }
-        dated.mapNotNull { it.second }.minOrNull()?.let { min -> oldest = oldest?.let { minOf(it, min) } ?: min }
-        onPage(page, oldest, entries.size)
-        if (dated.all { (_, date) -> date != null && date.isBefore(from) }) break
-        page++
+        dated.mapNotNull { it.second }.minOrNull()?.let { min -> cursor.oldest = cursor.oldest?.let { minOf(it, min) } ?: min }
+        cursor.mark = mark
+        onPage(cursor.page, cursor.oldest, cursor.entries.size)
+        if (recapPageIsPast(dated.map { it.second }, from)) cursor.done = true else cursor.page++
     }
-    return entries
+    return cursor.entries
 }
 
 sealed interface MyRecapState {
@@ -84,20 +110,52 @@ sealed interface MyRecapState {
         val posts: Boolean,
         /** 지금 목록에서 내려온 가장 오래된 날짜. */
         val reached: LocalDate?,
-        /** 모은 글·댓글 수(올해 것만). */
+        /** 모은 글·댓글 수(기간 안 것만). */
         val found: Int,
         /** 삭제·방명록이 끝나길 기다리는 중. */
         val waiting: Boolean = false,
-        /** 진행 막대에서 글 목록이 차지하는 몫(계정 글·댓글 수로 어림, 나머지는 댓글). */
+        /** 진행 막대에서 글 목록이 차지하는 몫(계정 글·댓글 수로 어림, 나머지는 댓글). 달력을 못 받았을 때만 쓴다. */
         val postWeight: Float = 0.5f,
         /** 남은 시간(초). 처음 몇 초·기다리는 동안은 null(계산 중). */
-        val etaSeconds: Long? = null
+        val etaSeconds: Long? = null,
+        /** 달력으로 안 기간 안 글·댓글 수. 있으면 진행 막대는 "읽은 줄 ÷ 이 수". */
+        val expected: Int? = null,
+        /** 디시가 응답하지 않아 잠시 뒤 같은 쪽을 다시 받으려고 기다리는 중. */
+        val retrying: Boolean = false,
+        /** 빠른 리캡용 달력을 읽는 중이면 (읽은 달 수, 모든 달 수). */
+        val calendar: Pair<Int, Int>? = null,
+        /**
+         * 빠른 리캡 뒤 이어서 목록을 읽는 중이면 그 빠른 리캡. 화면은 이것을 보여 주며 진행을 아래에 단다(사용자 2026-12-10).
+         * [view]는 빠른 리캡 화면의 열쇠([Done.run]과 같은 뜻): 읽는 중 → 그만 읽기 → 이어서 채우기 사이에 화면이 처음으로 돌아가지 않게 같다.
+         */
+        val quick: MyRecap? = null,
+        val view: Int = 0
+    ) : MyRecapState {
+        /** 빠른 리캡 뒤 목록을 읽는 중(갤러리·자주 쓴 말·디시콘 채우기). */
+        val detail: Boolean get() = quick != null
+    }
+    /**
+     * [run]은 만들 때마다 바뀌어, 같은 숫자의 리캡을 다시 만들어도 화면이 처음 카드부터 다시 보인다.
+     * [detailSeconds]는 빠른 리캡에서 "이어서 채우기"에 걸릴 어림 시간. [dcconImages]는 많이 쓴 디시콘 그림(주소 → 파일).
+     * [openSummary]면 카드 대신 요약부터 보인다(자세히 보기를 멈추고 돌아왔을 때).
+     * [afterQuick]은 빠른 리캡 뒤 이어서 목록을 읽어 만든 자세한 리캡(카드는 빠른 리캡에서 못 본 장부터).
+     */
+    data class Done(
+        val userId: String, val recap: MyRecap, val run: Int = 0, val detailSeconds: Long? = null,
+        val dcconImages: Map<String, ByteArray> = emptyMap(), val openSummary: Boolean = false, val afterQuick: Boolean = false
     ) : MyRecapState
-    /** [run]은 만들 때마다 바뀌어, 같은 숫자의 리캡을 다시 만들어도 화면이 처음 카드부터 다시 보인다. */
-    data class Done(val userId: String, val recap: MyRecap, val run: Int = 0) : MyRecapState
-    /** [loginExpired]면 다시 시도 대신 로그아웃을 권한다. */
-    data class Failed(val userId: String, val message: String, val loginExpired: Boolean = false) : MyRecapState
+    /**
+     * [loginExpired]면 다시 시도 대신 로그아웃을 권한다. [canResume]면 읽은 데까지 남아 있어 "이어서 다시 시도"로 멈춘 쪽부터 읽는다.
+     * [quick]은 자세히 보기가 멈췄을 때 돌아갈 빠른 리캡.
+     */
+    data class Failed(
+        val userId: String, val message: String, val loginExpired: Boolean = false,
+        val canResume: Boolean = false, val quick: MyRecap? = null
+    ) : MyRecapState
 }
+
+/** [MyRecapRunner.stopFill]이 멈출 상태: 빠른 리캡 뒤 목록을 읽는 중일 때만. */
+internal fun recapCanStopFill(state: MyRecapState) = (state as? MyRecapState.Loading)?.detail == true
 
 /** 더보기에 리캡이 보이는 날: 해마다 12월 1일~1월 10일(사용자 2026-12-08, 기기 날짜, 원격으로 바꾸지 않음). */
 fun recapOpen(today: LocalDate): Boolean = today.monthValue == 12 || (today.monthValue == 1 && today.dayOfMonth <= 10)
@@ -107,11 +165,11 @@ fun recapRange(today: LocalDate): Pair<LocalDate, LocalDate> =
     if (today.monthValue == 1 && today.dayOfMonth <= 10) LocalDate.of(today.year - 1, 1, 1) to LocalDate.of(today.year - 1, 12, 31)
     else today.withDayOfYear(1) to today
 
-/** 목록 한 쪽(20줄)을 받는 데 드는 시간(쉬는 0.9초 + 응답 어림). 소개 화면의 예상 시간에 쓴다. */
+/** 목록 한 쪽(20줄)이나 달력 한 달을 받는 데 드는 시간(쉬는 0.9초 + 응답 어림). 예상 시간에 쓴다. */
 private const val SECONDS_PER_PAGE = 1.3
 
 /**
- * 시작 전 예상 시간(초). 계정 전체 글·댓글 수(가입 뒤 누적)로 쪽 수를 세므로 올해 것만 읽는 실제보다 길거나 같다.
+ * 목록을 다 읽는 데 걸릴 어림 시간(초). 빠른 리캡 뒤에는 달력의 기간 안 글·댓글 수를 넣는다(계정 전체 누적 수를 넣으면 길게 나온다).
  * 둘 다 모르면(0) null.
  */
 fun recapEstimateSeconds(posts: Int, comments: Int): Long? {
@@ -128,12 +186,22 @@ internal fun recapPostWeight(posts: Int, comments: Int): Float {
     return (p / (p + c)).coerceIn(0.05f, 0.95f)
 }
 
+/**
+ * 달력으로 만든 빠른 리캡을 먼저 보여 줄지(그 뒤 목록 읽기는 늘 자동으로 이어진다). 달력을 못 받았거나 모두 0이면
+ * 보여 줄 것이 없어 처음부터 목록을 읽는 화면으로 간다.
+ */
+internal fun recapShowsQuick(quick: MyRecap?): Boolean = quick != null && quick.total > 0
+
 /** 리캡 기준 시간대(디시와 같은 한국 시간). */
 internal val RECAP_ZONE: ZoneId = ZoneId.of("Asia/Seoul")
+
+private const val LOG_TAG = "MyRecap"
 
 /**
  * 내 디시 리캡 만들기. 화면과 상관없이 앱 프로세스 안에서 돌아, 다른 화면에 다녀와도 결과가 남는다. 로그아웃하면 [clear].
  * 기기 안에서만 모으고 셀 뿐 서버로 보내는 것은 없다.
+ * 먼저 갤로그 달력(한 달에 한 번, 1년이면 12번)으로 빠른 리캡을 내고, 그대로 이어서 목록 전부를 읽어 나머지를 채운다
+ * (사용자 2026-12-10: 버튼 없이 자동으로). "그만 읽기"면 빠른 리캡에 머물고, "이어서 채우기"로 읽은 데부터 다시 읽는다.
  */
 object MyRecapRunner {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -143,93 +211,336 @@ object MyRecapRunner {
 
     private val fastBusy = MutableStateFlow(false)
 
+    /** 쪽 사이·다시 받기 간격. 테스트에서만 줄인다(디시 요청 간격은 그대로). */
+    @Volatile internal var pageDelayMillis = Cleaner.PAGE_REQUEST_DELAY
+    @Volatile internal var retryDelays = RECAP_RETRY_DELAYS
+    @Volatile internal var calendarRetryDelays = CALENDAR_RETRY_DELAYS
+
     /** 화면이 알려 주는 "이 계정의 초고속 작업이 돌거나 정산 중". 그동안 리캡은 삭제·방명록 때처럼 기다린다. */
     fun setFastBusy(busy: Boolean) { fastBusy.value = busy }
 
+    /** 이 기기의 삭제·방명록이나 초고속 작업이 시작될 때마다 1씩 는다. 읽던 목록이 그사이 바뀌었는지 보는 데 쓴다([RecapCursor.mark]). */
+    private val listMark = AtomicLong()
+
+    init {
+        scope.launch { combine(GallogWork.busy, fastBusy) { device, fast -> device || fast }.collect { if (it) listMark.incrementAndGet() } }
+    }
+
     /** 지금 실행 번호. 취소·새로 시작하면 바뀌어, 늦게 끝난 지난 실행이 상태를 덮어쓰지 못한다. */
     @Volatile private var run = 0
+
+    /** 지금 계정의 읽기 진행(빠른 리캡·목록 커서). 앱이 켜져 있는 동안만 메모리에 두고 파일에 쓰지 않는다. */
+    private class Session(val cleaner: Cleaner, val userId: String, val from: LocalDate, var to: LocalDate, val postWeight: Float) {
+        var calendarTried = false
+        /** 지금 읽는 곳(로그용): 달력·글 목록·댓글 목록. */
+        @Volatile var stage = "달력"
+        /** 지금 실행의 PC 잠자기 막기. 다른 작업을 기다리는 동안은 놓는다. */
+        @Volatile var awake: AwakeHold? = null
+        var quick: MyRecap? = null
+        /** 빠른 리캡 화면의 열쇠([MyRecapState.Loading.view]). */
+        var view = 0
+        val posts = RecapCursor()
+        val comments = RecapCursor()
+    }
+
+    @Volatile private var session: Session? = null
 
     @Synchronized private fun set(runId: Int, next: MyRecapState) {
         if (runId == run) _state.value = next
     }
 
     /**
-     * [recapRange] 기간(1월 1~10일엔 지난해)을 읽는다. 같은 계정으로 이미 만드는 중이면 무시한다(다른 계정이면 지난 것을 멈추고 새로).
-     * [accountCounts]는 계정 전체 (글, 댓글) 수로, 진행 막대의 글·댓글 몫에만 쓴다.
+     * [recapRange] 기간(1월 1~10일엔 지난해)을 새로 만든다. 같은 계정으로 이미 만드는 중이면 무시한다(다른 계정이면 지난 것을 멈추고 새로).
+     * [accountCounts]는 계정 전체 (글, 댓글) 수로, 달력을 못 받았을 때 진행 막대의 글·댓글 몫에만 쓴다.
+     * [restart]면 읽는 중이어도 버리고 처음부터("리캡 새로 만들기"를 확인한 뒤). 처음 상태를 거치지 않아 안드로이드 진행 알림이 끊기지 않는다.
      */
     @Synchronized
-    fun start(cleaner: Cleaner? = CommentDccons.cleaner, today: LocalDate = LocalDate.now(RECAP_ZONE), accountCounts: Pair<Int, Int> = 0 to 0) {
+    fun start(
+        cleaner: Cleaner? = CommentDccons.cleaner, today: LocalDate = LocalDate.now(RECAP_ZONE), accountCounts: Pair<Int, Int> = 0 to 0,
+        restart: Boolean = false
+    ) {
         val userId = cleaner?.getUserId().orEmpty()
-        (_state.value as? MyRecapState.Loading)?.let { if (it.userId.equals(userId, ignoreCase = true)) return }
-        cancel()
-        val runId = run
+        if (!restart) (_state.value as? MyRecapState.Loading)?.let { if (it.userId.equals(userId, ignoreCase = true)) return }
+        drop()
         if (cleaner == null || userId.isBlank()) {
-            set(runId, MyRecapState.Failed(userId, "로그인한 뒤 다시 시도해 주세요"))
+            set(run, MyRecapState.Failed(userId, "로그인한 뒤 다시 시도해 주세요"))
             return
         }
         val (from, to) = recapRange(today)
-        val weight = recapPostWeight(accountCounts.first, accountCounts.second)
-        val clock = EtaClock()
-        set(runId, MyRecapState.Loading(userId, posts = true, reached = null, found = 0, postWeight = weight))
+        val next = Session(cleaner, userId, from, to, recapPostWeight(accountCounts.first, accountCounts.second))
+        session = next
+        launch(next)
+    }
+
+    /** 빠른 리캡에서 "이어서 채우기"(그만 읽기·실패 뒤): 목록을 읽어 갤러리·자주 쓴 말·디시콘까지 채운다. 전에 멈춘 데가 있으면 거기부터. */
+    @Synchronized
+    fun detail(today: LocalDate = LocalDate.now(RECAP_ZONE)) {
+        val s = session ?: return
+        if (_state.value is MyRecapState.Loading || s.quick == null) return
+        if (refreshRange(s, today)) launch(s) else start(s.cleaner, today)
+    }
+
+    /** 실패 화면의 "이어서 다시 시도": 멈춘 쪽(글/댓글 목록, 몇 쪽)부터 이어 읽는다. 이어 읽을 것이 없으면 처음부터. */
+    @Synchronized
+    fun resume(accountCounts: Pair<Int, Int> = 0 to 0, today: LocalDate = LocalDate.now(RECAP_ZONE)) {
+        val s = session
+        val failed = _state.value as? MyRecapState.Failed
+        if (s == null || failed == null || !failed.canResume || !failed.userId.equals(s.userId, ignoreCase = true) || !refreshRange(s, today)) {
+            start(s?.cleaner ?: CommentDccons.cleaner, today, accountCounts)
+        } else launch(s)
+    }
+
+    /**
+     * 누른 날로 기간 끝을 다시 잡는다(빠른 리캡 며칠 뒤 "자세히 만들기"를 눌러도 그날까지). 끝이 바뀌면 읽던 목록은 처음부터
+     * (이미 읽은 쪽에서 새 기간의 줄을 뺐으므로). 기간 자체가 바뀌었으면(1월 11일에 지난해 → 올해) false: 새로 만든다.
+     */
+    private fun refreshRange(s: Session, today: LocalDate): Boolean {
+        val (from, to) = recapRange(today)
+        if (from != s.from) return false
+        if (to != s.to) {
+            s.to = to
+            s.posts.reset()
+            s.comments.reset()
+        }
+        return true
+    }
+
+    /** "만들기 중단". 자세히 보기 중이면 읽은 데까지 남겨 두고 빠른 리캡으로 돌아간다(다시 누르면 이어서 읽는다). 그 밖엔 처음으로. */
+    @Synchronized
+    fun stop() {
+        val s = session
+        val quick = s?.quick
+        if (s == null || quick == null || (_state.value as? MyRecapState.Loading)?.detail != true) return cancel()
+        run++
+        job?.cancel()
+        _state.value = quickDone(s, quick, s.view, openSummary = true)
+    }
+
+    /**
+     * 요약의 "그만 읽기": 빠른 리캡 뒤 목록을 읽는 중일 때만 [stop]. 확인 창이 떠 있는 사이 다 읽었으면 아무것도 하지 않는다
+     * ([stop]은 그 밖의 상태에서 처음으로 돌아가 다 읽은 리캡까지 지운다).
+     */
+    @Synchronized
+    fun stopFill() {
+        if (recapCanStopFill(_state.value)) stop()
+    }
+
+    /** 실패 화면에서 빠른 리캡으로 돌아간다(자세히 보기가 멈췄을 때). */
+    @Synchronized
+    fun backToQuick() {
+        val s = session ?: return
+        val quick = s.quick ?: return
+        run++
+        _state.value = quickDone(s, quick, s.view, openSummary = true)
+    }
+
+    /** 빠른 리캡 결과. [view]는 화면 열쇠라 읽는 중 화면과 같게 준다(그만 읽어도 보던 요약·스위치가 그대로). */
+    private fun quickDone(s: Session, quick: MyRecap, view: Int, openSummary: Boolean = false): MyRecapState.Done {
+        // 남은 줄만 센다(멈췄다 다시 누르면 이미 읽은 만큼 짧다).
+        val posts = if (s.posts.done) 0 else (quick.posts - s.posts.entries.size).coerceAtLeast(0)
+        val comments = if (s.comments.done) 0 else (quick.comments - s.comments.entries.size).coerceAtLeast(0)
+        return MyRecapState.Done(s.userId, quick, view, detailSeconds = recapEstimateSeconds(posts, comments) ?: 1, openSummary = openSummary)
+    }
+
+    private fun launch(s: Session) {
+        val previous = job
+        val runId = ++run
+        set(runId, MyRecapState.Loading(s.userId, posts = !s.posts.done, reached = null, found = s.posts.entries.size + s.comments.entries.size,
+            postWeight = s.postWeight, calendar = if (s.calendarTried) null else 0 to (s.to.monthValue - s.from.monthValue + 1),
+            quick = s.quick, view = s.view, expected = s.quick?.total))
         job = scope.launch {
+            // 앞 실행이 커서를 다 놓은 뒤에 읽는다(멈춘 직후 다시 눌러도 두 실행이 같은 커서를 만지지 않게).
+            previous?.cancelAndJoin()
+            val awake = AwakeHold().also { s.awake = it }
             try {
-                val posts = read(runId, cleaner, userId, "posting", from, to, foundBefore = 0, weight, clock)
-                val comments = read(runId, cleaner, userId, "comment", from, to, foundBefore = posts.size, weight, clock)
-                set(runId, MyRecapState.Done(userId, buildMyRecap(posts, comments, from, to), runId))
+                flow(runId, s)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                // 목록을 못 받았으면 로그인이 풀렸는지 한 번 확인해 알맞은 말과 버튼을 고른다.
-                val expired = cleaner.checkLoginSession() == false
-                val message = if (expired) "로그인이 풀렸어요. 로그아웃한 뒤 다시 로그인하면 만들 수 있어요"
-                    else "갤로그 목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요"
-                set(runId, MyRecapState.Failed(userId, message, loginExpired = expired))
+            } catch (e: Throwable) {
+                // 취소를 뺀 모든 오류(메모리 부족 같은 Error 포함)는 실패 화면으로. 읽은 데까지는 커서에 남는다.
+                fail(runId, s, e)
+            } finally {
+                awake.close()
             }
         }
     }
 
-    private suspend fun read(
-        runId: Int, cleaner: Cleaner, userId: String, type: String, from: LocalDate, to: LocalDate, foundBefore: Int,
-        weight: Float, clock: EtaClock
-    ): List<RecapEntry> {
+    private suspend fun flow(runId: Int, s: Session) {
+        val cleaner = s.cleaner
+        if (!s.calendarTried) {
+            cleaner.appLog(LOG_TAG, "리캡 시작 · ${s.from.year}년")
+            s.stage = "달력"
+            // 달력이 막혀(403) 멈춰도 "이어서 다시 시도"는 달력을 건너뛰고 목록으로 간다.
+            val days = try { readCalendar(runId, s) } finally { s.calendarTried = true }
+            val quick = days?.let { buildCalendarRecap(it, s.from, s.to) }
+            if (recapShowsQuick(quick)) {
+                // 빠른 리캡을 보여 주며 그대로 목록을 읽어 나머지를 채운다(Done을 거치지 않아 진행 알림·서비스가 이어진다).
+                s.quick = quick
+                s.view = runId
+                cleaner.appLog(LOG_TAG, "빠른 리캡 완료 · 글 ${quick!!.posts} · 댓글 ${quick.comments} · 이어서 채우기")
+            } else {
+                // 달력을 못 받았거나 모두 0(비공개 갤로그 등)이면 목록을 바로 읽는다(글이 정말 없으면 첫 쪽에서 끝나 금방이다).
+                cleaner.appLog(LOG_TAG, if (days == null) "달력을 못 받아 목록을 읽어요" else "달력이 비어 목록을 읽어요")
+            }
+        } else cleaner.appLog(LOG_TAG, if (s.posts.page > 1 || s.comments.page > 1) "리캡 이어 읽기" else "리캡 자세히 보기 시작")
+        val clock = EtaClock()
+        val posts = readList(runId, s, s.posts, "posting", foundBefore = 0, clock)
+        val comments = readList(runId, s, s.comments, "comment", foundBefore = posts.size, clock)
+        // 받은 방명록은 달력에만 있어 빠른 리캡 것을 그대로 쓴다(달력을 못 받았으면 모름).
+        val recap = buildMyRecap(posts, comments, s.from, s.to).copy(guestbook = s.quick?.guestbook)
+        val images = dcconImages(runId, s, recap)
+        cleaner.appLog(LOG_TAG, "리캡 완료 · 글 ${recap.posts} · 댓글 ${recap.comments}")
+        finish(runId, s, MyRecapState.Done(s.userId, recap, runId, dcconImages = images, afterQuick = s.quick != null))
+    }
+
+    /** 자세한 리캡이 끝나면 읽은 줄 전부를 들고 있을 까닭이 없어 읽기 진행을 버린다(새로 만들면 처음부터). */
+    @Synchronized private fun finish(runId: Int, s: Session, done: MyRecapState.Done) {
+        if (runId != run) return
+        // 빠른 리캡 화면([Session.view])은 같은 실행 번호라, 새 번호로 바꿔 화면이 새 카드부터 다시 그려지게 한다(실행은 여기서 끝난다).
+        _state.value = done.copy(run = ++run)
+        if (session === s) session = null
+    }
+
+    private suspend fun fail(runId: Int, s: Session, e: Throwable) {
+        val stop = e as? RecapStop
+        val where = when (s.stage) {
+            "글 목록" -> "글 목록 ${s.posts.page}쪽"
+            "댓글 목록" -> "댓글 목록 ${s.comments.page}쪽"
+            else -> s.stage
+        }
+        // 아이디·주소가 든 예외 글은 남기지 않고 종류만.
+        runCatching { s.cleaner.appLog(LOG_TAG, "리캡 멈춤 · $where · ${stop?.reason ?: e.javaClass.simpleName}") }
+        // 목록을 못 받았으면 로그인이 풀렸는지 한 번 확인해 알맞은 말과 버튼을 고른다(막혔으면 더 두드리지 않는다).
+        // 갤로그가 로그인 안 된 화면으로 왔는데 비공개가 아니면 그것만으로 로그인이 풀린 것이다.
+        val sessionGone = stop != null && !stop.blocked && runCatching { s.cleaner.checkLoginSession() }.getOrNull() == false
+        val expired = sessionGone || (stop?.loggedOut == true && !stop.privateGallog)
+        val message = when {
+            expired -> "로그인이 풀려 갤로그를 읽을 수 없어요. 다시 로그인하면 바로 만들 수 있어요"
+            stop?.privateGallog == true -> "갤로그가 비공개라 읽을 수 없어요. 갤로그 설정에서 공개로 바꾼 뒤 다시 시도해 주세요"
+            stop?.blocked == true -> "디시가 잠시 요청을 막았어요. 한참 뒤에 이어서 다시 시도해 주세요"
+            stop != null -> "디시가 응답하지 않아 멈췄어요. 읽은 데까지는 남겨 뒀어요"
+            else -> "리캡을 만들다 문제가 생겼어요. 읽은 데까지는 남겨 뒀어요"
+        }
+        set(runId, MyRecapState.Failed(s.userId, message, loginExpired = expired, canResume = !expired, quick = s.quick))
+    }
+
+    /**
+     * 이 기기의 삭제·방명록, 또는 이 계정의 초고속 작업이 끝날 때까지(서버가 지우는 중인 글이 숫자에 섞이지 않게). 기다렸으면 true.
+     * 기다리는 동안은 PC 잠자기 막기를 놓는다(캡챠를 기다리는 삭제 등은 그 작업이 알아서 잡는다).
+     */
+    private suspend fun awaitIdle(s: Session, onWait: () -> Unit): Boolean {
+        val busy = combine(GallogWork.busy, fastBusy) { device, fast -> device || fast }
+        if (!busy.first()) return false
+        onWait()
+        s.awake?.pause()
+        try {
+            busy.first { !it }
+        } finally {
+            s.awake?.resume()
+        }
+        return true
+    }
+
+    /** 달력을 한 달씩(기간의 첫 달~끝 달) 읽는다. 못 받으면 null(목록 읽기로 넘어간다), 막혔으면(403) [RecapStop]. */
+    private suspend fun readCalendar(runId: Int, s: Session): Map<LocalDate, RecapDay>? {
+        val months = s.from.monthValue..s.to.monthValue
+        val total = months.count()
+        val days = HashMap<LocalDate, RecapDay>()
+        for ((index, month) in months.withIndex()) {
+            val last = MyRecapState.Loading(s.userId, posts = true, reached = null, found = days.values.sumOf { it.total },
+                calendar = index to total, etaSeconds = Math.round((total - index) * SECONDS_PER_PAGE))
+            set(runId, last)
+            var attempt = 0
+            while (true) {
+                delay(if (attempt == 0) pageDelayMillis else calendarRetryDelays[attempt - 1])
+                if (awaitIdle(s) { set(runId, last.copy(waiting = true, etaSeconds = null)) }) set(runId, last)
+                if (!s.cleaner.getUserId().equals(s.userId, ignoreCase = true)) throw RecapStop("계정 바뀜")
+                val reply = s.cleaner.gallogCalendar(s.from.year, month)
+                val parsed = reply.html?.let { parseRecapCalendar(it, s.from.year, month) }
+                if (parsed != null) {
+                    days += parsed
+                    break
+                }
+                val reason = reply.failure ?: "읽을 수 없음"
+                s.cleaner.appLog(LOG_TAG, "달력 ${month}월 못 받음 · $reason")
+                if (reply.blocked) throw RecapStop(reason, blocked = true)
+                if (attempt >= calendarRetryDelays.size) return null
+                attempt++
+            }
+        }
+        return days
+    }
+
+    private suspend fun readList(runId: Int, s: Session, cursor: RecapCursor, type: String, foundBefore: Int, clock: EtaClock): List<RecapEntry> {
         val posts = type == "posting"
-        var last = MyRecapState.Loading(userId, posts, reached = null, found = foundBefore, postWeight = weight)
+        s.stage = if (posts) "글 목록" else "댓글 목록"
+        var last = MyRecapState.Loading(s.userId, posts, reached = cursor.oldest, found = foundBefore + cursor.entries.size,
+            postWeight = s.postWeight, expected = s.quick?.total, quick = s.quick, view = s.view)
         set(runId, last)
         // 기다린 시간이 속도에 섞이지 않게 기다린 뒤엔 처음부터 잰다.
         var waits = 0
         return readRecapEntries(
-            from,
-            to,
+            s.from, s.to, cursor,
             fetch = { page ->
                 // 로그인이 풀려 세션이 비었거나 다른 계정으로 바뀌었으면 더 읽지 않는다(빈 아이디 주소·남의 갤로그를 읽지 않게).
-                if (!cleaner.getUserId().equals(userId, ignoreCase = true)) throw RecapLoadException("account changed")
-                cleaner.getPostList("", type, page, cachePostData = false)
+                if (!s.cleaner.getUserId().equals(s.userId, ignoreCase = true)) throw RecapStop("계정 바뀜")
+                s.cleaner.readGallogList("", type, page, cachePostData = false)
             },
             awaitIdle = {
-                // 이 기기의 삭제·방명록, 또는 이 계정의 초고속 작업(서버가 지우는 중인 글이 숫자에 섞이지 않게).
-                val busy = combine(GallogWork.busy, fastBusy) { device, fast -> device || fast }
-                if (busy.first()) {
-                    set(runId, last.copy(waiting = true, etaSeconds = null))
-                    busy.first { !it }
+                if (awaitIdle(s) { set(runId, last.copy(waiting = true, etaSeconds = null)) }) {
+                    waits++
+                    set(runId, last)
+                }
+            },
+            pageDelayMillis = pageDelayMillis,
+            retryDelays = retryDelays,
+            onRetry = { attempt, reason ->
+                if (attempt != null) {
+                    s.cleaner.appLog(LOG_TAG, "${if (posts) "글" else "댓글"} 목록 ${cursor.page}쪽 못 받음 · $reason · ${attempt}번째 다시 받기 전")
+                    set(runId, last.copy(retrying = true, etaSeconds = null))
+                } else {
                     waits++
                     set(runId, last)
                 }
             },
             onPage = { _, oldest, found ->
-                val next = MyRecapState.Loading(userId, posts, oldest, foundBefore + found, postWeight = weight)
-                last = next.copy(etaSeconds = oldest?.let { clock.estimate(waits, recapProgress(next, from, to)) })
+                val next = last.copy(reached = oldest, found = foundBefore + found)
+                last = next.copy(etaSeconds = oldest?.let { clock.estimate(waits, recapProgress(next, s.from, s.to)) })
                 set(runId, last)
-            }
+            },
+            listMark = listMark::get,
+            expectedRows = s.quick?.let { if (posts) it.posts else it.comments }
         )
     }
 
-    /** 만들던 것을 멈추고 처음으로. */
+    /** 많이 쓴 디시콘 그림(3위까지)을 받는다. 못 받은 것은 빠지고, 1위를 못 받으면 화면이 그 카드를 뺀다. */
+    private suspend fun dcconImages(runId: Int, s: Session, recap: MyRecap): Map<String, ByteArray> {
+        val images = HashMap<String, ByteArray>()
+        val loading = _state.value as? MyRecapState.Loading
+        for ((url, _) in recap.topDccons) {
+            val path = dcconPath(url) ?: continue
+            delay(pageDelayMillis)
+            if (loading != null && awaitIdle(s) { set(runId, loading.copy(waiting = true, etaSeconds = null)) }) set(runId, loading)
+            s.cleaner.dcconImage(path)?.let { images[url] = it }
+        }
+        return images
+    }
+
+    /** 만들던 것을 멈추고 처음으로(읽은 것도 버린다). */
     @Synchronized
     fun cancel() {
+        drop()
+        _state.value = MyRecapState.Idle
+    }
+
+    /**
+     * 도는 실행과 읽기 진행을 버린다(상태는 부르는 쪽이 정한다). [job]은 비우지 않는다: 다음 실행이 그것을 끝까지 기다린 뒤
+     * 첫 요청을 보내, 이미 나간 갤로그 요청과 새 달력 요청이 겹치지 않는다(디시 요청은 한 번에 하나, 0.9초 간격).
+     */
+    private fun drop() {
         run++
         job?.cancel()
-        job = null
-        _state.value = MyRecapState.Idle
+        session = null
     }
 
     /** 로그아웃할 때 결과까지 지운다. */
@@ -256,11 +567,30 @@ object MyRecapRunner {
     internal fun setStateForTest(state: MyRecapState) { run++; _state.value = state }
 }
 
+/** 한 번의 리캡 실행이 잡는 PC 잠자기 막기. 다른 작업을 기다리는 동안은 [pause]로 놓고 [resume]으로 다시 잡는다. */
+internal class AwakeHold {
+    private var hold: AutoCloseable? = KeepAwake.hold()
+
+    @Synchronized fun pause() {
+        hold?.close()
+        hold = null
+    }
+
+    @Synchronized fun resume() {
+        if (hold == null) hold = KeepAwake.hold()
+    }
+
+    @Synchronized fun close() = pause()
+}
+
 /**
- * 진행 막대(0~1): 글 목록이 앞 [MyRecapState.Loading.postWeight]만큼, 댓글 목록이 나머지.
- * 각 목록 안에서는 [to]부터 [from]까지 내려온 만큼([to] 뒤 줄은 아직 0).
+ * 진행 막대(0~1). 달력을 읽는 중이면 읽은 달 ÷ 모든 달. 달력으로 기간 안 글·댓글 수([MyRecapState.Loading.expected])를 알면
+ * 읽은 줄 ÷ 그 수(활동이 몰린 사람도 고르게 간다, 다 읽기 전엔 99%까지).
+ * 모르면 날짜로: 글 목록이 앞 [MyRecapState.Loading.postWeight]만큼, 댓글 목록이 나머지, 각 목록 안에서는 [to]부터 [from]까지 내려온 만큼.
  */
 internal fun recapProgress(state: MyRecapState.Loading, from: LocalDate, to: LocalDate): Float {
+    state.calendar?.let { (done, total) -> return if (total <= 0) 0f else done.toFloat() / total }
+    state.expected?.takeIf { it > 0 }?.let { return (state.found.toFloat() / it).coerceIn(0f, 0.99f) }
     val span = ChronoUnit.DAYS.between(from, to).coerceAtLeast(1)
     val within = state.reached?.let { ChronoUnit.DAYS.between(it, to).toFloat() / span }?.coerceIn(0f, 1f) ?: 0f
     val w = state.postWeight

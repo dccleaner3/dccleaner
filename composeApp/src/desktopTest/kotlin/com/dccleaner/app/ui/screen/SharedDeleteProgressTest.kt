@@ -16,12 +16,6 @@ class SharedDeleteProgressTest {
     }
 
     @Test
-    fun addsBackWhatEarlierRunsDeleted() {
-        // 이어 하기: 로그인 때 수(300)에 앞 실행이 지운 100이 빠져 있다.
-        assertEquals(0.5f, sharedDeleteProgress(DeleteItemCounts(deleted = 200, deletedThisRun = 100), totals, "posting", engine = 0f))
-    }
-
-    @Test
     fun fallsBackToEngineWhenTheTypeIsUnknown() {
         assertEquals(0.4f, sharedDeleteProgress(DeleteItemCounts(deleted = 10), mapOf("posting" to 300), "comment", engine = 0.4f))
         assertEquals(0.4f, sharedDeleteProgress(DeleteItemCounts(deleted = 10), emptyMap(), "posting", engine = 0.4f))

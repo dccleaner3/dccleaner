@@ -145,4 +145,4 @@ fun RestrictedPostDialog(
 }
 
 /** 한국어 어절 중간에서 줄이 바뀌지 않게 글자 사이에 WORD JOINER를 넣는다(CSS keep-all과 같은 효과). */
-internal fun String.keepWords(): String = split(' ').joinToString(" ") { it.toList().joinToString("\u2060") }
+fun String.keepWords(): String = split(' ').joinToString(" ") { it.toList().joinToString("\u2060") }

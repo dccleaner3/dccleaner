@@ -27,6 +27,15 @@ class GalleryRankingTextTest {
     }
 
     @Test
+    fun yearTitleAlwaysNamesTheYear() {
+        val thisYear = LocalDate.now(KST).year
+        fun title(year: Int) = weekResult.copy(period = RankingPeriod.YEAR,
+            dates = LocalDate.of(year, 1, 1)..LocalDate.of(year, 12, 31)).title()
+        assertEquals("${thisYear}년 연간 갤창 리스트", title(thisYear))
+        assertEquals("${thisYear - 1}년 연간 갤창 리스트", title(thisYear - 1))
+    }
+
+    @Test
     fun countingRulesShowOnlyWhatAppliesToThisResult() {
         fun titles(result: GalleryRankingResult) = result.countingRules().flatMap { (_, rules) -> rules.map { it.first } }
         val full = titles(weekResult)
@@ -99,25 +108,63 @@ class GalleryRankingTextTest {
     }
 
     @Test
-    fun etaWaitsForStableProgressAndRestartsPerStage() {
+    fun recapEtaWaitsForStableProgressAndRestartsPerKey() {
         var now = 0L
         val clock = EtaClock { now }
-        // 실제 순서대로: 글 단계를 열며 빈 진행(0)을 먼저 알린다. 이건 기준이 되면 안 된다.
-        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS)))
-        now = 3_000_000_000L
-        // 오늘이 낀 기간: 첫 장부터 아직 오지 않은 시간만큼 50%에서 시작한다. 그 앞선 만큼은 속도로 치지 않는다.
-        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS, listFraction = 0.5f, reachedDate = day)))
-        now = 13_000_000_000L
-        assertEquals(40L, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS, listFraction = 0.6f, reachedDate = day))) // 10초에 10% → 40% 남음 40초
-        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS, seeking = true)))
+        // 오늘이 낀 기간: 첫 장부터 50%에서 시작한다. 그 앞선 만큼은 속도로 치지 않는다.
+        assertEquals(null, clock.estimate("posts", 0.5f))
+        now = 10_000_000_000L
+        assertEquals(40L, clock.estimate("posts", 0.6f)) // 10초에 10% → 40% 남음 40초
         now = 20_000_000_000L
-        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 0, commentRequestsTotal = 100)))
-        now = 30_000_000_000L
-        assertEquals(10L, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 50, commentRequestsTotal = 100)))
+        assertEquals(null, clock.estimate("comments", 0.5f)) // 열쇠가 바뀌면 처음부터
         assertEquals("곧 끝나요", formatEta(10))
         assertEquals("약 2분 남았어요", formatEta(61))
         assertEquals("약 1시간 남았어요", formatEta(3600))
         assertEquals("약 1시간 5분 남았어요", formatEta(3900))
+        assertEquals("다 끝나기까지 약 1시간 5분", formatTotalEta(3900))
+        assertEquals("곧 다 끝나요", formatTotalEta(10))
+        assertEquals(null, formatTotalEta(null))
+    }
+
+    private fun posts(fraction: Float, pages: Int, done: Int, total: Int) = CrawlProgress(CrawlProgress.Stage.POSTS,
+        listFraction = fraction, commentRequestsDone = done, commentRequestsTotal = total, reachedDate = day, listPages = pages)
+
+    @Test
+    fun totalEtaTakesTheLaterOfListAndComments() {
+        var now = 0L
+        val clock = TotalEtaClock { now }
+        // 시작 직후 빈 진행·시작 페이지 찾기는 기준이 되지 않는다.
+        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS)))
+        assertEquals(null, clock.estimate(CrawlProgress(CrawlProgress.Stage.POSTS, seeking = true)))
+        now = 3_000_000_000L
+        // 첫 장(오늘이 낀 기간이라 50%에서 시작). 여기서부터 잰다.
+        assertEquals(null, clock.estimate(posts(0.5f, 1, 0, 100)))
+        now = 7_000_000_000L
+        assertEquals(null, clock.estimate(posts(0.6f, 4, 50, 400))) // 5초 전이면 계산 중
+        now = 13_000_000_000L
+        assertEquals(null, clock.estimate(posts(0.6f, 3, 50, 400))) // 2쪽밖에 안 읽었으면 계산 중
+        // 10초에 10%·3쪽 → 목록은 40초 남고 12쪽 남음. 쪽당 댓글 100쪽 → 앞으로 1,200 + 안 받은 200 = 1,400쪽, 초당 20쪽 → 70초.
+        assertEquals(70L, clock.estimate(posts(0.6f, 4, 200, 400)))
+        // 댓글이 목록을 따라잡고 있으면(안 받은 게 없고 쪽당 댓글이 적으면) 목록이 늦게 끝난다: 쪽당 25쪽 × 12 = 300쪽, 초당 10쪽 → 30초 < 40초.
+        assertEquals(40L, clock.estimate(posts(0.6f, 4, 100, 100)))
+        // 댓글이 하나도 없는 갤러리도 목록 시간으로 나온다.
+        assertEquals(40L, clock.estimate(posts(0.6f, 4, 0, 0)))
+    }
+
+    @Test
+    fun totalEtaCarriesIntoRemainingCommentsStage() {
+        var now = 0L
+        val clock = TotalEtaClock { now }
+        clock.estimate(posts(0.1f, 1, 0, 100))
+        now = 20_000_000_000L
+        // 목록이 끝나도 기준을 이어서 바로 나온다(계산 중으로 돌아가지 않는다): 20초에 400쪽 → 초당 20쪽, 남은 600쪽 → 30초.
+        assertEquals(30L, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 400, commentRequestsTotal = 1000)))
+        now = 25_000_000_000L
+        assertEquals(25L, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 500, commentRequestsTotal = 1000)))
+        // 10초가 지나면 3단계에서 잰 속도(일꾼이 늘어 빠름)로: 10초에 300쪽 → 초당 30쪽, 남은 300쪽 → 10초.
+        now = 30_000_000_000L
+        assertEquals(10L, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 700, commentRequestsTotal = 1000)))
+        assertEquals(0L, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 1000, commentRequestsTotal = 1000)))
     }
 
     @Test
@@ -138,6 +185,10 @@ class GalleryRankingTextTest {
         assertEquals("0.6개", weekResult.metricValue(chulsoo, RankingSort.POST, perDay = true))
         assertEquals("4개", weekResult.metricValue(chulsoo, RankingSort.POST, perDay = false))
         assertEquals("0개", weekResult.metricValue(chulsoo, RankingSort.COMMENT, perDay = true))
+        // 1년 글 4개(하루 약 0.01개)는 0개로 반올림하지 않는다. 진짜 0은 그대로 0개.
+        val year = weekResult.copy(period = RankingPeriod.YEAR, dates = LocalDate.of(2025, 1, 1)..LocalDate.of(2025, 12, 31))
+        assertEquals("0.1개 미만", year.metricValue(chulsoo, RankingSort.POST, perDay = true))
+        assertEquals("0개", year.metricValue(chulsoo, RankingSort.COMMENT, perDay = true))
     }
 
     @Test

@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.dccleaner.app.ranking.collectAsProgressNotification
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -31,7 +33,10 @@ import java.time.LocalDate
 class MyRecapService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watch: Job? = null
+    private var wakeWatch: Job? = null
     private var lastStartId = 0
+    /** 읽는 동안 폰이 잠들어 요청이 멈추지 않게 잡는다(삭제 서비스와 같은 PARTIAL). 끝·취소·실패(서비스가 내려갈 때) 놓는다. */
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,6 +64,13 @@ class MyRecapService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        holdWakeLock(MyRecapRunner.state.value)
+        // 다른 작업(캡챠를 기다리는 삭제 등)이 끝나길 기다리는 동안은 놓고, 다시 읽기 시작하면 잡는다. 그 작업은 자기 서비스가 깨워 둔다.
+        if (wakeWatch == null) wakeWatch = scope.launch {
+            MyRecapRunner.state.map { it is MyRecapState.Loading && it.waiting }.distinctUntilChanged().collect { waiting ->
+                if (waiting) releaseWakeLock() else holdWakeLock(MyRecapRunner.state.value)
+            }
+        }
         if (watch == null) watch = scope.launch {
             // 값이 바뀔 때만·2초 간격으로 그리고, 글→댓글·기다림처럼 상태가 바뀌거나 끝나면 바로(갤창랭킹과 같은 규칙).
             MyRecapRunner.state
@@ -72,6 +84,7 @@ class MyRecapService : Service() {
                     if (!ScreenInView.showing(NoticeScreen.RECAP)) (value as? MyRecapState)?.let(::recapResultNotice)?.let { (title, text) ->
                         manager.notify(RESULT_ID, resultNotification(title, text))
                     }
+                    releaseWakeLock()
                     ServiceCompat.stopForeground(this@MyRecapService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     // 끝난 뒤 곧바로 다시 시작했다면 새 시작은 멈추지 않는다.
                     stopSelf(lastStartId)
@@ -82,13 +95,36 @@ class MyRecapService : Service() {
 
     /** 안드로이드 15+: dataSync 시간 한도를 다 쓰면 불린다. 바로 내려간다(읽기는 앱이 켜져 있는 동안 계속된다). */
     override fun onTimeout(startId: Int, fgsType: Int) {
+        releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * 시간 제한: 남은 목록을 다 읽을 어림 시간의 2배 + 다시 받기 기다림(약 4분) + 10분, 15분~4시간.
+     * 어림을 모르면(빠른 리캡 달력·달력을 못 받아 바로 목록) 4시간. 다시 시작하면(자세히 보기·이어서) 그때부터 다시 잰다.
+     */
+    private fun holdWakeLock(state: MyRecapState) {
+        val loading = state as? MyRecapState.Loading ?: return
+        val estimate = loading.expected?.let { recapEstimateSeconds((it - loading.found).coerceAtLeast(0), 0) }
+        val limit = estimate?.let { (it * 2 + 4 * 60 + 10 * 60) * 1_000L }?.coerceIn(WAKE_MIN_MILLIS, WAKE_MAX_MILLIS) ?: WAKE_MAX_MILLIS
+        runCatching {
+            val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DcCleaner::MyRecapWakeLock")
+                .apply { setReferenceCounted(false) }
+                .also { wakeLock = it }
+            lock.acquire(limit)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
     }
 
     private fun progressNotification(notice: RecapNotice) = builder(CHANNEL, notice.title, notice.text)
@@ -126,6 +162,8 @@ class MyRecapService : Service() {
         /** 앱의 알림 번호(1~11, 10,000+)·갤창랭킹(4,301·4,302)과 겹치지 않게. */
         private const val PROGRESS_ID = 4_311
         private const val RESULT_ID = 4_312
+        private const val WAKE_MIN_MILLIS = 15 * 60 * 1_000L
+        private const val WAKE_MAX_MILLIS = 4 * 60 * 60 * 1_000L
 
         /** 리캡 화면을 열면 이미 와 있던 완성·실패 알림을 지운다. */
         fun cancelResultNotification(context: Context) =

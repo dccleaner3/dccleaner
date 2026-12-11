@@ -14,6 +14,7 @@ import java.awt.Dimension
 import org.jetbrains.skia.Image
 import java.awt.event.WindowEvent
 import java.awt.event.WindowAdapter
+import com.dccleaner.app.runtime.KeepAwake
 import com.dccleaner.app.runtime.ScreenInView
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +37,8 @@ fun main(args: Array<String>) {
         if (!DesktopSingleInstanceLock.signalRunningInstance()) System.err.println("DCCleaner Mobile is already running.")
         return
     }
+    // 삭제·리캡·갤창랭킹이 도는 동안 PC가 잠들지 않게 한다.
+    KeepAwake.platform = ::desktopKeepAwake
     // 두 번째 실행이 보낸 "앞으로" 요청. 창이 뜨기 전에 와도 잃지 않게 횟수로 센다.
     val activations = MutableStateFlow(0)
     instanceLock.listenForActivation { activations.update { it + 1 } }

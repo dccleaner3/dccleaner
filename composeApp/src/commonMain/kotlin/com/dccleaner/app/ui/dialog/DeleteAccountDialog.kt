@@ -17,7 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-/** 되돌릴 수 없는 일이라 작업 기록 지우기 창([DeleteTaskRecordDialog])과 같은 모양(경고 아이콘·빨간 버튼)으로 둔다. */
+/** 되돌릴 수 없는 일이라 경고 아이콘·빨간 버튼으로 둔다. */
 @Composable
 fun DeleteAccountDialog(
     uiColors: UiColors,

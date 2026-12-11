@@ -117,7 +117,7 @@ import com.dccleaner.app.ranking.dateLabel
 import com.dccleaner.app.ranking.countingRules
 import com.dccleaner.app.ranking.formatDate
 import com.dccleaner.app.ranking.minPostsNote
-import com.dccleaner.app.ranking.formatEta
+import com.dccleaner.app.ranking.formatTotalEta
 import com.dccleaner.app.ranking.isSingleDay
 import com.dccleaner.app.ranking.toText
 import com.dccleaner.app.ranking.withShownRanks
@@ -142,6 +142,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import com.dccleaner.app.ui.shared.PinnedBottomBar
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.graphics.Brush
@@ -161,6 +162,8 @@ internal interface RankingPlatform {
     /** 내 디시 리캡을 읽기 시작한 직후. 안드로이드는 앱을 내려도 끝까지 읽도록 포그라운드 서비스를 띄운다. */
     fun onRecapStarted() {}
     val keepsRunningInBackground: String
+    /** 리캡 채우기 진행 줄 끝에 붙는 짧은 말(PC는 창을 닫으면 멈춘다). */
+    val recapKeepsRunning: String get() = "앱을 닫으면 멈춰요"
     /** [write]가 쓰는 대로 [name] 파일에 저장하고, 어디에 저장했는지 사용자에게 보여 줄 문구를 돌려준다. 실패하면 반쯤 쓴 파일을 남기지 않는다. */
     /** [folder]는 PC에서 내려받기 폴더 안의 저장 폴더 이름(안드로이드는 늘 사진 앱의 '디시클리너' 앨범). */
     suspend fun saveImage(name: String, folder: String = RANKING_SAVE_FOLDER, write: (OutputStream) -> Unit): String
@@ -302,7 +305,7 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: ((List<Str
         SectionLabel("기간", uiColors)
         RankingCard(uiColors) {
             ChoiceRow(RankingPeriod.entries, period, { it.label }, uiColors) { option ->
-                // 단위를 바꾸면 그 단위의 기본값(어제·지난주·지난달)으로 맞춘다.
+                // 단위를 바꾸면 그 단위의 기본값(어제·지난주·지난달·12월이면 올해, 아니면 지난해)으로 맞춘다.
                 period = option
                 anchor = option.defaultAnchor(today)
             }
@@ -312,7 +315,7 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: ((List<Str
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { anchor = period.shift(anchor, -1) }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "이전 ${period.label}")
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "이전 ${period.unit}")
                 }
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
@@ -323,13 +326,15 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: ((List<Str
                     Text(rangeTitle(period, range, today), style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                     rangeDetail(period, range)?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center)
+                        // 큰 글씨에서 '(목)'만 다음 줄로 넘어가지 않게 날짜 하나는 한 줄에 두고 '~' 뒤에서만 바꾼다.
+                        Text(it.split(" ~ ").joinToString(" ~ ") { date -> date.toList().joinToString("\u2060") },
+                            style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center)
                     }
                 }
                 // 오늘이 낀 단위까지만 앞으로 갈 수 있다.
                 val canGoNext = !period.range(period.shift(anchor, 1), today).start.isAfter(today)
                 IconButton(onClick = { anchor = period.shift(anchor, 1) }, enabled = canGoNext) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "다음 ${period.label}")
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "다음 ${period.unit}")
                 }
             }
             if (period == RankingPeriod.DAY) TextButton(onClick = { showDatePicker = true }) {
@@ -361,8 +366,8 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: ((List<Str
     }
 }
 
-/** 기간 단위별 큰 제목: "10월 17일 (토)", "10월 둘째 주", "2026년 9월". */
-private fun rangeTitle(period: RankingPeriod, range: ClosedRange<LocalDate>, today: LocalDate): String = when (period) {
+/** 기간 단위별 큰 제목: "10월 17일 (토)", "10월 둘째 주", "2026년 9월", "2026년 · 올해". */
+internal fun rangeTitle(period: RankingPeriod, range: ClosedRange<LocalDate>, today: LocalDate): String = when (period) {
     RankingPeriod.DAY -> {
         val weekday = range.start.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.KOREAN)
         val relative = when (range.start) { today -> " · 오늘"; today.minusDays(1) -> " · 어제"; else -> "" }
@@ -375,14 +380,15 @@ private fun rangeTitle(period: RankingPeriod, range: ClosedRange<LocalDate>, tod
     }
     RankingPeriod.MONTH -> "${range.start.year}년 ${range.start.monthValue}월" +
         if (range.start.withDayOfMonth(1) == today.withDayOfMonth(1)) " · 이번 달" else ""
+    RankingPeriod.YEAR -> "${range.start.year}년" + if (range.start.year == today.year) " · 올해" else ""
 }
 
 /** 실제로 세는 날짜. 하루는 날짜가 제목에 있으니 없다. */
-private fun rangeDetail(period: RankingPeriod, range: ClosedRange<LocalDate>): String? =
+internal fun rangeDetail(period: RankingPeriod, range: ClosedRange<LocalDate>): String? =
     if (period == RankingPeriod.DAY) null
     else "${formatDate(range.start)} (${weekday(range.start)}) ~ ${formatDate(range.endInclusive)} (${weekday(range.endInclusive)})"
 
-/** 진행 중에 보여 줄 기간: "2023년 11월 15일 (수)", "4월 7일 ~ 4월 13일 · 주". */
+/** 진행 중에 보여 줄 기간: "2023년 11월 15일 (수)", "4월 7일 ~ 4월 13일 · 주간". */
 private fun requestDates(request: GalleryRankingRequest): String {
     val today = LocalDate.now(KST)
     val (start, end) = request.dates.start to request.dates.endInclusive
@@ -421,9 +427,11 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
     val canSkip = progress.stage == CrawlProgress.Stage.COMMENTS && !skipping && !commentsDone
     val (title, detail, fraction) = if (skipping) Triple("글로만 순위를 만들고 있어요", "결과를 정리하고 있어요", null) else when (progress.stage) {
         CrawlProgress.Stage.RESOLVING -> Triple("갤러리를 확인하고 있어요", "", null)
+        // 글 목록을 읽는 동안 이미 읽은 글의 댓글도 함께 받는다. 막대·남은 시간은 목록 기준이고, 댓글은 다음 단계에서 이어서 센다.
         CrawlProgress.Stage.POSTS -> if (progress.seeking) Triple("시작 날짜가 있는 페이지를 찾고 있어요", "", null) else Triple(
-            "글을 모으고 있어요",
-            progress.reachedDate?.let { "확인한 글 ${"%,d".format(progress.posts)}개 · ${formatDate(it)}까지 내려왔어요" }.orEmpty(),
+            "글과 댓글을 모으고 있어요",
+            // 글자 1.3배 폰 폭에서도 한 줄에 들도록 짧게, 3/3의 "글 N개의 댓글 N% 확인"과 같은 꼴로.
+            progress.reachedDate?.let { "글 ${"%,d".format(progress.posts)}개 · ${formatDate(it)}까지 확인" }.orEmpty(),
             progress.listFraction
         )
         CrawlProgress.Stage.COMMENTS -> {
@@ -431,7 +439,8 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
                 else progress.commentRequestsDone.toFloat() / progress.commentRequestsTotal
             // 댓글을 다 받은 뒤엔 닉 아이콘 받기 같은 마무리만 남았다. 꽉 찬 막대는 멈춘 것처럼 보여 움직이는 막대로 둔다.
             if (commentsDone) Triple("마무리하고 있어요", "글 ${"%,d".format(progress.posts)}개의 댓글을 다 확인했어요", null)
-            else Triple("댓글을 모으고 있어요",
+            // 앞 단계에서 받아 둔 만큼 막대가 이미 차 있으니 '남은'으로 이어짐을 알린다.
+            else Triple("남은 댓글을 모으고 있어요",
                 "글 ${"%,d".format(progress.posts)}개의 댓글 ${(fraction * 100).toInt()}% 확인", fraction)
         }
     }
@@ -445,13 +454,13 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
         // 세부 줄·남은 시간 줄은 비어 있어도 한 줄씩 자리를 둔다. 늦게 나타나거나 숫자가 늘며 줄이 바뀌어도 아래 버튼이 밀리지 않는다.
         Text(detail, style = MaterialTheme.typography.bodySmall.tabularNums, color = uiColors.textSecondary,
             maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-        // 글·댓글을 모을 때만 이 단계가 끝날 때까지 남은 시간을 어림해 보여 준다. 처음 몇 초는 흔들려 계산 중으로 둔다.
+        // 글·댓글을 모을 때만 남은 시간을 어림해 보여 준다. 처음 몇 초는 흔들려 계산 중으로 둔다.
         // 아직 어림 전이면 숫자처럼 눈에 띄지 않게 회색으로 둔다.
-        // 전체가 아니라 이 단계의 남은 시간이다. 제목이 이미 단계를 말하니 '이 단계'로만 짚는다.
+        // 글과 댓글을 함께 모으니 단계가 아니라 다 끝나기까지의 시간이다(2단계 시간만 보고 그때 끝난다고 여기지 않게). 3단계도 같은 기준.
         val measuring = !skipping && !commentsDone && (progress.stage == CrawlProgress.Stage.COMMENTS ||
             progress.stage == CrawlProgress.Stage.POSTS && !progress.seeking)
-        val eta = formatEta(progress.etaSeconds)
-        Text(if (!measuring) "" else eta?.let { "이 단계 $it" } ?: "남은 시간 계산 중…", style = MaterialTheme.typography.bodySmall.tabularNums,
+        val eta = formatTotalEta(progress.etaSeconds)
+        Text(if (!measuring) "" else eta ?: "남은 시간 계산 중…", style = MaterialTheme.typography.bodySmall.tabularNums,
             color = if (eta != null) uiColors.primary else uiColors.textSecondary,
             fontWeight = if (eta != null) FontWeight.Bold else null,
             maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
@@ -471,7 +480,7 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
             Text("단계 $stepLabel", style = MaterialTheme.typography.labelMedium, color = uiColors.textSecondary)
         }
         Spacer(Modifier.size(8.dp))
-        Text(background, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+        Text(background.keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
         // 댓글은 글보다 훨씬 오래 걸려, 기다리기 싫으면 글로만 순위를 만들 수 있다. 모은 댓글은 버려지니 한 번 묻는다.
         var confirmSkip by remember { mutableStateOf(false) }
         // 기다리는 대신 고를 수 있는 길이라 취소(회색 테두리)와 구분되게 옅은 파랑으로 둔다.
@@ -481,21 +490,30 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary.copy(alpha = 0.12f), contentColor = uiColors.primary)
         ) { Text("댓글 건너뛰고 글로만 만들기", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        // 얻는 것(덜 기다리는 시간)과 잃는 것(댓글로 세는 값)을 보여 준다. 남는 것은 버튼("글로만 만들기")이 이미 말한다.
+        // 1분 안쪽이면 얻는 게 없으니 곧 끝난다고 알리고 "계속 모으기"를 주 버튼으로 둔다.
+        val soon = progress.etaSeconds?.let { it < 60 } == true
         if (confirmSkip && canSkip) AlertDialog(
             onDismissRequest = { confirmSkip = false },
             title = { Text("댓글을 건너뛸까요?") },
-            // 얻는 것(덜 기다리는 시간)과 잃는 것(댓글로 세는 값)을 함께 보여 준다. 1분 안쪽이면 얻는 게 없어 앞 문장을 뺀다.
             text = {
-                val saved = formatEta(progress.etaSeconds)?.takeIf { it.endsWith(" 남았어요") }?.removeSuffix(" 남았어요")
-                Text((saved?.let { "$it 덜 기다려요.\n" } ?: "") +
-                    "글 목록으로 세는 순위·인기글·키워드는 남고,\n댓글 수와 댓글로 세는 순위(시간·댓글·디시콘 등)는 빠져요.")
+                val lead = formatTotalEta(progress.etaSeconds)?.let { eta ->
+                    if (eta.startsWith("다 끝나기까지 ")) "${eta.removePrefix("다 끝나기까지 ")} 덜 기다려요.\n" else "$eta.\n"
+                }.orEmpty()
+                // 낱말 단위로 접되 '·' 뒤에서는 접을 수 있게 한다(큰 글자에서 '디시/콘'처럼 끊기지 않고, 긴 나열이 한 덩이로 밀리지 않게).
+                Text((lead + "댓글 수와 댓글로 세는 순위(활동시간·댓글·디시콘 등)는 빠져요.")
+                    .keepWords().replace("·\u2060", "·\u200B"))
             },
             confirmButton = {
-                Button(onClick = { confirmSkip = false; GalleryRankingRunner.skipComments() }, shape = RoundedCornerShape(12.dp),
+                val skip = { confirmSkip = false; GalleryRankingRunner.skipComments() }
+                if (soon) TextButton(onClick = skip) { Text("건너뛰기", color = uiColors.primary) }
+                else Button(onClick = skip, shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)) { Text("건너뛰기") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmSkip = false }) { Text("계속 모으기", color = uiColors.primary) }
+                if (soon) Button(onClick = { confirmSkip = false }, shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)) { Text("계속 모으기") }
+                else TextButton(onClick = { confirmSkip = false }) { Text("계속 모으기", color = uiColors.primary) }
             }
         )
         // 오래 걸린 수집을 실수로 날리지 않게 한 번 더 묻는다. 그사이 끝나면 이 카드와 함께 창도 닫힌다.
@@ -541,7 +559,7 @@ private fun ErrorCard(uiColors: UiColors, message: String, onRetry: () -> Unit) 
 private enum class ResultView(val label: String) { IMAGE("이미지"), TEXT("텍스트") }
 
 /** 결과 화면에서 아래에서 올라오는 옵션 시트. */
-private enum class ResultSheet { SORTS, DECOR, RULES }
+private enum class ResultSheet { SORTS, EXTRAS, RULES }
 
 /** 옵션을 고친 뒤 이만큼 손을 멈추면 저장한다. */
 private const val OPTIONS_SAVE_DELAY_MS = 600L
@@ -561,6 +579,8 @@ private fun headerDate(result: GalleryRankingResult): String {
     val year = yearPrefix(start, LocalDate.now(KST))
     return when {
         result.dates.isSingleDay -> result.dateLabel()
+        // 해는 "2026년"만(날짜로 쓰면 큰 글씨 폰에서 '새로 만들기' 옆에 안 들어가 잘린다. 1월에 만든 올해 결과가 "1월"로 보이지도 않는다).
+        result.period == RankingPeriod.YEAR -> "${start.year}년"
         start.dayOfMonth == 1 && end == start.withDayOfMonth(start.lengthOfMonth()) -> "$year${start.monthValue}월"
         start.month == end.month && start.year == end.year -> "$year${formatDate(start)} ~ ${end.dayOfMonth}일"
         else -> result.dateLabel()
@@ -592,7 +612,7 @@ private fun extraHint(extra: RankingExtra): String = when (extra) {
     RankingExtra.POPULAR -> "조회수·댓글 많은 글"
     RankingExtra.KEYWORDS -> "많이 나온 낱말"
 }
-/** 기준 요약 줄. 셋까지는 다 적고, 넘으면 "시간순·글순 외 2개". */
+/** 기준·함께 넣기 요약 줄. 셋까지는 다 적고, 넘으면 "시간순·글순 외 2개". */
 private fun sortSummary(labels: List<String>): String =
     if (labels.size <= 3) labels.joinToString("·") else "${labels.take(2).joinToString("·")} 외 ${labels.size - 2}개"
 
@@ -609,7 +629,7 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
     // 대문을 받았어도 그림으로 못 풀면(그림이 아닌 응답 등) 대문이 없는 결과로 본다. 고를 수 있는 항목에서도 빠진다.
     val cover = remember(loaded) { loaded.cover?.let(platform::decodeImage) }
     val result = remember(loaded, cover) { if (loaded.cover != null && cover == null) loaded.copy(cover = null) else loaded }
-    // 하루·주·달 모두 이미지부터 보여 준다(사용자 결정). 텍스트는 보고 있는 동안만 기억한다.
+    // 일간·주간·월간·연간 모두 이미지부터 보여 준다(사용자 결정). 텍스트는 보고 있는 동안만 기억한다.
     var view by rememberSaveable { mutableStateOf(ResultView.IMAGE) }
     // 옵션은 지난번에 고른 대로 시작하고, 고칠 때마다 저장한다(새로 만들기·앱을 껐다 켜도 유지).
     val singleDay = result.dates.isSingleDay
@@ -622,15 +642,15 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
         changed = true
     }
     var topText by rememberSaveable { mutableStateOf(saved.top.toString()) }
-    // 주·달만: 끄면 기간 총합, 켜면 하루 평균. 텍스트·이미지 공통.
+    // 주·달·해만: 끄면 기간 총합, 켜면 하루 평균. 텍스트·이미지 공통.
     var perDay by rememberSaveable { mutableStateOf(saved.perDay) }
     // 하루짜리만 타임라인이 있다.
     var timeline by rememberSaveable { mutableStateOf(saved.timeline) }
-    // 결과에 넣을 순서 기준. 기본은 시간·글·댓글이지만 주·달은 시간순을 끈다(기간 합계 활동시간은 잘 안 쓴다). 하나는 늘 남긴다.
+    // 결과에 넣을 순서 기준. 기본은 시간·글·댓글이지만 주·달·해는 시간순을 끈다(기간 합계 활동시간은 잘 안 쓴다). 하나는 늘 남긴다.
     // 이 결과에 없는 기준(댓글을 건너뛰면 댓글 기준)은 빼고, 그러다 다 빠지면 기본 기준.
     var sorts by rememberSaveable { mutableStateOf(
         saved.sorts(singleDay).filter(result.availableSorts::contains)
-            .ifEmpty { RankingOptions().sorts(singleDay).filter(result.availableSorts::contains) }) }
+            .ifEmpty { defaultSorts(singleDay, result.availableSorts) }) }
     // 순위에 넣을 사람이 없어도(모두 ㅇㅇ 유동) 갤 전체 인기글·키워드는 볼 수 있다.
     val noUsers = result.byTime.isEmpty()
     // 대문은 머리 장식이라 그것만 있으면 보여 줄 게 없는 것과 같다.
@@ -782,7 +802,8 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
                 }, style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false,
                     onTextLayout = { if (it.hasVisualOverflow) twoLines = true })
                 else {
-                    Text(date, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(date, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
                     Text(result.gallery.name, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -830,13 +851,15 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         }
 
-        // 옵션은 한 줄씩. 순위는 줄 안에서 바로 바꾸고, 기준·꾸미기는 '지금 값 ›'을 눌러 시트에서 고친다.
-        // 시트와 같은 순서: 함께 넣기 · 순위 안에.
-        val decor = buildList {
-            val shownExtras = extras.filter { view == ResultView.IMAGE || it != RankingExtra.COVER }
-            if (result.availableExtras.any { view == ResultView.IMAGE || it != RankingExtra.COVER })
-                add(if (shownExtras.isEmpty()) "함께 넣기 없음" else shownExtras.joinToString("·") { it.label })
-            if (hasTimeline && timeline) add("타임라인")
+        // 옵션은 한 줄씩. 순위는 줄 안에서 바로 바꾸고, 기준·함께 넣기는 '지금 값 ›'을 눌러 시트에서 고친다.
+        // 시트와 같은 순서: 순위 앞·뒤에 넣을 것 · 순위 안에.
+        // 기준 줄처럼 셋까지만 적어 좁은 폭에서 말줄임으로 잘리지 않게 한다.
+        val extrasLabels = extras.filter { view == ResultView.IMAGE || it != RankingExtra.COVER }.map { it.label } +
+            listOfNotNull("타임라인".takeIf { hasTimeline && timeline })
+        val extrasSummary = when {
+            extrasLabels.isNotEmpty() -> sortSummary(extrasLabels)
+            result.availableExtras.any { view == ResultView.IMAGE || it != RankingExtra.COVER } -> "없음"
+            else -> null
         }
         OptionGroup(uiColors) {
             if (!noUsers) {
@@ -866,8 +889,8 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
                     }
                 }
             }
-            if (decor.isNotEmpty()) SummaryRow("꾸미기", decor.joinToString(" · "), uiColors, divider = !noUsers || period) {
-                sheet = ResultSheet.DECOR
+            if (extrasSummary != null) SummaryRow("함께 넣기", extrasSummary, uiColors, divider = !noUsers || period) {
+                sheet = ResultSheet.EXTRAS
             }
         }
 
@@ -923,17 +946,21 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
             "여러 개 고르면 이 목록 순서대로 들어가요", closeSheet, doneLabel = "완료 · ${sorts.size}개") {
             // 모두 보여 주되, 이 결과에 없는 기준(댓글을 건너뛰면 댓글이 필요한 기준)은 고를 수 없게 흐리게 둔다. 마지막 하나는 끌 수 없다.
             // 비슷한 기준끼리 묶어 나란히 둔다(예: 총 받은 댓글 옆에 글 1개당 받은 댓글).
+            fun pickSorts(next: List<RankingSort>) {
+                sorts = next
+                keep(saved.withSorts(singleDay, mergeChoice(saved.sorts(singleDay), next, result.availableSorts, RankingSort.entries)))
+            }
+            val defaults = defaultSorts(singleDay, result.availableSorts)
+            SheetQuickPicks(uiColors,
+                onAll = { pickSorts(result.availableSorts) }.takeIf { sorts != result.availableSorts },
+                onDefault = { pickSorts(defaults) }.takeIf { sorts != defaults })
             RankingSort.entries.groupBy { it.group }.forEach { (title, group) ->
                 // 모두 고를 수 없는 묶음은 이름도 흐리게.
                 SheetGroupTitle(title, uiColors, enabled = group.any(result.availableSorts::contains))
                 group.forEach { sort ->
                     val enabled = sort in result.availableSorts
                     CheckRow(sort.label, null, sort in sorts, enabled, uiColors) { on ->
-                        if (on || sorts.size > 1) {
-                            sorts = result.availableSorts.filter { if (it == sort) on else it in sorts }
-                            keep(saved.withSorts(singleDay,
-                                mergeChoice(saved.sorts(singleDay), sorts, result.availableSorts, RankingSort.entries)))
-                        }
+                        if (on || sorts.size > 1) pickSorts(result.availableSorts.filter { if (it == sort) on else it in sorts })
                     }
                 }
             }
@@ -943,29 +970,39 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
                 }
             }
         }
-        ResultSheet.DECOR -> OptionSheet(uiColors, "꾸미기", "완료하면 미리보기에 보여요", closeSheet) {
+        ResultSheet.EXTRAS -> OptionSheet(uiColors, "함께 넣기", "완료하면 미리보기에 보여요", closeSheet) {
             // 켜고 끄기만 있다: 오른쪽 동그라미 체크.
-            // 함께 넣기: 대문(머리)·요약은 순위 앞, 부문별 1위·인기글·키워드는 순위 뒤에 붙는다(순위가 빨리 나오게). 다 꺼도 된다.
-            // 대문은 이미지에만 들어가 텍스트로 볼 때는 숨긴다.
+            // 대문(머리)·요약은 순위 앞, 부문별 1위·인기글·키워드는 순위 뒤에 붙는다(순위가 빨리 나오게). 다 꺼도 된다.
+            // 대문은 이미지에만 들어가 텍스트로 볼 때는 숨긴다. 전체 선택·기본으로도 숨긴 대문은 그대로 둔다.
             val offered = result.availableExtras.filter { view == ResultView.IMAGE || it != RankingExtra.COVER }
+            fun pickExtras(next: List<RankingExtra>, nextTimeline: Boolean = timeline) {
+                extras = next
+                var options = saved
+                if (!noUsers) options = options.copy(extras = mergeChoice(saved.extras, next, result.availableExtras, RankingExtra.entries))
+                if (hasTimeline) { timeline = nextTimeline; options = options.copy(timeline = nextTimeline) }
+                if (options != saved) keep(options)
+            }
+            val allExtras = mergeChoice(extras, RankingExtra.entries, offered, result.availableExtras)
+            val defaultExtras = mergeChoice(extras, RankingOptions().extras, offered, result.availableExtras)
+            val defaultTimeline = RankingOptions().timeline
+            SheetQuickPicks(uiColors,
+                onAll = { pickExtras(allExtras, true) }.takeIf { extras != allExtras || (hasTimeline && !timeline) },
+                onDefault = { pickExtras(defaultExtras, defaultTimeline) }
+                    .takeIf { extras != defaultExtras || (hasTimeline && timeline != defaultTimeline) })
             val before = setOf(RankingExtra.COVER, RankingExtra.SUMMARY)
-            listOf("함께 넣기 · 순위 앞에" to offered.filter { it in before }, "함께 넣기 · 순위 뒤에" to offered.filterNot { it in before })
+            listOf("순위 앞에" to offered.filter { it in before }, "순위 뒤에" to offered.filterNot { it in before })
                 .forEach { (title, group) ->
                     if (group.isEmpty()) return@forEach
                     SheetGroupTitle(title, uiColors)
                     group.forEach { extra ->
                         CheckRow(extra.label, extraHint(extra), extra in extras, true, uiColors) { on ->
-                            extras = result.availableExtras.filter { if (it == extra) on else it in extras }
-                            if (!noUsers) keep(saved.copy(extras = mergeChoice(saved.extras, extras, result.availableExtras, RankingExtra.entries)))
+                            pickExtras(result.availableExtras.filter { if (it == extra) on else it in extras })
                         }
                     }
                 }
             if (hasTimeline) {
                 SheetGroupTitle("순위 안에", uiColors)
-                CheckRow("타임라인", "활동시간 순위에 활동 시간대를 막대로", timeline, true, uiColors) {
-                    timeline = it
-                    keep(saved.copy(timeline = it))
-                }
+                CheckRow("타임라인", "활동시간 순위에 활동 시간대를 막대로", timeline, true, uiColors) { pickExtras(extras, it) }
             }
         }
         // 결과를 보는 사람이 "나는 왜 없지?"를 바로 풀 수 있게 이 결과에 해당하는 것만 묶음별로 보여 준다.
@@ -1104,7 +1141,8 @@ private fun SummaryRow(title: String, value: String, uiColors: UiColors, divider
         .heightIn(min = 52.dp).padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.bodyLarge)
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary, maxLines = 1,
+        // 큰 글씨에서 '외 N개'가 말줄임에 가리지 않게 두 줄까지 어절 단위로 내린다.
+        Text(value.keepWords(), style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary, maxLines = 2,
             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 12.dp))
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = uiColors.textSecondary)
     }
@@ -1134,7 +1172,7 @@ private fun OptionSheet(uiColors: UiColors, title: String, subtitle: String, onC
     ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetGesturesEnabled = false, dragHandle = SheetTopSpacer, containerColor = uiColors.card) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-            Column(Modifier.padding(horizontal = 20.dp)) { SheetHeader(title, subtitle, onClose) }
+            Column(Modifier.padding(horizontal = 20.dp)) { SheetHeader(title, subtitle.keepWords(), onClose) }
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp), content = content)
             // 공통 SheetDoneBar와 같은 모양에 버튼 글자만 바꿀 수 있게(기준 시트는 고른 개수를 함께 보여 준다).
@@ -1142,6 +1180,18 @@ private fun OptionSheet(uiColors: UiColors, title: String, subtitle: String, onC
             Button(onClick = onClose, shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).heightIn(min = 52.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)) { Text(doneLabel) }
+        }
+    }
+}
+
+/** 시트 맨 위 '전체 선택'·'기본으로'. 눌러도 바뀌는 게 없으면(null) 흐리게 둔다(사라지면 줄이 들썩여서). 글자 끝을 본문 끝에 맞춘다. */
+@Composable
+private fun SheetQuickPicks(uiColors: UiColors, onAll: (() -> Unit)?, onDefault: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().offset(x = 12.dp), horizontalArrangement = Arrangement.End) {
+        listOf("전체 선택" to onAll, "기본으로" to onDefault).forEach { (label, onClick) ->
+            TextButton(onClick = { onClick?.invoke() }, enabled = onClick != null) {
+                Text(label, color = if (onClick != null) uiColors.primary else Color.Unspecified)
+            }
         }
     }
 }

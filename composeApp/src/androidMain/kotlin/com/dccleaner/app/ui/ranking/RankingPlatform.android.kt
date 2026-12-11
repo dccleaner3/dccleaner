@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.ranking
 
+import com.dccleaner.app.ui.dialog.keepWords
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -36,6 +37,7 @@ internal actual fun rememberRankingPlatform(): RankingPlatform {
 
 private class AndroidRankingPlatform(private val context: Context) : RankingPlatform {
     override val keepsRunningInBackground = "다른 화면으로 가거나 앱을 내려도 계속 만들어요"
+    override val recapKeepsRunning = "앱을 내려도 계속돼요"
 
     override fun onStarted() {
         ContextCompat.startForegroundService(context, Intent(context, GalleryRankingService::class.java))
@@ -77,7 +79,7 @@ private class AndroidRankingPlatform(private val context: Context) : RankingPlat
             // Android 9 이하는 권한 없이 쓸 수 있는 앱 전용 사진 폴더에 둔다.
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), ALBUM).apply { mkdirs() }
             writeFileSafely(File(dir, name), write)
-            "${dir.absolutePath}에 저장했어요"
+            "${dir.parentFile?.path?.plus(File.separator).orEmpty()}${dir.name.keepWords()}\u2060에 저장했어요" // 화면 문구 전용: 끝 폴더 이름은 낱말 가운데서 꺾이지 않고 "에"와 붙게
         }
     }
 

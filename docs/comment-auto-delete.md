@@ -53,6 +53,8 @@ faq:
 
 [디시클리너 무료 다운로드](https://github.com/dccleaner3/dccleaner/releases){: .cta} <span class="platforms">Android · Windows · macOS</span>
 
+{% include demo-video.html name="comment-auto-delete" caption="차단할 단어를 넣으면 걸린 댓글을 알아서 지워요" label="디시클리너 댓글 자동 정리 화면에서 차단할 단어 광고와 홍보를 넣자 지켜보는 중으로 바뀌고 오늘 지운 댓글이 늘어나는 예시 영상" %}
+
 {: .jump}
 [어떻게 동작하나요?](#how-it-works) [사용법](#how-to) [어디서 동작하나요?](#where) [자주 묻는 질문](#faq)
 
@@ -163,7 +165,7 @@ faq:
 
 ## 자주 묻는 질문 {#faq}
 
-{% include faq.md %}
+{% include faq.md collapsed=true %}
 
 ---
 

@@ -88,7 +88,9 @@ internal class FakeGallog(val uid: String) {
         val date: LocalDate,
         val text: String,
         /** 삭제에 성공했다고 답해도 목록에서 사라지지 않는 항목(디시 쪽 지연 가정). */
-        val sticky: Boolean = false
+        val sticky: Boolean = false,
+        /** 글 줄의 댓글 수 칸(`[N]`, 2026-12-10 갤로그 글 목록 샘플과 같은 모양). 0이면 칸이 없다. */
+        val replies: Int = 0
     )
 
     val items = mutableListOf<Item>() // 최신(번호 큰 것)부터
@@ -102,10 +104,10 @@ internal class FakeGallog(val uid: String) {
 
     private var nextNo = 1
 
-    @Synchronized fun add(type: String, cno: String, galleryName: String, galleryId: String, count: Int, date: LocalDate = LocalDate.now(), sticky: Boolean = false, text: String? = null) {
+    @Synchronized fun add(type: String, cno: String, galleryName: String, galleryId: String, count: Int, date: LocalDate = LocalDate.now(), sticky: Boolean = false, text: String? = null, replies: Int = 0) {
         repeat(count) {
             val no = nextNo++
-            items.add(0, Item(no, type, cno, galleryName, galleryId, 1_000_000L + no, date, text ?: "${type}-$no", sticky))
+            items.add(0, Item(no, type, cno, galleryName, galleryId, 1_000_000L + no, date, text ?: "${type}-$no", sticky, replies))
         }
     }
 
@@ -150,7 +152,8 @@ internal class FakeGallog(val uid: String) {
         }
         val num = if (selected != null) """<span class="num">(${"%,d".format(shown.size)})</span>""" else ""
         val rows = shown.drop((page - 1) * PER_PAGE).take(PER_PAGE).joinToString("\n") { item ->
-            val body = if (type == "posting") """<div class="galltit"><strong>${item.text}</strong></div>"""
+            val replies = if (item.replies > 0) """<span class="comment_num">[${item.replies}]</span>""" else ""
+            val body = if (type == "posting") """<div class="galltit"><strong>${item.text}</strong>$replies</div>"""
                 else """<p class="txt">${item.text}</p>"""
             """
   <li class="" data-no="${item.no}">

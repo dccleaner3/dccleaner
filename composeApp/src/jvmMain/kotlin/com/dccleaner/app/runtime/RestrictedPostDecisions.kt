@@ -31,7 +31,7 @@ class RestrictedPostDecisions {
         answers.clear(); saved.clear(); names.clear(); origin.clear(); owner = null; publish()
     }
 
-    /** 다른 작업이 시작·재개되면 비운다. 같은 작업(이어하기)이나 [keep](다음 단계·저장분 작업)이면 그대로 둔다. */
+    /** 다른 작업이 시작되면 비운다. 같은 작업이나 [keep](다음 단계·저장분 작업)이면 그대로 둔다. */
     @Synchronized fun claim(taskId: String, keep: Boolean) {
         if (!keep && taskId != owner) reset()
         owner = taskId
@@ -67,7 +67,7 @@ class RestrictedPostDecisions {
         return keys.flatMap { saved.remove(it).orEmpty() }.also { publish() }
     }
 
-    /** 지우다 멈춘 번호를 되돌린다(재개 때 다시 지운다). */
+    /** 지우다 멈춘 번호를 되돌린다(작업이 끝날 때 다시 묻는다). */
     @Synchronized fun putBack(postNumbers: Collection<String>) {
         postNumbers.forEach { no -> origin[no]?.let { saved.getOrPut(it, ::LinkedHashSet) += no } }
         publish()
@@ -87,7 +87,7 @@ class RestrictedPostDecisions {
         if (saved.isNotEmpty() || answers.isNotEmpty()) return
         answers.putAll(snapshot.answers)
         snapshot.galleries.forEach { g -> g.postNumbers.forEach { record(g.key, g.name, it) } }
-        // 같은 작업을 이어하면 claim이 지우지 않게 질문이 나온 작업 id도 되살린다.
+        // 질문이 나온 작업 id도 되살린다(그 작업의 다음 단계·저장분 작업이 지우지 않게).
         owner = snapshot.owner
         publish()
     }

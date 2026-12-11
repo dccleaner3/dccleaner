@@ -3,15 +3,20 @@ package com.dccleaner.app.ranking
 import androidx.collection.MutableIntList
 import androidx.collection.MutableLongList
 import androidx.collection.MutableLongSet
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
@@ -21,6 +26,7 @@ import kotlinx.serialization.json.intOrNull
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.Jsoup
 import java.io.IOException
 import java.net.URI
@@ -37,16 +43,71 @@ import kotlin.math.sign
 /** [badInput]이면 주소·ID가 틀린 것이라 다시 시도해도 같다. 화면은 주소 칸 아래에 빨갛게 보인다. */
 class GalleryRankingException(message: String, val badInput: Boolean = false) : Exception(message)
 
-/** 댓글을 받아야 할 글의 번호·댓글 수. 글 원본 대신 이것만 숫자 목록 두 개로 남겨 메모리를 아낀다. */
+/**
+ * 댓글을 받아야 할 글의 번호·댓글 수. 글 원본 대신 이것만 숫자 목록 두 개로 남겨 메모리를 아낀다.
+ * 글 목록을 읽는 동안 늘어나고, 댓글 일꾼들이 앞에서부터 한 쪽(100개)씩 가져간다. 목록을 다 읽으면 [close]로 닫는다.
+ */
 class CommentTargets {
-    val nos = MutableLongList()
-    val commentCounts = MutableIntList()
-    val size get() = nos.size
+    /** 받을 댓글 한 쪽. [target]은 대상 글 순번(목록 순서). */
+    class Page(val target: Int, val no: Long, val page: Int)
 
-    fun add(no: Long, commentCount: Int) {
+    private val nos = MutableLongList()
+    private val counts = MutableIntList()
+    private var nextTarget = 0
+    private var nextPage = 1
+    private val done = AtomicInteger()
+    /**
+     * 가져갈 수 있는 쪽 수(+ 닫힘 1). 쪽이 생길 때마다 기다리던 일꾼을 하나씩만 깨운다(50명이 한꺼번에 깨지 않게).
+     * 쪽마다 하나씩 쌓아 두는 줄이 아니라 숫자 하나라 대상이 몇백만 쪽이어도 가볍다.
+     */
+    private val ready = Semaphore(Int.MAX_VALUE, Int.MAX_VALUE)
+    /** 받을 쪽 수 합. 목록을 읽는 동안 늘어난다. */
+    @Volatile var pages = 0
+        private set
+    /** 목록에서 모은 글 수. 목록을 다 읽기 전에는 -1. */
+    @Volatile var posts = -1
+        private set
+    val closed get() = posts >= 0
+
+    @Synchronized fun add(no: Long, commentCount: Int) {
         nos.add(no)
-        commentCounts.add(commentCount)
+        counts.add(commentCount)
+        val added = (commentCount + 99) / 100
+        pages += added
+        repeat(added) { ready.release() }
     }
+
+    /** 글 목록을 다 읽었다. 남은 쪽을 다 가져가면 일꾼들이 끝난다. */
+    @Synchronized fun close(postCount: Int) {
+        posts = postCount
+        ready.release()
+    }
+
+    @Synchronized private fun poll(): Page? {
+        if (nextTarget >= nos.size) return null
+        val page = Page(nextTarget, nos[nextTarget], nextPage)
+        if (nextPage * 100 >= counts[nextTarget]) { nextTarget++; nextPage = 1 } else nextPage++
+        return page
+    }
+
+    /**
+     * 다음에 받을 쪽. 아직 없으면 목록이 더 넘겨줄 때까지 기다리고, 닫혔는데 남은 게 없으면 null.
+     * 닫히기 전에는 받은 몫마다 쪽이 하나씩 있다. 닫힌 뒤 빈손이면 닫힘 몫을 다음 일꾼에게 넘겨 차례로 끝낸다.
+     */
+    suspend fun next(): Page? {
+        ready.acquire()
+        poll()?.let { return it }
+        ready.release()
+        return null
+    }
+
+    fun finished() = done.incrementAndGet()
+
+    /** 받은 쪽 수. 목록을 읽는 동안에도 남은 시간 어림에 쓴다. */
+    val finishedPages get() = done.get()
+
+    /** 목록을 다 읽은 뒤의 댓글 진행. */
+    fun progress() = CrawlProgress(CrawlProgress.Stage.COMMENTS, posts.coerceAtLeast(0), 1f, done.get(), pages)
 }
 
 data class CrawlProgress(
@@ -60,10 +121,12 @@ data class CrawlProgress(
     val reachedDate: LocalDate? = null,
     /** 기간 끝이 있는 페이지를 찾아 건너뛰는 중. */
     val seeking: Boolean = false,
-    /** 지금 단계가 끝날 때까지 남은 시간(초) 어림. 아직 어림할 수 없으면 null. */
+    /** 글·댓글을 다 모을 때까지 남은 시간(초) 어림([TotalEtaClock]). 아직 어림할 수 없으면 null. */
     val etaSeconds: Long? = null,
     /** 댓글을 건너뛰기로 해 글로만 마무리하는 중. 화면을 다시 열어도 그대로 보이게 상태에 둔다. */
-    val skipping: Boolean = false
+    val skipping: Boolean = false,
+    /** 지금까지 읽은 글 목록 쪽 수. 글 단계에서 앞으로 생길 댓글 쪽을 어림하는 데 쓴다. */
+    val listPages: Int = 0
 ) {
     enum class Stage { RESOLVING, POSTS, COMMENTS }
 }
@@ -90,7 +153,7 @@ private fun minutesBetween(older: LocalDateTime, newer: LocalDateTime) =
 /**
  * 갤러리 목록(PC, 100개씩)과 댓글 API로 기간 안의 글·댓글을 모은다. 로그인은 필요 없다.
  * 오래전 기간이면 기간 끝이 있는 페이지를 먼저 찾아 그 사이 글을 건너뛴다.
- * 디시가 막지 않도록 목록은 3장, 댓글은 50개씩만 동시에 요청한다.
+ * 디시가 막지 않도록 동시 요청은 합쳐 [REQUEST_LIMIT]개까지다: 목록을 읽는 동안 목록 3장 + 댓글 47개, 다 읽으면 댓글 50개.
  */
 internal class GalleryRankingCrawler(
     private val client: OkHttpClient = defaultClient
@@ -121,20 +184,45 @@ internal class GalleryRankingCrawler(
     }
 
     /**
-     * 기간의 글을 받는 대로 [onPost]에 넘기고 원본은 버린다. 돌려주는 건 댓글을 받아야 할 글(번호·댓글 수)뿐이다.
+     * 기간의 글을 받는 대로 [onPost]에 넘기고 원본은 버린다. 댓글이 있는 글은 넘긴 뒤 [targets]에 더해, 댓글 일꾼이 바로 받기 시작한다.
+     * 다 읽으면 [targets]를 닫는다. 읽는 동안 [limit]에서 목록 몫(3)을 잡아 둔다.
      */
     suspend fun collectPosts(
         gallery: RankingGallery,
         dates: ClosedRange<LocalDate>,
+        targets: CommentTargets,
+        onPost: (RankingPost) -> Unit,
+        onProgress: (CrawlProgress) -> Unit,
+        limit: Semaphore = Semaphore(LIST_BATCH)
+    ) {
+        var held = 0
+        val posts = try {
+            repeat(LIST_BATCH) { limit.acquire(); held++ }
+            readList(gallery, dates, targets, onPost, onProgress)
+        } finally {
+            repeat(held) { limit.release() }
+        }
+        targets.close(posts)
+    }
+
+    private suspend fun readList(
+        gallery: RankingGallery,
+        dates: ClosedRange<LocalDate>,
+        targets: CommentTargets,
         onPost: (RankingPost) -> Unit,
         onProgress: (CrawlProgress) -> Unit
-    ): CommentTargets = coroutineScope {
+    ): Int = coroutineScope {
         val start = dates.start.atStartOfDay()
         val end = dates.endInclusive.plusDays(1).atStartOfDay()
         val spanMinutes = java.time.Duration.between(start, end).toMinutes().toFloat()
-        // 찾는 사이 페이지가 밀려 같은 글이 두 번 올 수 있어 번호만 기억한다.
-        val seen = MutableLongSet()
-        val targets = CommentTargets()
+        // 찾는 사이·읽는 사이 페이지가 밀리면 같은 글이 뒤쪽에 다시 온다. 그래서 최근 [RECENT_PAGES]쪽의 번호만 기억해 거른다.
+        // '본 가장 작은 번호 이상이면 본 글'로 거르지 않는 건, 쪽 맨 아래 끌올 글이 removeBumpedPosts를 빠져나가면
+        // 그 아래 번호의 새 글을 다 버리게 되어서다. 읽는 사이 새 글이 수천 개 올라오거나, 쪽 안 큰 번호 구멍 때문에
+        // 남은 끌올 글의 제자리가 수천 개 아래여도 이 창 안에서 걸러진다.
+        val recentPages = ArrayDeque<MutableLongList>()
+        val recent = MutableLongSet()
+        var posts = 0
+        var listPages = 0
         suspend fun seekPage(p: Int) = SeekPage.of(p,
             removeBumpedPosts(parseListPage(requireHtml(listUrl(gallery.id, gallery.kind, p, LIST_NUM)))).map { it.time })
         val first = seekPage(1)
@@ -148,57 +236,57 @@ internal class GalleryRankingCrawler(
             page += LIST_BATCH
             for (html in batch) {
                 val parsed = removeBumpedPosts(parseListPage(html))
-                if (parsed.isEmpty()) return@coroutineScope targets
+                if (parsed.isEmpty()) return@coroutineScope posts
+                val kept = MutableLongList()
+                recentPages.addLast(kept)
+                if (recentPages.size > RECENT_PAGES) recentPages.removeFirst().forEach { recent.remove(it) }
                 for (post in parsed) {
-                    if (post.time.isBefore(start)) return@coroutineScope targets
-                    if (post.time.isBefore(end) && seen.add(post.no)) {
+                    if (post.time.isBefore(start)) return@coroutineScope posts
+                    if (post.time.isBefore(end) && recent.add(post.no)) {
+                        kept.add(post.no)
+                        posts++
                         onPost(post)
                         if (post.commentCount > 0) targets.add(post.no, post.commentCount)
                     }
                 }
                 val oldest = parsed.last().time
                 val covered = java.time.Duration.between(oldest, end).toMinutes().coerceIn(0, spanMinutes.toLong())
-                onProgress(CrawlProgress(CrawlProgress.Stage.POSTS, seen.size, covered / spanMinutes,
-                    reachedDate = oldest.toLocalDate().coerceAtMost(dates.endInclusive)))
+                listPages++
+                // 댓글 쪽 수는 다 끝나기까지 남은 시간을 어림하는 데만 쓴다(이 단계 화면은 글 수만 보인다).
+                onProgress(CrawlProgress(CrawlProgress.Stage.POSTS, posts, covered / spanMinutes,
+                    targets.finishedPages, targets.pages,
+                    reachedDate = oldest.toLocalDate().coerceAtMost(dates.endInclusive), listPages = listPages))
             }
         }
         @Suppress("UNREACHABLE_CODE")
-        targets
+        posts
     }
 
     /**
-     * 댓글을 [COMMENT_CONCURRENCY]명의 일꾼이 차례로 받아 받는 즉시 [onComment]에 넘긴다. 쌓아 두지 않아 메모리가 늘지 않고,
-     * 느린 페이지 하나가 나머지를 막지도 않는다. 도착 순서는 실행마다 다르므로 원래 순서(요청 번호·페이지 안 위치)를 함께
-     * 넘긴다. [postCount]는 진행 표시에 쓰는 전체 글 수다.
+     * 댓글을 일꾼 [REQUEST_LIMIT]명이 [targets]에서 한 쪽씩 가져가 받는 즉시 [onComment]에 넘긴다. 쌓아 두지 않아 메모리가 늘지 않고,
+     * 느린 페이지 하나가 나머지를 막지도 않는다. 글 목록을 읽는 동안에도 이미 넘어온 글부터 받고, 동시 요청은 [limit]으로 목록과 함께 센다.
+     * 도착 순서는 실행마다 다르므로 원래 순서([commentOrder])를 함께 넘긴다. 진행은 목록을 다 읽은 뒤부터 알린다.
      */
     suspend fun collectComments(
         gallery: RankingGallery,
         targets: CommentTargets,
-        postCount: Int,
         onComment: (comment: RankingComment, order: Long) -> Unit,
-        onProgress: (CrawlProgress) -> Unit
+        onProgress: (CrawlProgress) -> Unit,
+        limit: Semaphore = Semaphore(REQUEST_LIMIT)
     ) = coroutineScope {
-        val done = AtomicInteger()
-        val next = AtomicInteger()
         val now = LocalDateTime.now(KST)
-        // 글마다 100개씩 나뉜 댓글 페이지를 하나의 줄로 펼친다.
-        val pageStarts = IntArray(targets.size + 1).also { starts ->
-            for (i in 0 until targets.size) starts[i + 1] = starts[i] + (targets.commentCounts[i] + 99) / 100
-        }
-        val total = pageStarts.last()
-        onProgress(CrawlProgress(CrawlProgress.Stage.COMMENTS, postCount, 1f, 0, total))
-        repeat(COMMENT_CONCURRENCY) {
+        repeat(REQUEST_LIMIT) {
             launch(Dispatchers.IO) {
                 // 잘 받아지는 페이지에는 멈출 틈(delay 등)이 없어, 취소·다른 일꾼의 실패를 매번 직접 확인하지 않으면 끝까지 받는다.
                 while (isActive) {
-                    val request = next.getAndIncrement()
-                    if (request >= total) break
-                    val index = pageStarts.binarySearch(request).let { if (it >= 0) it else -it - 2 }
-                    val comments = parseComments(postForm(gallery, targets.nos[index], request - pageStarts[index] + 1), now, targets.nos[index])
+                    val page = targets.next() ?: break
+                    val text = limit.withPermit { postForm(gallery, page.no, page.page) }
+                    val comments = parseComments(text, now, page.no)
                     // 받는 사이 취소됐다면 버려진 집계에 더하지 않는다.
                     ensureActive()
-                    comments.forEachIndexed { i, comment -> onComment(comment, request.toLong() shl 16 or i.toLong()) }
-                    onProgress(CrawlProgress(CrawlProgress.Stage.COMMENTS, postCount, 1f, done.incrementAndGet(), total))
+                    comments.forEachIndexed { i, comment -> onComment(comment, commentOrder(page.target, page.page, i)) }
+                    targets.finished()
+                    if (targets.closed) onProgress(targets.progress())
                 }
             }
         }
@@ -207,7 +295,7 @@ internal class GalleryRankingCrawler(
     private fun listUrl(id: String, kind: GalleryKind, page: Int, listNum: Int) =
         "https://gall.dcinside.com/${kind.listPath}/lists/?id=$id&page=$page&list_num=$listNum"
 
-    private fun minorGallery(id: String): RankingGallery {
+    private suspend fun minorGallery(id: String): RankingGallery {
         val html = get(listUrl(id, GalleryKind.MINOR, 1, 1))
         return RankingGallery(id, GalleryKind.MINOR, html?.let(::titleName) ?: id, html?.let(::coverUrl).orEmpty())
     }
@@ -225,25 +313,40 @@ internal class GalleryRankingCrawler(
     /** 아이콘은 종류가 몇 개 안 돼서 순서대로 받는다. 못 받은 아이콘은 빼고 그린다. */
     suspend fun fetchIcons(urls: Collection<String>): Map<String, ByteArray> = withContext(Dispatchers.IO) {
         urls.filter(String::isNotEmpty).distinct().mapNotNull { url ->
-            runCatching {
-                client.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute().use { response ->
-                    if (response.isSuccessful) url to response.body.bytes() else null
-                }
-            }.getOrNull()
+            send(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()) { response ->
+                if (response.isSuccessful) url to response.body.bytes() else null
+            }
         }.toMap()
     }
 
     /** 마지막 페이지 너머를 달라면 디시가 마지막 페이지로 돌려보내니, 다른 페이지가 오면 빈 페이지로 본다. */
-    private fun get(url: String): String? = runCatching {
+    private suspend fun get(url: String): String? {
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        client.newCall(request).execute().use { response ->
+        return send(request) { response ->
             when {
                 !response.isSuccessful -> null
                 response.request.url.queryParameter("page") != request.url.queryParameter("page") -> ""
                 else -> response.body.string()
             }
         }
-    }.getOrNull()
+    }
+
+    /**
+     * 요청을 보내 [read]로 읽는다. 실패하면 null. OkHttp execute()는 코루틴 취소로 멈추지 않아, 취소되면 요청을 끊고(call.cancel)
+     * 스레드도 깨운다. 그래서 목록이 실패하거나 만들기를 멈추면 받던 댓글 요청을 기다리지 않고 바로 끝난다.
+     */
+    private suspend fun <T> send(request: Request, read: (Response) -> T): T? = coroutineScope {
+        val call = client.newCall(request)
+        val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            runInterruptible(Dispatchers.IO) { runCatching { call.execute().use(read) }.getOrNull() }
+                .also { ensureActive() }
+        } finally {
+            canceller.cancel()
+        }
+    }
 
     private suspend fun postForm(gallery: RankingGallery, no: Long, page: Int): String {
         val body = FormBody.Builder()
@@ -259,9 +362,7 @@ internal class GalleryRankingCrawler(
             .header("Referer", "https://gall.dcinside.com/${gallery.kind.listPath}/view/?id=${gallery.id}&no=$no")
             .build()
         repeat(RETRIES) { attempt ->
-            val text = runCatching {
-                client.newCall(request).execute().use { if (it.isSuccessful) it.body.string() else null }
-            }.getOrNull()
+            val text = send(request) { if (it.isSuccessful) it.body.string() else null }
             // JSON이 아닌 200(안내 페이지 등)은 실패처럼 다시 받는다.
             if (text != null && text.trimStart().startsWith("{")) return text
             delay(1_500L * (attempt + 1))
@@ -273,7 +374,10 @@ internal class GalleryRankingCrawler(
     companion object {
         private const val LIST_NUM = 100
         private const val LIST_BATCH = 3
-        private const val COMMENT_CONCURRENCY = 50
+        /** 디시에 동시에 보내는 요청 수 한도(목록·댓글 합). */
+        internal const val REQUEST_LIMIT = 50
+        /** 겹친 글을 거르려고 번호를 기억하는 최근 쪽 수. 번호 1만 개(약 160KB)라 가볍다. */
+        private const val RECENT_PAGES = 100
         private const val RETRIES = 3
         /** 위쪽 경계를 모를 때 한 번에 건너뛰는 최대 페이지 수. */
         private const val MAX_SEEK_STEP = 1 shl 16
@@ -387,6 +491,13 @@ internal class GalleryRankingCrawler(
 
         internal fun titleName(html: String): String? =
             Jsoup.parse(html).title().substringBefore(" - ").trim().takeIf(String::isNotEmpty)
+
+        /**
+         * 댓글의 원래 순서: 대상 글 순번 → 댓글 쪽 → 쪽 안 위치. 대상이 다 정해지기 전에도 매길 수 있고,
+         * 다 모은 뒤 쪽을 한 줄로 펼쳐 매긴 순서와 크기 순이 같다. 쪽·위치는 65,536 아래로 본다(한 쪽은 100개).
+         */
+        internal fun commentOrder(target: Int, page: Int, position: Int): Long =
+            target.toLong() shl 32 or (page.toLong() shl 16) or position.toLong()
 
         internal fun parseListPage(html: String): List<RankingPost> =
             Jsoup.parse(html).select("tbody.listwrap2 tr.us-post, .gall_list tbody tr.us-post").mapNotNull { row ->

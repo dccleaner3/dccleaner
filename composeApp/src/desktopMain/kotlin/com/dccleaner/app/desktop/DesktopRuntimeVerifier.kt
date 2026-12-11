@@ -1,6 +1,5 @@
 package com.dccleaner.app.desktop
 
-import com.dccleaner.app.model.DeleteTaskProgress
 import java.nio.file.Files
 import java.util.UUID
 
@@ -19,18 +18,10 @@ internal fun verifyPackagedStorageRuntime() {
     }
     val root = Files.createTempDirectory("dccleaner-packaged-runtime").toFile()
     try {
-        val task = DeleteTaskProgress(
-            loginId = "runtime-verifier",
-            deleteType = "posting",
-            selectedGalleries = listOf("gallery"),
-            galleryMap = mapOf("gallery" to "Gallery")
-        )
-        check(DesktopDeleteTaskStore(root).save(task)) {
-            "Packaged runtime could not save a deletion checkpoint"
-        }
-        val restored = DesktopDeleteTaskStore(root).get(task.id)
-        check(restored?.id == task.id && restored.loginId == task.loginId) {
-            "Packaged runtime could not restore a deletion checkpoint"
+        val file = java.io.File(root, "gallery_selection.properties")
+        DesktopGallerySelectionStore(file).save("Runtime-Verifier", "posting", listOf("gallery", "갤러리"))
+        check(DesktopGallerySelectionStore(file).get("runtime-verifier", "posting") == listOf("gallery", "갤러리")) {
+            "Packaged runtime could not restore a saved gallery selection"
         }
         println("DESKTOP_RUNTIME_RESTORE_OK")
     } finally {

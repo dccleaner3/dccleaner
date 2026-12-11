@@ -32,6 +32,8 @@ import com.dccleaner.app.ui.proxy.rememberUltraBrush
 import androidx.compose.foundation.background
 import com.dccleaner.app.ui.theme.BusyBar
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -146,7 +148,7 @@ fun DeleteProgressCard(
             val lines = listOfNotNull(stopNote,
                 if (earlier > 0) "앞 단계까지 모두 ${formatCompactNumber((resultCounts?.deleted ?: 0) + earlier)}개 지웠어요" else null)
             (if (stopNote != null) uiColors.warning else uiColors.textSecondary) to
-                AnnotatedString(lines.ifEmpty { listOf("아직 안 지운 것은 그대로 남아 있어요") }.joinToString("\n"))
+                AnnotatedString(lines.ifEmpty { listOf(if (userStopped) "클리너 탭에서 다시 시작하면 멈춘 곳부터 지워요" else "다시 시작하면 멈춘 곳부터 지워요") }.joinToString("\n") { it.keepWords() })
         }
         proxyMode -> {
             // 초고속이 끝나거나 멈추면 서버가 알린 결과(돌려준 개수·오류 등)를 이 줄에 둔다.
@@ -297,17 +299,30 @@ fun DeleteProgressCard(
                                     ProgressStatCell("못 지움", c.failed, if (c.failed > 0) uiColors.danger else uiColors.textSecondary)
                                 ).toTypedArray())
                             }
-                            // 일반 삭제의 현재 갤러리 진행은 갤러리 이름 오른쪽에 둔다: 목록을 모으는 중이면 "목록 12/40쪽", 지우는 중이면 "412/980개".
-                            // 둘은 같은 진행 줄이 바뀌는 것이라 함께 있지 않다. 전체 수를 모르면 숫자를 두지 않는다.
+                            // 일반 삭제의 현재 갤러리 진행은 갤러리 이름 오른쪽에 둔다: 최근 N일만이라 지울 쪽을 찾는 중이면 "최근 글 찾는 중 3쪽",
+                            // 지우는 중이면 "412/980개". 둘은 같은 진행 줄이 바뀌는 것이라 함께 있지 않다. 전체 수를 모르면 숫자를 두지 않는다.
                             val galleryTick = if (!proxyMode && isDeleting && !combinedProgress && currentGallery.isNotBlank())
-                                deleteLog.currentListCollectingPages()?.let { (page, pages) -> "목록 ${formatCompactNumber(page)}/${formatCompactNumber(pages)}쪽" }
+                                deleteLog.currentRecentPageSearch()?.let { (label, page) -> "최근 $label 찾는 중 ${formatCompactNumber(page)}쪽" }
                                     ?: deleteLog.currentGalleryProgress()?.let { (done, total) -> total?.let { "${formatCompactNumber(done)}/${formatCompactNumber(it)}개" } }
                             else null
                             // 지우는 동안 갤러리 줄은 늘 한 줄 자리를 잡아 둔다(위 상태 줄도 한 줄). 글 길이·진행 종류가 바뀌어도
                             // 카드 높이가 그대로라 아래 "어떻게 지울까요"가 흔들리지 않는다. 긴 갤러리 이름은 말줄임하고 개수는 늘 보인다.
-                            if (currentGallery.isNotBlank() && !isCompleted) {
-                                if (combinedProgress) Text(currentGallery, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary,
-                                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            // 초고속은 서버가 보낸 지금 상태를 갤러리 이름 바로 아래에 붙인다. 일반 삭제는 이 줄을 두지 않는다(사용자 2026-12-07:
+                            // 필요한 것은 위 상태 줄·갤러리 줄에 올렸고, 전체 로그는 "로그 ›"). 갤러리 이름 줄이 있으면 "🚀 갤러리 삭제 시작"도 같은 말이라 숨긴다.
+                            val galleryShown = currentGallery.isNotBlank() && !isCompleted
+                            val proxyStatus = if (running && proxyMode) deleteLog.lastOrNull()?.takeIf { !(galleryShown && it.isDeleteGalleryStartLog()) } else null
+                            // 글·댓글을 함께 지우는 초고속은 상태 줄을 따로 잡아 두지 않는다(사용자 2026-12-10: 거의 늘 빈 줄이었음).
+                            // "캡챠 해결 중" 같은 상태가 오면 그동안 세부 상태("게시글 완료 · …") 자리에 대신 띄워 카드 높이가 그대로다.
+                            // 진행 줄·"삭제 진행 중"은 위 %·개수와 같은 말이고, 이름 없는 갤러리 개수는 전체 진행과 헷갈려 띄우지 않는다.
+                            val mergedStatus = proxyStatus?.takeIf { combinedProgress && !it.isDeleteProgressLog() && it.substringAfter("] ", it) != "삭제 진행 중" }
+                            if (galleryShown) {
+                                // 세부 상태 글자는 숨겨도 자리를 차지해 두어, 상태가 오가도 높이가 같다.
+                                if (combinedProgress) Box(contentAlignment = Alignment.CenterStart) {
+                                    Text(currentGallery, if (mergedStatus == null) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+                                        style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary,
+                                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    mergedStatus?.let { DeleteLogLine(it, showProgress = isDeleting, singleLine = true) }
+                                }
                                 else Row {
                                     Text(buildAnnotatedString {
                                         if (!proxyMode && isDeleting && !numbersOnly) withStyle(SpanStyle(color = uiColors.textSecondary)) { append("지금 ") }
@@ -320,10 +335,7 @@ fun DeleteProgressCard(
                                     }
                                 }
                             } else if (running && !combinedProgress) Text("", style = MaterialTheme.typography.bodyMedium)
-                            // 초고속은 서버가 보낸 지금 상태를 갤러리 이름 바로 아래에 붙인다. 일반 삭제는 이 줄을 두지 않는다(사용자 2026-12-07:
-                            // 필요한 것은 위 상태 줄·갤러리 줄에 올렸고, 전체 로그는 "로그 ›"). 갤러리 이름 줄이 있으면 "🚀 갤러리 삭제 시작"도 같은 말이라 숨긴다.
-                            val galleryShown = currentGallery.isNotBlank() && !isCompleted
-                            if (running && proxyMode) deleteLog.lastOrNull()?.takeIf { !(galleryShown && it.isDeleteGalleryStartLog()) }
+                            if (running && proxyMode && !combinedProgress) proxyStatus
                                 .let { if (it != null) DeleteLogLine(it, showProgress = isDeleting, singleLine = true)
                                     else Text("", style = MaterialTheme.typography.bodySmall) }
                             if (isCompleted && !proxyMode) {

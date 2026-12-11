@@ -2,10 +2,8 @@ package com.dccleaner.app.runtime
 
 import com.dccleaner.app.ui.dialog.CAPTCHA_DELETE_INTERVAL
 import com.dccleaner.app.model.USER_STOPPED_REASON
-import com.dccleaner.app.model.CollectedPost
 import com.dccleaner.app.model.DELETE_PROGRESS_LOG_MARKER
 import com.dccleaner.app.model.DeletePhase
-import com.dccleaner.app.model.DeleteQueueCheckpoint
 import com.dccleaner.app.model.DeleteFailures
 import com.dccleaner.app.model.DeleteResult
 import com.dccleaner.app.model.DeleteRunResult
@@ -39,7 +37,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -55,25 +57,19 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
 class DccleanerExecutionEngine(
-    private val deleteTaskStore: DeleteTaskStorePort,
     private val logSink: RuntimeLogSink = NoOpRuntimeLogSink,
     private val notifier: RuntimeNotifier = NoOpRuntimeNotifier,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
-    private val timing: DccleanerExecutionTiming = DccleanerExecutionTiming()
+    private val timing: DccleanerExecutionTiming = DccleanerExecutionTiming(),
+    /** 삭제가 돌고 있었다는 표시. 앱이 꺼져 멈춘 것을 다음에 알리려고 시작 때 남기고, 끝까지 지웠거나 사용자가 멈추면 지운다. */
+    private val stopTrace: StopTraceStore? = null
 ) {
-    companion object {
-        private const val CHECKPOINT_OPERATION_INTERVAL = 20
-        private const val CHECKPOINT_TIME_INTERVAL_MS = 10_000L
-    }
-
     private var cleaner: CleanerPort? = null
     private val deleteJobLock = Any()
     private var deleteJob: Job? = null
     private var speedUpdateJob: Job? = null
     private var pendingDeleteTask: DeleteTaskProgress? = null
     private var currentTask: DeleteTaskProgress? = null
-    private var operationsSinceCheckpoint = 0
-    private var lastCheckpointAt = 0L
     private var minRecommendToKeep: Int = -1
     private var minCommentToKeep: Int = -1
     private var minViewToKeep: Int = -1
@@ -162,7 +158,7 @@ class DccleanerExecutionEngine(
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
     private val _stopReason = MutableStateFlow<String?>(null)
-    /** 끝나기 전에 멈춘 까닭. 사용자가 중단했으면 [USER_STOPPED_REASON], 그 밖에는 작업 기록의 상태 문구. 시작하면 null. */
+    /** 끝나기 전에 멈춘 까닭. 사용자가 중단했으면 [USER_STOPPED_REASON], 그 밖에는 멈춤 문구. 시작하면 null. */
     val stopReason: StateFlow<String?> = _stopReason.asStateFlow()
 
     private val _showCaptchaDialog = MutableStateFlow(false)
@@ -174,7 +170,7 @@ class DccleanerExecutionEngine(
      */
     val captchaEpisode: StateFlow<Long> = _captchaEpisode.asStateFlow()
     private val restrictedPosts = RestrictedPostDecisions()
-    /** 지금 갤러리에서 건너뛴 삭제 제한 말머리 글. 갤러리 끝에서 다시 지우면 이 글만 갤러리 수에서 옮긴다(재개 전 것은 모른다). */
+    /** 지금 갤러리에서 건너뛴 삭제 제한 말머리 글. 갤러리 끝에서 다시 지우면 이 글만 갤러리 수에서 옮긴다. */
     private val galleryRestricted = mutableSetOf<String>()
     /** 삭제 제한 말머리 글 답을 기다리는 갤러리. 작업이 끝나도 답하거나 새 작업을 시작할 때까지 남는다. */
     val restrictedPending: StateFlow<List<RestrictedGallery>> = restrictedPosts.pending
@@ -194,6 +190,20 @@ class DccleanerExecutionEngine(
 
     private val _captchaFlag = MutableStateFlow(false)
     val captchaFlag: StateFlow<Boolean> = _captchaFlag.asStateFlow()
+
+    init {
+        // 삭제가 도는 동안 PC가 잠들지 않게 한다. 사람이 캡챠를 풀기를 기다리는 동안은 안드로이드 웨이크락처럼 놓는다.
+        scope.launch {
+            combine(_isDeleting, _showCaptchaDialog) { deleting, captcha -> serviceNeedsWakeLock(deleting, captcha, false, false) }
+                .distinctUntilChanged()
+                .collectLatest { awake ->
+                    // 플랫폼 구현이 없으면(안드로이드·테스트) 잡지 않는다. 공유 카운트를 늘려 다른 일의 hold를 가리지 않게.
+                    if (!awake || KeepAwake.platform == null) return@collectLatest
+                    val hold = KeepAwake.hold()
+                    try { awaitCancellation() } finally { hold.close() }
+                }
+        }
+    }
 
     fun setCleaner(cleaner: CleanerPort) {
         this.cleaner = cleaner
@@ -298,10 +308,11 @@ class DccleanerExecutionEngine(
         return started
     }
 
-    fun resumeDeletion(task: DeleteTaskProgress) {
+    /** 이미 만든 작업(못 지운 것 다시 시도 등)을 시작한다. */
+    fun startTask(task: DeleteTaskProgress) {
         val normalizedTask = task.normalizedForExecution().copy(
             state = DeleteTaskState.RUNNING,
-            statusMessage = "삭제 작업 재개 중",
+            statusMessage = "",
             captchaRequired = false
         )
         startOrQueueDeletion(normalizedTask) {
@@ -334,14 +345,8 @@ class DccleanerExecutionEngine(
     private fun discardCurrentTaskByUser() {
         val task = currentTask ?: return
         currentTask = null
+        stopTrace?.save(null)
         _stopReason.value = USER_STOPPED_REASON
-        if (!deleteTaskStore.remove(task.id)) {
-            deleteTaskStore.updateState(
-                task.id,
-                DeleteTaskState.PAUSED_BY_USER,
-                "사용자가 작업을 중단했어요."
-            )
-        }
     }
 
     fun pauseDeletion(
@@ -366,7 +371,7 @@ class DccleanerExecutionEngine(
         _showCaptchaDialog.value = false
         resetCaptchaEstimateCycle()
         cleaner?.resetCaptchaState()
-        updateTask(force = true) {
+        updateTask {
             it.copy(
                 state = DeleteTaskState.RUNNING,
                 statusMessage = "캡챠 해결 완료, 삭제 재개 중",
@@ -378,13 +383,12 @@ class DccleanerExecutionEngine(
 
     /**
      * 돌고 있는 작업에 2Captcha 키를 바로 적용한다. 빈 키는 키를 지운 것이라 작업도 직접 풀기로 돌린다.
-     * 다음 단계로 넘어가는 순간(completeDeletion)과 엇갈리지 않게 작업 기록과 같은 잠금 안에서 바꾼다.
+     * 다음 단계로 넘어가는 순간(completeDeletion)과 엇갈리지 않게 작업과 같은 잠금 안에서 바꾼다.
      */
     @Synchronized
     fun useTwoCaptchaKey(key: String): Boolean {
-        // 멈춘 뒤 사용자가 지운 기록은 되살리지 않는다. 돌거나 남아 있는 작업만 새 키로 저장한다.
-        val task = currentTask
-        if (task != null && deleteTaskStore.get(task.id) != null && !updateTask(force = true) { it.copy(twoCaptchaApiKey = key) }) return false
+        // 도는 작업의 다음 단계도 새 키로 넘어가게 작업에 넣는다.
+        updateTask { it.copy(twoCaptchaApiKey = key) }
         // 앞 작업이 멈추길 기다리는 작업도 시작할 때 옛 키로 되돌리지 않게 새 키를 넣어 둔다.
         synchronized(deleteJobLock) { pendingDeleteTask = pendingDeleteTask?.copy(twoCaptchaApiKey = key) }
         val wasConfigured = _isTwoCaptchaConfigured.value
@@ -402,38 +406,38 @@ class DccleanerExecutionEngine(
 
     /**
      * 초고속 삭제로 바꾸려고 일반 삭제를 멈춘다. 보내던 삭제 요청이 끝나거나 끊길 때까지 기다려, 뒤이어 시작할 서버 작업과 겹치지 않는다.
-     * 초고속 시작 창(또는 비밀번호·동의 창)에서 취소해도 잃는 게 없게 이어하기 기록을 남기고 그 ID를 돌려준다.
-     * 초고속이 실제로 시작되면 화면이 그 기록을 지운다. 끝난 작업이 마무리 중(방명록 기록 등)이라 멈출 게 없으면 null.
+     * 초고속 시작을 취소해도 같은 갤러리·조건으로 다시 시작하면 남은 것부터 지운다. 끝난 작업이 마무리 중(방명록 기록 등)이라 멈출 게 없으면 false.
      */
-    suspend fun stopForHandOff(): String? {
-        val taskId = currentTask?.id ?: return null
+    suspend fun stopForHandOff(): Boolean {
+        currentTask ?: return false
         stopDeletion(preserveTask = true)
         synchronized(deleteJobLock) { deleteJob }?.join()
         pauseCurrentTask(DeleteTaskState.INTERRUPTED, HAND_OFF_PAUSE_MESSAGE, notify = false)
-        // 기다리는 사이 글 단계가 끝나 댓글 단계 기록으로 바뀌었을 수 있다. 실제로 멈춰 남긴 기록의 ID를 돌려준다.
-        val pausedId = currentTask?.id ?: taskId
-        // 멈춘 작업은 기록으로만 남는다(이어하기 카드). 다시 멈추거나 키를 바꿀 때 이 기록을 건드리지 않게 놓는다.
+        // 멈춘 작업은 다시 멈추거나 키를 바꿀 때 건드리지 않게 놓는다.
         currentTask = null
-        return pausedId
+        // 사용자가 초고속으로 바꾼 것이라 멈춤으로 알리지 않는다.
+        stopTrace?.save(null)
+        return true
     }
 
     fun acknowledgeDeletionResult() {
         _isCompleted.value = false
     }
 
-    /** Stop requests before the caller clears authentication; keep a resumable checkpoint. */
+    /** 화면이 로그인 정보를 지우기 전에 보내던 요청까지 멈춘다. */
     suspend fun stopForLogout() {
+        val wasDeleting = _isDeleting.value
         // 다른 계정의 갤로그 번호로 지우지 않게 질문도 버린다.
         restrictedPosts.reset()
         stopDeletion(preserveTask = true)
         val deletion = synchronized(deleteJobLock) { deleteJob }
         deletion?.join()
         speedUpdateJob?.cancel()
-        val checkpointSaved = currentTask == null ||
-            pauseCurrentTask(DeleteTaskState.INTERRUPTED, "로그아웃해서 삭제를 멈췄어요. 다시 로그인하면 이어서 할 수 있어요.", notify = false)
-        check(checkpointSaved) { "작업 기록을 저장하지 못했어요. 저장 공간을 확인한 뒤 다시 로그아웃해 주세요." }
+        pauseCurrentTask(DeleteTaskState.INTERRUPTED, "로그아웃해서 삭제를 멈췄어요. 다시 로그인해 시작하면 남은 것부터 지워요.", notify = false)
         cleaner = null
         currentTask = null
+        // 직접 로그아웃해 멈춘 것이라 멈춤으로 알리지 않는다. 쉬던 중 로그아웃은 지난번 멈춤 표시를 그대로 둔다.
+        if (wasDeleting) stopTrace?.save(null)
         _currentTaskLoginId.value = ""
         _currentDeleteType.value = ""
         _isCompleted.value = false
@@ -479,18 +483,11 @@ class DccleanerExecutionEngine(
         }
     }
 
-    private fun beginDeletion(started: DeleteTaskProgress): Boolean {
-        // 이어 하기면 전에 지운 개수를 기억해 이번 실행에서 지운 개수를 따로 센다(화면의 남은 개수 계산).
-        val task = started.copy(runStartDeleted = started.totalDeleted)
+    private fun beginDeletion(task: DeleteTaskProgress): Boolean {
         _currentTaskLoginId.value = task.loginId
         _currentDeleteType.value = task.deleteType
         currentTask = task
-        operationsSinceCheckpoint = 0
-        if (!deleteTaskStore.save(task)) {
-            handleTaskPersistenceFailure("삭제 작업을 저장하지 못해 시작하지 않았어요.")
-            return false
-        }
-        lastCheckpointAt = System.currentTimeMillis()
+        if (task.loginId.isNotBlank()) stopTrace?.save(StopTrace(task.loginId, System.currentTimeMillis()))
         resetDeletionState()
         _stopReason.value = null
         _itemCounts.value = task.itemCounts()
@@ -567,37 +564,18 @@ class DccleanerExecutionEngine(
         val reason = exception.message ?: "알 수 없는 오류"
         pauseCurrentTask(
             DeleteTaskState.NETWORK_ERROR,
-            "오류로 삭제가 멈췄어요 · 앱에서 이어서 할 수 있어요 ($reason)",
+            "오류로 삭제가 멈췄어요 · $RESTART_HINT ($reason)",
             noticeBody = "$PAUSED_RESUME_HINT ($reason)"
         )
         _isDeleting.value = false
     }
 
+    /** 작업(메모리에만 있다)을 바꾼다. 사용자가 멈춰 작업이 없으면 false. */
     @Synchronized
-    private fun updateTask(
-        force: Boolean = false,
-        transform: (DeleteTaskProgress) -> DeleteTaskProgress
-    ): Boolean {
-        val previous = currentTask ?: return false
-        val next = transform(previous)
-        // 건너뜀은 늘어난 만큼만 더한다. 직접 바꾼 경우(건너뛴 글을 나중에 지움)는 그 값을 쓴다.
-        val updated = if (next.totalSkipped != previous.totalSkipped) next else next.copy(totalSkipped = previous.totalSkipped +
-            if (next.currentGalleryIndex == previous.currentGalleryIndex)
-                (next.currentGallerySkipped - previous.currentGallerySkipped).coerceAtLeast(0) else 0)
+    private fun updateTask(transform: (DeleteTaskProgress) -> DeleteTaskProgress): Boolean {
+        val updated = transform(currentTask ?: return false)
         currentTask = updated
         _itemCounts.value = updated.itemCounts()
-        operationsSinceCheckpoint++
-        val now = System.currentTimeMillis()
-        if (force || operationsSinceCheckpoint >= CHECKPOINT_OPERATION_INTERVAL ||
-            now - lastCheckpointAt >= CHECKPOINT_TIME_INTERVAL_MS
-        ) {
-            if (!deleteTaskStore.save(updated)) {
-                handleTaskPersistenceFailure()
-                return false
-            }
-            operationsSinceCheckpoint = 0
-            lastCheckpointAt = now
-        }
         return true
     }
 
@@ -607,43 +585,20 @@ class DccleanerExecutionEngine(
         message: String,
         captchaRequired: Boolean = false,
         notify: Boolean = true,
-        /** 알림 본문. [message]는 작업 기록에 남는 문구. */
+        /** 알림 본문. [message]는 멈춘 까닭([stopReason])으로 남는 문구. */
         noticeBody: String = pausedNoticeBody(state, message)
     ): Boolean {
         val task = currentTask ?: return false
-        val paused = task.copy(
+        currentTask = task.copy(
             state = state,
             statusMessage = message,
             captchaRequired = captchaRequired
         )
-        currentTask = paused
         _stopReason.value = message
-        if (!deleteTaskStore.save(paused)) {
-            handleTaskPersistenceFailure()
-            return false
-        }
+        // 엔진이 스스로 멈춘 것은 지금 알리므로, 서비스가 다시 살아날 때 또 알리지 않는다. 캡챠 대기는 도는 중이다.
+        if (state != DeleteTaskState.CAPTCHA_REQUIRED) stopTrace?.markStopped()
         if (notify) notifier.notify(pausedNoticeTitle(state), noticeBody)
         return true
-    }
-
-    private fun handleTaskPersistenceFailure(
-        message: String = "삭제 작업 상태를 저장하지 못해 안전을 위해 작업을 중단했어요."
-    ) {
-        currentTask = currentTask?.copy(
-            state = DeleteTaskState.INTERRUPTED,
-            statusMessage = message,
-            captchaRequired = false
-        )
-        _stopReason.value = message
-        _errorMessage.value = message
-        _isDeleting.value = false
-        _captchaFlag.value = false
-        _showCaptchaDialog.value = false
-        synchronized(deleteJobLock) {
-            val jobToStop = deleteJob
-            jobToStop?.cancel()
-            pendingDeleteTask = null
-        }
     }
 
     private fun addLogMessage(message: String) {
@@ -710,26 +665,6 @@ class DccleanerExecutionEngine(
             finished = true
         )
         addLogMessage("✅ $galleryName $itemLabel 삭제 완료 (${galleryResultText(deleted, skipped, currentGalleryFailed, currentGalleryCaptchaSolved)})")
-    }
-
-    private fun checkpointItemProgress(
-        galleryDeleted: Int,
-        gallerySkipped: Int,
-        totalDeleted: Int,
-        force: Boolean = false,
-        newestFirstDone: Set<String>? = null
-    ): Boolean = updateTask(force = force) {
-        it.copy(
-            newestFirstDonePosts = newestFirstDone?.toList() ?: it.newestFirstDonePosts,
-            currentGalleryDeleted = galleryDeleted,
-            currentGallerySkipped = gallerySkipped,
-            currentGalleryCaptchaSolved = currentGalleryCaptchaSolved,
-            currentGalleryFailed = currentGalleryFailed,
-            totalDeleted = totalDeleted,
-            queueCursor = DeleteQueueCheckpoint.advanceCursor(it.queueCursor, it.queueSize),
-            state = DeleteTaskState.RUNNING,
-            statusMessage = "${it.currentGalleryName} 처리 중"
-        )
     }
 
     private fun resetCaptchaEstimateCycle() {
@@ -804,7 +739,7 @@ class DccleanerExecutionEngine(
         result is DeleteResult.Failed || result is DeleteResult.Blocked || result is DeleteResult.Error && "로그인" in result.message
 
     /**
-     * 요청이 또 실패했다. 연달아 [FAILURE_STREAK_LIMIT]번이면 이 대상을 큐에 둔 채(이어하면 다시 시도) 멈추고 true.
+     * 요청이 또 실패했다. 연달아 [FAILURE_STREAK_LIMIT]번이면 이 대상을 끝내지 않은 채(다시 시작하면 다시 본다) 멈추고 true.
      * 호출한 쪽은 대상을 넘기지 않고 바로 끝낸다.
      */
     private fun stopsAfterFailure(): Boolean {
@@ -815,33 +750,41 @@ class DccleanerExecutionEngine(
         return true
     }
 
+    /** 갤러리 하나를 지우는 동안의 수. 진행 줄·진행률·남은 시간에 쓴다. */
+    private class GalleryRun(
+        val gno: String,
+        val name: String,
+        val itemLabel: String,
+        /** 앞서 끝낸 갤러리 수(이 갤러리의 순서). */
+        val completedGalleries: Int,
+        val totalGalleries: Int
+    ) {
+        var deleted = 0
+        var skipped = 0
+        /** 진행률의 전체. 모르면 null(진행 줄에 전체 없이 보인다). */
+        var total: Int? = null
+    }
+
+    /** 갤러리를 다 본 방식. 작성일 경계에서 멈췄으면 갤로그 전체 수를 다 채우지 않으므로 본 것까지를 전체로 보인다. */
+    private enum class GalleryEnd { DONE, DATE_BOUNDARY }
+
+    /** 작업을 멈춘다(이유는 [stopReason]·알림으로). */
+    private fun stopTask(state: DeleteTaskState, message: String) {
+        pauseCurrentTask(state, message)
+        _isDeleting.value = false
+    }
+
     private suspend fun performDeletion(initialTask: DeleteTaskProgress) {
         val cleaner = this.cleaner ?: return
         val selectedGalleries = initialTask.selectedGalleries
         val deleteType = initialTask.deleteType
-        val galleryMap = initialTask.galleryMap
 
-        if (deleteType == "posting" &&
-            initialTask.postContentFilterEnabled &&
-            postContentRegex.isBlank()
-        ) {
-            pauseCurrentTask(
-                DeleteTaskState.INTERRUPTED,
-                "글 내용 필터가 비어 있어 삭제 작업을 시작하지 않았어요."
-            )
-            _isDeleting.value = false
+        if (deleteType == "posting" && initialTask.postContentFilterEnabled && postContentRegex.isBlank()) {
+            stopTask(DeleteTaskState.INTERRUPTED, "글 내용 필터가 비어 있어 삭제 작업을 시작하지 않았어요.")
             return
         }
-
-        if (deleteType == "comment" &&
-            initialTask.commentContentFilterEnabled &&
-            commentRegexFilter.isBlank()
-        ) {
-            pauseCurrentTask(
-                DeleteTaskState.INTERRUPTED,
-                "댓글 내용 필터가 비어 있어 삭제 작업을 시작하지 않았어요."
-            )
-            _isDeleting.value = false
+        if (deleteType == "comment" && initialTask.commentContentFilterEnabled && commentRegexFilter.isBlank()) {
+            stopTask(DeleteTaskState.INTERRUPTED, "댓글 내용 필터가 비어 있어 삭제 작업을 시작하지 않았어요.")
             return
         }
 
@@ -857,493 +800,357 @@ class DccleanerExecutionEngine(
         }
 
         val totalGalleries = selectedGalleries.size
-        var completedGalleries = initialTask.completedGalleries
-        var totalDeleted = initialTask.totalDeleted
         _totalCount.value = totalGalleries
-        _deletedCount.value = completedGalleries
-        _progress.value = if (totalGalleries > 0) completedGalleries.toFloat() / totalGalleries else 0f
-        if (initialTask.deleteNewestFirst) {
-            performNewestFirstDeletion(
-                initialTask = initialTask,
-                totalGalleries = totalGalleries,
-                initialCompletedGalleries = completedGalleries,
-                initialTotalDeleted = totalDeleted
-            )
-            return
-        }
-
-        for (index in initialTask.currentGalleryIndex until selectedGalleries.size) {
+        _deletedCount.value = 0
+        _progress.value = 0f
+        for ((index, gno) in selectedGalleries.withIndex()) {
             currentCoroutineContext().ensureActive()
             galleryRestricted.clear()
-            val gno = selectedGalleries[index]
-            val galleryName = galleryMap[gno] ?: "갤러리 #${index + 1}"
-            val savedTask = currentTask ?: return
-            val itemLabel = if (deleteType == "posting") "글" else "댓글"
-            val resumingGallery = savedTask.currentGalleryIndex == index
-            currentGalleryCaptchaSolved =
-                if (resumingGallery) savedTask.currentGalleryCaptchaSolved else 0
-            currentGalleryFailed = if (resumingGallery) savedTask.currentGalleryFailed else 0
-            // 목록을 모으는 동안에도 카드가 이 갤러리 이름 옆에 쪽수를 보이게 미리 넣는다(최근 글부터 경로와 같게).
-            _currentGallery.value = galleryName
-            startGalleryLog(galleryName, itemLabel, total = null)
-            val canRestoreQueue = DeleteQueueCheckpoint.canRestoreQueue(
-                hasPersistedQueue = savedTask.hasPersistedQueue,
-                queueGalleryIndex = savedTask.queueGalleryIndex,
-                currentGalleryIndex = index,
-                hasQueueFile = deleteTaskStore.hasQueue(savedTask.id)
-            )
+            currentGalleryCaptchaSolved = 0
+            currentGalleryFailed = 0
+            val run = GalleryRun(gno, initialTask.galleryMap[gno] ?: "갤러리 #${index + 1}",
+                if (deleteType == "posting") "글" else "댓글", index, totalGalleries)
+            _currentGallery.value = run.name
             _currentGalleryEstimatedTimeLeft.value = 0L
-            if (!canRestoreQueue) currentGalleryFailed = 0
-            if (!updateTask(force = true) {
-                    it.copy(
-                        currentGalleryIndex = index,
-                        currentGalleryName = galleryName,
-                        completedGalleries = completedGalleries,
-                        currentGalleryDeleted = if (canRestoreQueue) it.currentGalleryDeleted else 0,
-                        currentGallerySkipped = if (canRestoreQueue) it.currentGallerySkipped else 0,
-                        currentGalleryCaptchaSolved = currentGalleryCaptchaSolved,
-                        currentGalleryFailed = currentGalleryFailed,
-                        totalDeleted = totalDeleted,
-                        state = DeleteTaskState.RUNNING,
-                        statusMessage = if (canRestoreQueue) "$galleryName 저장 큐 복원 중" else "$galleryName 수집 중",
-                        captchaRequired = false
-                    )
-                }) return
-
-            val postCount: Int
-            var galleryDeleted: Int
-            var gallerySkipped: Int
-
-            if (canRestoreQueue) {
-                val taskWithQueue = currentTask ?: return
-                val remainingQueue = deleteTaskStore.loadRemainingQueue(taskWithQueue.id, taskWithQueue.queueCursor)
-                val queueIsConsistent = remainingQueue != null &&
-                        taskWithQueue.queueCursor in 0..taskWithQueue.queueSize &&
-                        remainingQueue.size + taskWithQueue.queueCursor == taskWithQueue.queueSize
-                if (!queueIsConsistent) {
-                    pauseCurrentTask(DeleteTaskState.INTERRUPTED, "$galleryName 저장 큐를 읽지 못했어요. 작업 기록을 확인해 주세요.")
-                    _isDeleting.value = false
-                    return
-                }
-                cleaner.importCollectedPosts(remainingQueue)
-                postCount = taskWithQueue.queueSize
-                galleryDeleted = taskWithQueue.currentGalleryDeleted
-                gallerySkipped = taskWithQueue.currentGallerySkipped
-                updateGalleryProgressLog(
-                    galleryProgressMessage(
-                        galleryName,
-                        itemLabel,
-                        galleryDeleted,
-                        gallerySkipped,
-                        postCount
-                    )
-                )
-            } else {
-                val taskId = currentTask?.id ?: return
-                // 1쪽부터 읽던 수집은 끊긴 사이 목록이 바뀌었을 수 있어 잇지 않고 1쪽부터 다시 읽는다(최근 쪽만이라 적다).
-                val resumableCollection = savedTask.queueGalleryIndex == index &&
-                        savedTask.collectionTotalPages > 0 &&
-                        savedTask.collectionNextPage >= 0 &&
-                        !savedTask.collectionForward
-                cleaner.clearPostData()
-                deleteTaskStore.deleteQueue(taskId)
-                // 최근 N일만이면 1쪽(최신)부터 읽다가 통째로 오래된 쪽에서 멈춘다. 예전 판에서 끝 쪽부터 읽던 작업은 그대로 잇는다.
-                val forward = !resumableCollection && minPostAgeDaysToDelete >= 0 && dateRecentOnly
-                var totalPages: Int
-                var nextPage: Int
-                if (resumableCollection) {
-                    totalPages = savedTask.collectionTotalPages
-                    nextPage = deleteTaskStore.findNextMissingCollectedPage(taskId, totalPages)
-                    updateGalleryProgressLog(
-                        "📋 $galleryName $itemLabel 목록 수집 중: ${totalPages - nextPage}/$totalPages 페이지"
-                    )
-                } else {
-                    if (!deleteTaskStore.deleteCollectedPages(taskId)) {
-                        pauseCurrentTask(
-                            DeleteTaskState.INTERRUPTED,
-                            "$galleryName 이전 페이지 수집 데이터를 정리하지 못했어요. 저장 공간을 확인한 뒤 이어서 진행해 주세요."
-                        )
-                        _isDeleting.value = false
-                        return
-                    }
-                    totalPages = cleaner.getPageCount(gno, deleteType)
-                    if (totalPages <= 0) {
-                        pauseCurrentTask(DeleteTaskState.NETWORK_ERROR, "$galleryName 페이지 수를 불러오지 못했어요. 네트워크 상태를 확인해 주세요.")
-                        _isDeleting.value = false
-                        return
-                    }
-                    nextPage = if (forward) 1 else totalPages
-                    if (!updateTask(force = true) {
-                            it.copy(
-                                queueGalleryIndex = index,
-                                queueSize = 0,
-                                queueCursor = 0,
-                                hasPersistedQueue = false,
-                                collectionTotalPages = totalPages,
-                                collectionNextPage = nextPage,
-                                collectionForward = forward,
-                                currentGalleryDeleted = 0,
-                                currentGallerySkipped = 0
-                            )
-                        }) return
-                }
-
-                val canUseInMemoryCollectionFallback = !resumableCollection
-                val inMemoryCollectedQueue = mutableListOf<CollectedPost>()
-                // 읽는 동안 목록 전체 수가 바뀌면 안 읽은 글이 이미 읽은 쪽으로 옮겨 간다. 그만큼 되돌아가 다시 읽는다.
-                // 1쪽부터면 줄 때(다른 곳에서 지움) 앞 쪽으로 당겨지고, 끝 쪽부터면 늘 때(새 글) 뒤 쪽으로 밀린다.
-                var lastTotalCount: Int? = null
-                var pageSize = 0
-                // 숫자가 이상하게 계속 바뀌어도 끝나도록 갤러리당 다시 읽기는 몇 번까지만.
-                var rereads = 0
-                // 이번 실행에서 저장한 쪽. 다시 읽은 쪽은 덮지 않고 합친다(빠져나간 글도 그 쪽 저장분에 남게).
-                val savedPages = mutableMapOf<Int, List<CollectedPost>>()
-                while ((if (forward) nextPage <= totalPages else nextPage >= 1) && currentCoroutineContext().isActive) {
-                    val currentPage = if (forward) nextPage else totalPages - nextPage + 1
-                    updateGalleryProgressLog(
-                        "📋 $galleryName $itemLabel 목록 수집 중: $currentPage/$totalPages 페이지"
-                    )
-                    delay(timing.pageRequestDelayMillis)
-                    when (val pageResult = cleaner.getPostList(gno, deleteType, nextPage)) {
-                        is PostListResult.Success -> {
-                            pageResult.requireRequestedGallery()
-                            // 빈 쪽(끝을 넘음·갤러리 없음)의 전체 수는 0일 수 있어 보지 않는다.
-                            // shortcut: 이어 읽는 수집(끝 쪽부터)은 앞 실행이 저장한 쪽 내용을 몰라 다시 읽지 않는다. 이어하기 중 밀림이 보이면 저장한 쪽을 읽어 합치게 바꾸기.
-                            if (!resumableCollection && pageResult.posts.isNotEmpty()) {
-                                val grown = (pageResult.totalCount ?: lastTotalCount ?: 0) - (lastTotalCount ?: pageResult.totalCount ?: 0)
-                                lastTotalCount = pageResult.totalCount ?: lastTotalCount
-                                pageSize = maxOf(pageSize, pageResult.posts.size)
-                                val reread = if (forward) pageToRereadAfterShrink(nextPage, pageSize, -grown)
-                                    else pageToRereadAfterGrowth(nextPage, pageSize, grown)
-                                if (reread != nextPage && rereads < 5) {
-                                    rereads++
-                                    nextPage = reread
-                                    // 처음 센 쪽 수 뒤로 밀린 글도 읽고 합친다.
-                                    if (!forward) totalPages = maxOf(totalPages, reread)
-                                    continue
-                                }
-                            }
-                            if (forward && pageIsOlderThanRecentDays(pageResult.posts.map(cleaner::getPostAgeDays), minPostAgeDaysToDelete)) {
-                                // 이 쪽과 그 뒤 쪽은 지울 것이 없다. 앞 쪽까지만 큐로 만든다.
-                                totalPages = nextPage - 1
-                                addLogMessage(recentDaysStopMessage(minPostAgeDaysToDelete, itemLabel))
-                                break
-                            }
-                            val pagePosts = (savedPages[nextPage].orEmpty() + cleaner.exportCollectedPosts(pageResult.posts))
-                                .distinctBy(CollectedPost::postNo)
-                            savedPages[nextPage] = pagePosts
-                            if (canUseInMemoryCollectionFallback) {
-                                inMemoryCollectedQueue.addAll(pagePosts)
-                            }
-                            if (!deleteTaskStore.saveCollectedPage(taskId, nextPage, pagePosts)) {
-                                pauseCurrentTask(DeleteTaskState.INTERRUPTED, "$galleryName ${nextPage}페이지 수집 결과를 저장하지 못했어요.")
-                                _isDeleting.value = false
-                                return
-                            }
-                            if (forward) nextPage++ else nextPage--
-                            if (!updateTask(force = true) {
-                                    it.copy(
-                                        collectionTotalPages = totalPages,
-                                        collectionNextPage = nextPage,
-                                        statusMessage = "$galleryName 수집 중 ($currentPage/$totalPages 페이지 저장)"
-                                    )
-                                }) return
-                        }
-                        is PostListResult.Blocked, PostListResult.Failed -> {
-                            pauseCurrentTask(DeleteTaskState.NETWORK_ERROR, "$galleryName ${nextPage}페이지 수집이 멈췄어요. 이어서 하면 이 페이지부터 다시 시작해요.")
-                            _isDeleting.value = false
-                            return
-                        }
-                    }
-                }
-                currentCoroutineContext().ensureActive()
-                val loadedQueue = deleteTaskStore.loadCollectedPages(taskId, totalPages)
-                    ?: if (canUseInMemoryCollectionFallback) {
-                        logSink.addLog(
-                            "Delete",
-                            "$galleryName 페이지별 수집 데이터 병합 실패, 현재 실행 중 수집 데이터로 복구: ${inMemoryCollectedQueue.size}개"
-                        )
-                        inMemoryCollectedQueue
-                    } else {
-                        null
-                    }
-                // 읽는 동안 목록이 바뀌면(1쪽부터면 새 글이 끼고, 끝 쪽부터면 앞 글이 지워져 당겨짐) 같은 글이 두 쪽에 나온다. 한 번만 지운다.
-                val collectedQueue = loadedQueue?.distinctBy(CollectedPost::postNo)
-                if (collectedQueue == null) {
-                    pauseCurrentTask(DeleteTaskState.INTERRUPTED, "$galleryName 페이지별 수집 데이터를 합치지 못했어요.")
-                    _isDeleting.value = false
-                    return
-                }
-                if (!deleteTaskStore.saveQueue(taskId, collectedQueue)) {
-                    pauseCurrentTask(DeleteTaskState.INTERRUPTED, "$galleryName 수집 결과를 저장하지 못해 삭제를 멈췄어요. 저장 공간을 확인한 뒤 이어서 해 주세요.")
-                    _isDeleting.value = false
-                    return
-                }
-                postCount = collectedQueue.size
-                galleryDeleted = 0
-                gallerySkipped = 0
-                cleaner.importCollectedPosts(collectedQueue)
-                if (!updateTask(force = true) {
-                        it.copy(
-                            queueGalleryIndex = index,
-                            queueSize = postCount,
-                            queueCursor = 0,
-                            hasPersistedQueue = true,
-                            collectionTotalPages = 0,
-                            collectionNextPage = -1,
-                            statusMessage = "$galleryName 삭제 큐 저장 완료 ($postCount 개)"
-                        )
-                    }) return
-                deleteTaskStore.deleteCollectedPages(taskId)
-            }
-
-            if (postCount > 0) {
-                updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, postCount, galleryName)
-            }
-
-            if (cleaner.getPostListSize() == 0) {
-                completeGalleryLog(
-                    galleryName,
-                    itemLabel,
-                    galleryDeleted,
-                    gallerySkipped,
-                    postCount
-                )
-                completedGalleries++
-                _progress.value = completedGalleries.toFloat() / totalGalleries.toFloat()
-                _currentGallery.value = galleryName
-                _deletedCount.value = completedGalleries
-                if (!updateTask(force = true) {
-                        it.copy(
-                            currentGalleryIndex = index + 1,
-                            completedGalleries = completedGalleries,
-                            currentGalleryDeleted = 0,
-                            currentGallerySkipped = 0,
-                            currentGalleryCaptchaSolved = 0,
-                        currentGalleryFailed = 0,
-                            totalDeleted = totalDeleted,
-                            queueGalleryIndex = -1,
-                            queueSize = 0,
-                            queueCursor = 0,
-                            hasPersistedQueue = false,
-                            collectionTotalPages = 0,
-                            collectionNextPage = -1,
-                            statusMessage = "$galleryName 처리 완료"
-                        )
-                    }) return
-                currentTask?.id?.let(deleteTaskStore::deleteQueue)
-                continue
-            }
-
-            updateGalleryProgressLog(
-                galleryProgressMessage(
-                    galleryName,
-                    itemLabel,
-                    galleryDeleted,
-                    gallerySkipped,
-                    postCount
-                )
-            )
-            while (cleaner.getPostListSize() > 0 && currentCoroutineContext().isActive) {
-                val postNo = cleaner.getFirstPost() ?: break
-                if (minPostAgeDaysToDelete >= 0) {
-                    val ageDays = cleaner.getPostAgeDays(postNo)
-                    if (!matchesDateCondition(ageDays, minPostAgeDaysToDelete, dateRecentOnly)) {
-                        failureStreak = 0
-                        gallerySkipped++
-                        deletionSpeedSkippedCount++
-                        logSink.addLog("Service", "날짜 필터 불일치 - 건너뛰기 - postNo: $postNo, ageDays: ${ageDays ?: "unknown"}, minDays: $minPostAgeDaysToDelete, recentOnly: $dateRecentOnly")
-                        cleaner.removeFirstPost()
-                        if (!checkpointItemProgress(galleryDeleted, gallerySkipped, totalDeleted)) return
-                        updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, postCount, galleryName)
-                        updateGalleryProgressLog(galleryProgressMessage(galleryName, itemLabel, galleryDeleted, gallerySkipped, postCount))
-                        updateCurrentGalleryEstimatedTimeLeft(galleryDeleted, gallerySkipped, postCount)
-                        continue
-                    }
-                }
-
-                val regexFilterMismatch = keepsForRegex(cleaner, initialTask, postNo)
-                if (regexFilterMismatch) {
-                    failureStreak = 0
-                    gallerySkipped++
-                    deletionSpeedSkippedCount++
-                    logSink.addLog("Service", "정규식 필터 불일치 - 건너뛰기 - postNo: $postNo")
-                    cleaner.removeFirstPost()
-                    if (!checkpointItemProgress(galleryDeleted, gallerySkipped, totalDeleted)) return
-                    updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, postCount, galleryName)
-                    updateGalleryProgressLog(galleryProgressMessage(galleryName, itemLabel, galleryDeleted, gallerySkipped, postCount))
-                    updateCurrentGalleryEstimatedTimeLeft(galleryDeleted, gallerySkipped, postCount)
-                    continue
-                }
-
-                if (deleteType == "posting" &&
-                    (minRecommendToKeep >= 0 || minCommentToKeep >= 0 || minViewToKeep >= 0)
-                ) {
-                    // 글을 못 열었으면(null) 남기되 실패로 센다. 다시 시도로 넘기지 않는다(조건을 확인하지 못한 글이라).
-                    val keep = keepsForCountConditions(cleaner, initialTask, postNo)
-                    if (keep == null && stopsAfterFailure()) return
-                    if (keep != false) {
-                        if (keep == true) failureStreak = 0
-                        gallerySkipped++
-                        deletionSpeedSkippedCount++
-                        cleaner.removeFirstPost()
-                        if (!checkpointItemProgress(galleryDeleted, gallerySkipped, totalDeleted)) return
-                        updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, postCount, galleryName)
-                        updateGalleryProgressLog(galleryProgressMessage(galleryName, itemLabel, galleryDeleted, gallerySkipped, postCount))
-                        updateCurrentGalleryEstimatedTimeLeft(galleryDeleted, gallerySkipped, postCount)
-                        continue
-                    }
-                }
-
-                if (deleteType == "comment" && (myPostFilterEnabled || dcconOnlyFilterEnabled)) {
-                    // 원글을 못 읽었으면(null) 못 지움으로 세고 "원글 확인 필요"를 남긴다(다시 시도가 원글부터 다시 본다).
-                    val matches = matchesCommentTypeFilter(cleaner, postNo)
-                    if (matches == null && stopsAfterFailure()) return
-                    if (matches != true) {
-                        // 남길 댓글로 확인됐으면 같은 작업에서 전에 원글을 못 읽어 단 못 지움·표시를 뗀다(두 번 세지 않게).
-                        if (matches == false) { failureStreak = 0; clearFailure(deleteType, postNo) }
-                        else recordUncheckedComment(cleaner, initialTask, postNo)
-                        gallerySkipped++
-                        deletionSpeedSkippedCount++
-                        logSink.addLog("Service", "필터 불일치 - 건너뛰기 - postNo: $postNo")
-                        cleaner.removeFirstPost()
-                        if (!checkpointItemProgress(galleryDeleted, gallerySkipped, totalDeleted, force = matches == null)) return
-                        updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, postCount, galleryName)
-                        updateGalleryProgressLog(galleryProgressMessage(galleryName, itemLabel, galleryDeleted, gallerySkipped, postCount))
-                        updateCurrentGalleryEstimatedTimeLeft(galleryDeleted, gallerySkipped, postCount)
-                        continue
-                    }
-                }
-
-                logSink.addLog("Service", "글 삭제 시도 - postNo: $postNo (일반)")
-                markCaptchaDeletionAttemptStarted()
-                var deleteResult = cleaner.deletePost(
-                    postNo,
-                    deleteType,
-                    solveCaptcha = false,
-                    deleteQuestionPosts = deletesRestricted(cleaner, initialTask, postNo)
-                )
-                if (deleteResult is DeleteResult.Error && isCaptchaError(deleteResult.message)) {
-                    val captchaResult = handleCaptcha(
-                        cleaner,
-                        postNo,
-                        deleteType,
-                        galleryName,
-                        postCount,
-                        deletesRestricted(cleaner, initialTask, postNo)
-                    )
-                    if (captchaResult == null) return
-                    deleteResult = captchaResult.result
-                    if (deleteResult is DeleteResult.Success) {
-                        failureStreak = 0
-                        clearFailure(deleteType, postNo)
-                        currentGalleryCaptchaSolved++
-                        galleryDeleted++
-                        totalDeleted++
-                        deletionSpeedDeletedCount++
-                        if (!checkpointItemProgress(galleryDeleted, gallerySkipped, totalDeleted, force = true)) return
-                        cleaner.removeFirstPost()
-                        recordSuccessfulDeletionForCaptchaEstimate()
-                        updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, postCount, galleryName)
-                        updateGalleryProgressLog(galleryProgressMessage(galleryName, itemLabel, galleryDeleted, gallerySkipped, postCount))
-                        updateCurrentGalleryEstimatedTimeLeft(galleryDeleted, gallerySkipped, postCount)
-                        delay(timing.captchaSettleDelayMillis)
-                        continue
-                    }
-                }
-
-                if (deleteResult is DeleteResult.Success) {
-                    failureStreak = 0
-                    clearFailure(deleteType, postNo)
-                    galleryDeleted++
-                    totalDeleted++
-                    deletionSpeedDeletedCount++
-                    if (!checkpointItemProgress(galleryDeleted, gallerySkipped, totalDeleted, force = true)) return
-                    cleaner.removeFirstPost()
-                    recordSuccessfulDeletionForCaptchaEstimate()
-                    updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, postCount, galleryName)
-                    updateGalleryProgressLog(galleryProgressMessage(galleryName, itemLabel, galleryDeleted, gallerySkipped, postCount))
-                    updateCurrentGalleryEstimatedTimeLeft(galleryDeleted, gallerySkipped, postCount)
-                } else {
-                    if (!isRequestFailure(deleteResult)) failureStreak = 0 else if (stopsAfterFailure()) return
-                    val failureReason = when (deleteResult) {
-                        DeleteResult.Failed, DeleteResult.Blocked -> "네트워크 오류"
-                        is DeleteResult.Error -> "삭제 오류: ${deleteResult.message.take(100)}"
-                        is DeleteResult.Excluded -> "삭제 확인 필요: ${deleteResult.message.take(100)}"
-                        is DeleteResult.Success -> "알 수 없는 오류"
-                    }
-                    gallerySkipped++
-                    deletionSpeedSkippedCount++
-                    noteRestricted(cleaner, initialTask, postNo, deleteResult, galleryName)
-                    recordFailure(initialTask, postNo, deleteResult)
-                    logSink.addLog(
-                        "Delete",
-                        if (deleteResult is DeleteResult.Excluded) {
-                            "$galleryName: $postNo 삭제 제외됨 ($failureReason)"
-                        } else {
-                            "$galleryName: $postNo 삭제 실패로 건너뜀 ($failureReason)"
-                        }
-                    )
-                    captchaDeleteAttemptStartedAt = 0L
-                    if (!checkpointItemProgress(galleryDeleted, gallerySkipped, totalDeleted, force = true)) return
-                    cleaner.removeFirstPost()
-                    updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, postCount, galleryName)
-                    updateGalleryProgressLog(galleryProgressMessage(galleryName, itemLabel, galleryDeleted, gallerySkipped, postCount))
-                    updateCurrentGalleryEstimatedTimeLeft(galleryDeleted, gallerySkipped, postCount)
-                }
-
-                delay(timing.postRequestDelayMillis)
-            }
+            startGalleryLog(run.name, run.itemLabel, total = null)
+            val end = (if (initialTask.deleteNewestFirst) deleteNewestFirst(cleaner, initialTask, run)
+                else deleteFromLastPage(cleaner, initialTask, run)) ?: return
             currentCoroutineContext().ensureActive()
             // 그사이 삭제로 답한 갤러리의 저장분을 지운다. 답이 늦으면 다음 갤러리 끝에서, 작업이 끝난 뒤면 이어 지우는 작업으로.
-            val retried = retryAnsweredRestricted(cleaner, galleryName) ?: return
+            val retried = retryAnsweredRestricted(cleaner, run.name) ?: return
             if (retried.isNotEmpty()) {
                 // 건너뛰었다가 지운 글은 제외에서 빼서 두 번 세지 않는다. 갤러리 수는 이 갤러리에서 건너뛴 글만 옮긴다.
                 // 글 단계가 아니면 이 단계 수는 두고 글 수로 넘긴다(countingRestricted).
-                if (initialTask.deleteType == "posting") {
+                val posting = deleteType == "posting"
+                if (posting) {
                     val own = retried.count(galleryRestricted::contains)
-                    galleryDeleted += own
-                    gallerySkipped = (gallerySkipped - own).coerceAtLeast(0)
-                    totalDeleted += retried.size
+                    run.deleted += own
+                    run.skipped = (run.skipped - own).coerceAtLeast(0)
                     deletionSpeedSkippedCount = (deletionSpeedSkippedCount - retried.size).coerceAtLeast(0)
                 }
-                if (!updateTask(force = true) {
-                        it.copy(currentGalleryDeleted = galleryDeleted, currentGallerySkipped = gallerySkipped, totalDeleted = totalDeleted)
-                            .countingRestricted(retried.size)
+                if (!updateTask {
+                        (if (posting) it.copy(totalDeleted = it.totalDeleted + retried.size) else it).countingRestricted(retried.size)
                     }) return
             }
-
-            completeGalleryLog(galleryName, itemLabel, galleryDeleted, gallerySkipped, postCount)
-            completedGalleries++
-            _progress.value = completedGalleries.toFloat() / totalGalleries.toFloat()
-            _currentGallery.value = galleryName
-            _deletedCount.value = completedGalleries
+            completeGalleryLog(run.name, run.itemLabel, run.deleted, run.skipped,
+                total = run.total.takeUnless { end == GalleryEnd.DATE_BOUNDARY })
+            _progress.value = (index + 1).toFloat() / totalGalleries
+            _deletedCount.value = index + 1
             _currentGalleryEstimatedTimeLeft.value = 0L
-            if (!updateTask(force = true) {
-                    it.copy(
-                        currentGalleryIndex = index + 1,
-                        completedGalleries = completedGalleries,
-                        currentGalleryDeleted = 0,
-                        currentGallerySkipped = 0,
-                        currentGalleryCaptchaSolved = 0,
-                        currentGalleryFailed = 0,
-                        totalDeleted = totalDeleted,
-                        queueGalleryIndex = -1,
-                        queueSize = 0,
-                        queueCursor = 0,
-                        hasPersistedQueue = false,
-                        collectionTotalPages = 0,
-                        collectionNextPage = -1,
-                        statusMessage = "$galleryName 처리 완료"
-                    )
-                }) return
-            currentTask?.id?.let(deleteTaskStore::deleteQueue)
         }
 
-        completeDeletion(initialTask, totalDeleted)
+        completeDeletion(initialTask, currentTask?.totalDeleted ?: return)
     }
 
-    /** 끝난 작업에서 늦게 삭제로 답한 저장분만 지운다. 지울 때마다 남은 번호를 저장해 재개하면 이어서 지운다. */
+    /**
+     * 기본 순서(오래된 것부터): 끝 쪽(가장 오래된 쪽)을 읽어 그 쪽 글을 오래된 것부터 지우고 앞 쪽으로 간다. 1쪽까지 보면 끝.
+     * 목록을 먼저 다 모으지 않아 첫 삭제가 바로 시작되고, 멈춘 뒤 같은 설정으로 다시 시작하면 지운 것은 목록에서 빠져 남은 것부터 이어진다.
+     * 한 쪽에서 지우면 그 뒤 글(이미 끝낸 것)만 앞으로 당겨지고 앞 쪽 글은 그대로라, 다음에 읽을 쪽에서 빠지는 글이 없다.
+     * 멈추면 null.
+     */
+    private suspend fun deleteFromLastPage(cleaner: CleanerPort, task: DeleteTaskProgress, run: GalleryRun): GalleryEnd? {
+        val recentOnly = minPostAgeDaysToDelete >= 0 && dateRecentOnly
+        val olderOnly = minPostAgeDaysToDelete >= 0 && !dateRecentOnly
+        val totalPages = cleaner.getPageCount(run.gno, task.deleteType)
+        if (totalPages <= 0) {
+            stopTask(DeleteTaskState.NETWORK_ERROR, "${run.name} 페이지 수를 불러오지 못했어요. $RESTART_HINT.")
+            return null
+        }
+        var page = if (recentOnly) recentStartPage(cleaner, task, run, totalPages) ?: return null else totalPages
+        if (page == 0) return GalleryEnd.DATE_BOUNDARY
+        // 이번 실행에서 끝낸 번호(지움·남김·못 지움). 다시 읽은 쪽에 또 보여도 다시 지우거나 세지 않는다.
+        val done = mutableSetOf<String>()
+        // 읽는 사이 새 글이 생기면(전체 수가 이번에 지운 것보다 덜 줆) 안 끝낸 앞 쪽 글이 지나온 뒤 쪽으로 밀린다.
+        // 그만큼 되돌아가 다시 읽는다(숫자가 이상하게 계속 바뀌어도 끝나도록 한 쪽을 끝낼 때마다 몇 번까지만 — 몇 시간 도는 삭제라 갤러리당 한도면 새 글 몇 개로 금방 바닥난다).
+        // 다른 곳에서 지워 줄면 앞으로만 당겨져 괜찮다.
+        var listTotal: Int? = null
+        var deletedAtListRead = 0
+        var pageSize = 0
+        var rereads = 0
+        // shortcut: 조건으로 남긴 글이 끝 쪽에 쌓여 다시 시작할 때마다 그 쪽들을 한 번씩 다시 읽는다(쪽마다 목록 요청 1번, 글 상세는 KeptPosts가 막음). 남긴 글이 수천 개 넘게 흔해지면 끝 쪽 남김 구간을 건너뛰게 바꾸기.
+        while (page >= 1) {
+            currentCoroutineContext().ensureActive()
+            cleaner.clearPostData()
+            delay(timing.pageRequestDelayMillis)
+            val result = cleaner.getPostList(run.gno, task.deleteType, page)
+            if (result !is PostListResult.Success) {
+                stopTask(DeleteTaskState.NETWORK_ERROR, "${run.name} ${page}페이지를 불러오지 못했어요. $RESTART_HINT.")
+                return null
+            }
+            result.requireRequestedGallery()
+            val posts = result.posts
+            val listed = result.totalCount
+            // 빈 쪽(끝을 넘음)의 전체 수는 0일 수 있어 보지 않는다.
+            if (posts.isNotEmpty() && listed != null) {
+                val grown = listTotal?.let { listed - (it - (run.deleted - deletedAtListRead)) } ?: 0
+                listTotal = listed
+                deletedAtListRead = run.deleted
+                pageSize = maxOf(pageSize, posts.size)
+                // 최근 N일만이면 전체는 1쪽부터 센 최근 쪽들의 글 수다(recentStartPage).
+                if (run.total == null && !recentOnly) {
+                    run.total = listed
+                    showGalleryProgress(run)
+                }
+                val reread = pageToRereadAfterGrowth(page, pageSize, grown)
+                if (reread != page && rereads < 3) {
+                    rereads++
+                    page = reread
+                    continue
+                }
+            }
+            // 그사이 목록이 줄어 끝을 넘은 쪽이면 앞 쪽으로 간다.
+            if (posts.isEmpty()) {
+                page--
+                continue
+            }
+            // "N일 지난 것만": 이 쪽의 가장 오래된 글도 아직 N일이 안 됐으면 이 쪽과 앞 쪽은 모두 더 최근이라 지울 것이 없다.
+            if (olderOnly) {
+                val oldestAge = cleaner.getPostAgeDays(posts.first())
+                if (oldestAge != null && !matchesDateCondition(oldestAge, minPostAgeDaysToDelete, recentOnly = false)) {
+                    addLogMessage(olderDaysStopMessage(minPostAgeDaysToDelete, run.itemLabel))
+                    return GalleryEnd.DATE_BOUNDARY
+                }
+            }
+            // 목록 한 쪽은 오래된 것부터 온다(Cleaner.getPostList). 그 순서대로 지운다.
+            val unprocessed = posts.filterNot { it in done }
+            if (unprocessed.isNotEmpty()) {
+                cleaner.importCollectedPosts(cleaner.exportCollectedPosts(unprocessed))
+                if (!processQueue(cleaner, task, run, done)) return null
+            }
+            page--
+            rereads = 0
+        }
+        return GalleryEnd.DONE
+    }
+
+    /**
+     * "최근 N일 안에 쓴 것만": 끝 쪽부터면 지울 것 없는 오래된 쪽을 다 지나야 해서, 1쪽부터 읽어 통째로 오래된 첫 쪽을 찾는다.
+     * 그 앞 쪽(최근 글이 있는 마지막 쪽)을 돌려주고, 그 쪽들의 글 수를 진행률의 전체로 둔다. 지울 쪽이 없으면 0, 목록을 못 읽어 멈추면 null.
+     */
+    private suspend fun recentStartPage(cleaner: CleanerPort, task: DeleteTaskProgress, run: GalleryRun, totalPages: Int): Int? {
+        var seen = 0
+        for (page in 1..totalPages) {
+            currentCoroutineContext().ensureActive()
+            updateGalleryProgressLog("📋 ${run.name} 최근 ${run.itemLabel} 찾는 중: ${page}페이지")
+            cleaner.clearPostData()
+            delay(timing.pageRequestDelayMillis)
+            val result = cleaner.getPostList(run.gno, task.deleteType, page)
+            if (result !is PostListResult.Success) {
+                stopTask(DeleteTaskState.NETWORK_ERROR, "${run.name} ${page}페이지를 불러오지 못했어요. $RESTART_HINT.")
+                return null
+            }
+            result.requireRequestedGallery()
+            if (result.posts.isEmpty() || pageIsOlderThanRecentDays(result.posts.map(cleaner::getPostAgeDays), minPostAgeDaysToDelete)) {
+                if (result.posts.isNotEmpty()) addLogMessage(recentDaysStopMessage(minPostAgeDaysToDelete, run.itemLabel))
+                run.total = seen
+                return page - 1
+            }
+            seen += result.posts.size
+        }
+        run.total = seen
+        return totalPages
+    }
+
+    /** "최근 글·댓글부터": 1쪽(최신)부터 읽어 쪽마다 최신 것부터 지운다. 지운 게 있으면 뒤 글이 당겨져 오므로 같은 쪽을 다시 읽는다. 멈추면 null. */
+    private suspend fun deleteNewestFirst(cleaner: CleanerPort, task: DeleteTaskProgress, run: GalleryRun): GalleryEnd? {
+        val recentOnly = minPostAgeDaysToDelete >= 0 && dateRecentOnly
+        // 최근 N일만이면 전체를 몰라 남은 시간을 낼 수 없다.
+        if (recentOnly) _currentGalleryEstimatedTimeLeft.value = -1L
+        var page = 1
+        // 이번 실행에서 끝낸 번호. 목록에 다시 보여도(지웠다는 답 뒤 남아 보임·되돌아가 다시 읽음) 또 지우거나 세지 않는다.
+        val done = mutableSetOf<String>()
+        // 지나온 앞 쪽 글이 다른 곳에서 빠지면 다음 쪽 글이 지나온 쪽으로 당겨진다.
+        // 목록 전체 수가 이번에 지운 수보다 더 줄면 그만큼 되돌아가 다시 읽는다(갤러리당 몇 번까지만).
+        var listTotal: Int? = null
+        var deletedAtListRead = 0
+        var listPageSize = 0
+        var listRereads = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            cleaner.clearPostData()
+            delay(timing.pageRequestDelayMillis)
+            val pageResult = cleaner.getPostList(run.gno, task.deleteType, page)
+            if (pageResult !is PostListResult.Success) {
+                stopTask(DeleteTaskState.NETWORK_ERROR, "${run.name} ${page}페이지를 불러오지 못했어요. $RESTART_HINT.")
+                return null
+            }
+            pageResult.requireRequestedGallery()
+            val pagePosts = pageResult.posts
+            val listedTotal = pageResult.totalCount
+            if (listedTotal != null && pagePosts.isNotEmpty()) {
+                val shrunk = listTotal?.let { it - (run.deleted - deletedAtListRead) - listedTotal } ?: 0
+                listTotal = listedTotal
+                deletedAtListRead = run.deleted
+                listPageSize = maxOf(listPageSize, pagePosts.size)
+                val reread = pageToRereadAfterShrink(page, listPageSize, shrunk)
+                if (reread < page && listRereads < 5) {
+                    listRereads++
+                    page = reread
+                    continue
+                }
+            }
+            // 최근 N일만이면 오래된 쪽은 읽지 않으므로 갤로그 전체 수는 진행률의 전체가 아니다(모름으로 둔다).
+            if (run.total == null && listedTotal != null && !recentOnly) {
+                run.total = listedTotal + run.deleted
+                showGalleryProgress(run)
+            }
+            if (recentOnly && pageIsOlderThanRecentDays(pagePosts.map(cleaner::getPostAgeDays), minPostAgeDaysToDelete)) {
+                addLogMessage(recentDaysStopMessage(minPostAgeDaysToDelete, run.itemLabel))
+                return GalleryEnd.DATE_BOUNDARY
+            }
+            if (pagePosts.isEmpty()) return GalleryEnd.DONE
+            val unprocessed = pagePosts.asReversed().filterNot { it in done }
+            if (unprocessed.isEmpty()) {
+                delay(timing.pageRequestDelayMillis)
+                val totalPages = cleaner.getPageCount(run.gno, task.deleteType)
+                if (totalPages <= 0) {
+                    stopTask(DeleteTaskState.NETWORK_ERROR, "${run.name} 페이지 수를 불러오지 못했어요. $RESTART_HINT.")
+                    return null
+                }
+                if (page >= totalPages) return GalleryEnd.DONE
+                page++
+                continue
+            }
+            val deletedBefore = run.deleted
+            cleaner.importCollectedPosts(cleaner.exportCollectedPosts(unprocessed))
+            if (!processQueue(cleaner, task, run, done)) return null
+            if (run.deleted == deletedBefore) page++
+        }
+    }
+
+    /**
+     * 큐(한 쪽에서 아직 끝내지 않은 것)를 순서대로 하나씩 조건을 보고 지운다. 끝낸 번호(지움·남김·못 지움)는 [done]에 넣는다.
+     * 멈추면(연속 실패·캡챠 대기 중 중단·사용자 중단) false. 끝내지 못한 번호는 [done]에 넣지 않아 다시 시작하면 다시 본다.
+     */
+    private suspend fun processQueue(cleaner: CleanerPort, task: DeleteTaskProgress, run: GalleryRun, done: MutableSet<String>): Boolean {
+        /** 맨 앞 번호를 끝냈다. 사용자가 멈춰 작업이 없으면 false. */
+        fun finish(postNo: String, deleted: Boolean): Boolean {
+            done += postNo
+            if (deleted) {
+                run.deleted++
+                deletionSpeedDeletedCount++
+            } else {
+                run.skipped++
+                deletionSpeedSkippedCount++
+            }
+            cleaner.removeFirstPost()
+            val counted = updateTask { if (deleted) it.copy(totalDeleted = it.totalDeleted + 1) else it.copy(totalSkipped = it.totalSkipped + 1) }
+            showGalleryProgress(run)
+            return counted
+        }
+
+        while (cleaner.getPostListSize() > 0 && currentCoroutineContext().isActive) {
+            val postNo = cleaner.getFirstPost() ?: break
+            if (minPostAgeDaysToDelete >= 0) {
+                val ageDays = cleaner.getPostAgeDays(postNo)
+                if (!matchesDateCondition(ageDays, minPostAgeDaysToDelete, dateRecentOnly)) {
+                    failureStreak = 0
+                    logSink.addLog("Service", "날짜 필터 불일치 - 건너뛰기 - postNo: $postNo, ageDays: ${ageDays ?: "unknown"}, minDays: $minPostAgeDaysToDelete, recentOnly: $dateRecentOnly")
+                    if (!finish(postNo, deleted = false)) return false
+                    continue
+                }
+            }
+
+            if (keepsForRegex(cleaner, task, postNo)) {
+                failureStreak = 0
+                logSink.addLog("Service", "정규식 필터 불일치 - 건너뛰기 - postNo: $postNo")
+                if (!finish(postNo, deleted = false)) return false
+                continue
+            }
+
+            if (task.deleteType == "posting" &&
+                (minRecommendToKeep >= 0 || minCommentToKeep >= 0 || minViewToKeep >= 0)
+            ) {
+                // 글을 못 열었으면(null) 남기되 실패로 센다. 다시 시도로 넘기지 않는다(조건을 확인하지 못한 글이라).
+                val keep = keepsForCountConditions(cleaner, task, postNo)
+                if (keep == null && stopsAfterFailure()) return false
+                if (keep != false) {
+                    if (keep == true) failureStreak = 0
+                    if (!finish(postNo, deleted = false)) return false
+                    continue
+                }
+            }
+
+            if (task.deleteType == "comment" && (myPostFilterEnabled || dcconOnlyFilterEnabled)) {
+                // 원글을 못 읽었으면(null) 못 지움으로 세고 "원글 확인 필요"를 남긴다(다시 시도가 원글부터 다시 본다).
+                val matches = matchesCommentTypeFilter(cleaner, postNo)
+                if (matches == null && stopsAfterFailure()) return false
+                if (matches != true) {
+                    // 남길 댓글로 확인됐으면 같은 작업에서 전에 원글을 못 읽어 단 못 지움·표시를 뗀다(두 번 세지 않게).
+                    if (matches == false) { failureStreak = 0; clearFailure(task.deleteType, postNo) }
+                    else recordUncheckedComment(cleaner, task, postNo)
+                    logSink.addLog("Service", "필터 불일치 - 건너뛰기 - postNo: $postNo")
+                    if (!finish(postNo, deleted = false)) return false
+                    continue
+                }
+            }
+
+            logSink.addLog("Service", "글 삭제 시도 - postNo: $postNo (일반)")
+            markCaptchaDeletionAttemptStarted()
+            var deleteResult = cleaner.deletePost(
+                postNo,
+                task.deleteType,
+                solveCaptcha = false,
+                deleteQuestionPosts = deletesRestricted(cleaner, task, postNo)
+            )
+            var solvedCaptcha = false
+            if (deleteResult is DeleteResult.Error && isCaptchaError(deleteResult.message)) {
+                deleteResult = handleCaptcha(
+                    cleaner,
+                    postNo,
+                    task.deleteType,
+                    run.name,
+                    run.total ?: 0,
+                    deletesRestricted(cleaner, task, postNo)
+                )?.result ?: return false
+                solvedCaptcha = deleteResult is DeleteResult.Success
+            }
+
+            if (deleteResult is DeleteResult.Success) {
+                failureStreak = 0
+                clearFailure(task.deleteType, postNo)
+                if (solvedCaptcha) currentGalleryCaptchaSolved++
+                recordSuccessfulDeletionForCaptchaEstimate()
+                // 지웠다는 답 뒤에도 목록에 남아 보이는 글을 또 지우지 않게 끝낸 번호에 넣는다.
+                if (!finish(postNo, deleted = true)) return false
+                if (solvedCaptcha) {
+                    delay(timing.captchaSettleDelayMillis)
+                    continue
+                }
+            } else {
+                if (!isRequestFailure(deleteResult)) failureStreak = 0 else if (stopsAfterFailure()) return false
+                val failureReason = when (deleteResult) {
+                    DeleteResult.Failed, DeleteResult.Blocked -> "네트워크 오류"
+                    is DeleteResult.Error -> "삭제 오류: ${deleteResult.message.take(100)}"
+                    is DeleteResult.Excluded -> "삭제 확인 필요: ${deleteResult.message.take(100)}"
+                    is DeleteResult.Success -> "알 수 없는 오류"
+                }
+                // 갤러리를 알아야 하므로 큐에서 빼기(finish) 전에 적는다.
+                noteRestricted(cleaner, task, postNo, deleteResult, run.name)
+                recordFailure(task, postNo, deleteResult)
+                logSink.addLog(
+                    "Delete",
+                    if (deleteResult is DeleteResult.Excluded) "${run.name}: $postNo 삭제 제외됨 ($failureReason)"
+                    else "${run.name}: $postNo 삭제 실패로 건너뜀 ($failureReason)"
+                )
+                captchaDeleteAttemptStartedAt = 0L
+                if (!finish(postNo, deleted = false)) return false
+            }
+            delay(timing.postRequestDelayMillis)
+        }
+        currentCoroutineContext().ensureActive()
+        return true
+    }
+
+    /** 진행 줄·진행률·남은 시간을 [run]으로 맞춘다. 전체를 모르면 진행 줄만. */
+    private fun showGalleryProgress(run: GalleryRun) {
+        updateGalleryProgressLog(galleryProgressMessage(run.name, run.itemLabel, run.deleted, run.skipped, run.total))
+        val total = run.total?.takeIf { it > 0 } ?: return
+        updateCurrentGalleryEstimatedTimeLeft(run.deleted, run.skipped, total)
+        updateGalleryItemProgress(run.completedGalleries, run.deleted, run.skipped, run.totalGalleries, total, run.name)
+    }
+
+    /** 끝난 작업에서 늦게 삭제로 답한 저장분만 지운다. */
     private suspend fun performRestrictedDeletion(cleaner: CleanerPort, initialTask: DeleteTaskProgress) {
         val galleryName = RESTRICTED_JOB_NAME
         val postNumbers = initialTask.restrictedPostNumbers
@@ -1351,42 +1158,36 @@ class DccleanerExecutionEngine(
         _deletedCount.value = 0
         _currentGallery.value = galleryName
         startGalleryLog(galleryName, "글", total = postNumbers.size)
-        var totalDeleted = initialTask.totalDeleted
         val result = deleteRestrictedPosts(cleaner, galleryName, postNumbers) { deletedSoFar, done ->
             _progress.value = done.toFloat() / postNumbers.size
-            // 마지막 번호는 남겨 둔다. 비면 재개가 갤러리 목록 삭제로 들어간다(이미 지운 글은 성공으로 끝난다).
-            updateTask(force = true) {
-                it.copy(totalDeleted = totalDeleted + deletedSoFar, restrictedPostNumbers = postNumbers.drop(done).ifEmpty { postNumbers.takeLast(1) })
-            }
+            updateTask { it.copy(totalDeleted = deletedSoFar) }
         } ?: return
-        totalDeleted += result.deleted.size
         completeGalleryLog(galleryName, "글", result.deleted.size, result.failed.size, total = postNumbers.size)
         _deletedCount.value = 1
         // 못 지운 글은 작업이 끝날 때 대기 목록으로 되돌려 다시 묻는다.
-        completeDeletion(initialTask, totalDeleted, restrictedFailed = result.failed)
+        completeDeletion(initialTask, result.deleted.size, restrictedFailed = result.failed)
     }
 
     /**
      * 못 지운 번호만 다시 지운다. 조건은 처음에 이미 모두 통과한 글이라 다시 보지 않는다.
      * 단 "원글 확인 필요"(원글을 못 읽어 조건을 확인하지 못한 댓글, [DeleteFailures.postChecks])는 원글부터 다시 본다.
-     * 지울 때마다 남은 번호를 저장해 재개하면 이어서 지운다. 또 못 지운 것은 다시 못 지움으로 남는다.
+     * 또 못 지운 것은 다시 못 지움으로 남는다.
      */
     private suspend fun performRetryDeletion(cleaner: CleanerPort, initialTask: DeleteTaskProgress) {
         val type = initialTask.deleteType
         val galleryName = initialTask.galleryMap[RETRY_FAILED_GALLERY] ?: retryJobName(initialTask.deleteType)
         val itemLabel = if (type == "posting") "글" else "댓글"
         val numbers = initialTask.retryPostNumbers
-        var deleted = initialTask.currentGalleryDeleted
-        var skipped = initialTask.currentGallerySkipped
-        var totalDeleted = initialTask.totalDeleted
-        currentGalleryCaptchaSolved = initialTask.currentGalleryCaptchaSolved
-        currentGalleryFailed = initialTask.currentGalleryFailed
-        val total = deleted + skipped + numbers.size
+        var deleted = 0
+        var skipped = 0
+        currentGalleryCaptchaSolved = 0
+        currentGalleryFailed = 0
+        val total = numbers.size
         _totalCount.value = 1
         _deletedCount.value = 0
         _currentGallery.value = galleryName
         startGalleryLog(galleryName, itemLabel, total)
-        for ((index, postNo) in numbers.withIndex()) {
+        for (postNo in numbers) {
             currentCoroutineContext().ensureActive()
             // "원글 확인 필요" 댓글은 원글부터 다시 읽는다: 내 글(지워진 글 포함)일 때만 지우고, 남의 글이면 남기고, 또 못 읽으면 못 지움.
             val checkUrl = initialTask.failures.postChecks[postNo]?.takeIf { type == "comment" }
@@ -1395,6 +1196,7 @@ class DccleanerExecutionEngine(
                 logSink.addLog("Service", "다시 시도 전 원글 작성자 확인 중 - postNo: $postNo")
                 cleaner.getPostWriterUid(it)
             }
+            val removed: Boolean
             // 글쓴이 코드가 빈 원글(유동 글)은 본 경로처럼 남의 글이다(로그인이 풀려 내 아이디가 빈 때와 같다고 보지 않게).
             if (checkUrl != null && (writer.isNullOrEmpty() || writer != cleaner.getUserId())) {
                 if (writer == null) {
@@ -1407,8 +1209,7 @@ class DccleanerExecutionEngine(
                     clearFailure(type, postNo)
                     logSink.addLog("Delete", "$galleryName: $postNo 남의 글에 단 댓글이라 남김")
                 }
-                skipped++
-                deletionSpeedSkippedCount++
+                removed = false
             } else {
                 markCaptchaDeletionAttemptStarted()
                 // 원래 작업에서 그 갤러리를 삭제 제한 말머리 "삭제"로 답했으면 확인을 넣는다.
@@ -1422,33 +1223,25 @@ class DccleanerExecutionEngine(
                 if (result is DeleteResult.Success) {
                     failureStreak = 0
                     clearFailure(type, postNo)
-                    deleted++
-                    totalDeleted++
-                    deletionSpeedDeletedCount++
                     recordSuccessfulDeletionForCaptchaEstimate()
                 } else {
                     if (!isRequestFailure(result)) failureStreak = 0 else if (stopsAfterFailure()) return
-                    skipped++
-                    deletionSpeedSkippedCount++
                     captchaDeleteAttemptStartedAt = 0L
                     // 삭제 제한 말머리 글로 답이 와도 못 지움(거절)으로 남긴다. 조건으로 남긴 글이 아니다.
                     // 원글을 확인한 뒤 삭제만 실패했으면 다음 다시 시도도 원글부터 본다(표시를 그대로 둔다).
                     recordFailure(initialTask, postNo, result, restrictedFails = true, postCheck = checkUrl)
                     logSink.addLog("Delete", "$galleryName: $postNo 다시 시도했지만 못 지움")
                 }
+                removed = result is DeleteResult.Success
             }
-            if (!updateTask(force = true) {
-                    it.copy(
-                        currentGalleryDeleted = deleted,
-                        currentGallerySkipped = skipped,
-                        currentGalleryCaptchaSolved = currentGalleryCaptchaSolved,
-                        currentGalleryFailed = currentGalleryFailed,
-                        totalDeleted = totalDeleted,
-                        retryPostNumbers = numbers.drop(index + 1),
-                        state = DeleteTaskState.RUNNING,
-                        statusMessage = "$galleryName 처리 중"
-                    )
-                }) return
+            if (removed) {
+                deleted++
+                deletionSpeedDeletedCount++
+            } else {
+                skipped++
+                deletionSpeedSkippedCount++
+            }
+            if (!updateTask { if (removed) it.copy(totalDeleted = it.totalDeleted + 1) else it.copy(totalSkipped = it.totalSkipped + 1) }) return
             _progress.value = (deleted + skipped).toFloat() / total.coerceAtLeast(1)
             updateGalleryProgressLog(galleryProgressMessage(galleryName, itemLabel, deleted, skipped, total))
             delay(timing.postRequestDelayMillis)
@@ -1456,7 +1249,7 @@ class DccleanerExecutionEngine(
         currentCoroutineContext().ensureActive()
         completeGalleryLog(galleryName, itemLabel, deleted, skipped, total)
         _deletedCount.value = 1
-        completeDeletion(initialTask, totalDeleted)
+        completeDeletion(initialTask, currentTask?.totalDeleted ?: return)
     }
 
     /** 옵션이 켜졌거나 사용자가 이 글의 갤러리를 삭제로 답했으면 삭제 제한 말머리 확인을 넣는다. 답은 글에만 적용한다. */
@@ -1526,492 +1319,6 @@ class DccleanerExecutionEngine(
         }
     }
 
-    private suspend fun performNewestFirstDeletion(
-        initialTask: DeleteTaskProgress,
-        totalGalleries: Int,
-        initialCompletedGalleries: Int,
-        initialTotalDeleted: Int
-    ) {
-        val cleaner = cleaner ?: return
-        var completedGalleries = initialCompletedGalleries
-        var totalDeleted = initialTotalDeleted
-
-        for (index in initialTask.currentGalleryIndex until initialTask.selectedGalleries.size) {
-            currentCoroutineContext().ensureActive()
-            galleryRestricted.clear()
-            val gno = initialTask.selectedGalleries[index]
-            val galleryName = initialTask.galleryMap[gno] ?: "갤러리 #${index + 1}"
-            val savedTask = currentTask ?: return
-            val itemLabel = if (initialTask.deleteType == "posting") "글" else "댓글"
-            val resumingGallery = savedTask.currentGalleryIndex == index
-            var galleryDeleted = if (resumingGallery) savedTask.currentGalleryDeleted else 0
-            var gallerySkipped = if (resumingGallery) savedTask.currentGallerySkipped else 0
-            var page = if (resumingGallery) savedTask.newestFirstPage.coerceAtLeast(1) else 1
-            // Gson restores a newly added missing Int field as 0 for old checkpoints.
-            // A resumable gallery necessarily had at least one item, so only positive totals are reusable.
-            var galleryTotal = savedTask.newestFirstTotalCount.takeIf { resumingGallery && it > 0 }
-            // 이 쪽에서 이미 끝낸 번호(이어하기면 저장분). 목록에 다시 보여도 또 지우거나 세지 않는다.
-            val terminalPosts = (if (resumingGallery) savedTask.newestFirstDonePosts else emptyList()).toMutableSet()
-            // 지나온 쪽까지 포함해 끝낸 번호(이번 실행 동안만). 되돌아가 다시 읽은 쪽의 남김·못 지움을 또 세지 않는다.
-            val doneInGallery = terminalPosts.toMutableSet()
-            // 지나온 앞 쪽 글이 다른 곳에서 빠지면 다음 쪽 글이 지나온 쪽으로 당겨진다.
-            // 목록 전체 수가 이번에 지운 수보다 더 줄면 그만큼 되돌아가 다시 읽는다(갤러리당 몇 번까지만).
-            var listTotal: Int? = null
-            var deletedAtListRead = galleryDeleted
-            var listPageSize = 0
-            var listRereads = 0
-            currentGalleryCaptchaSolved =
-                if (resumingGallery) savedTask.currentGalleryCaptchaSolved else 0
-            currentGalleryFailed = if (resumingGallery) savedTask.currentGalleryFailed else 0
-
-            _currentGalleryEstimatedTimeLeft.value = if (galleryTotal == null) -1L else 0L
-            _currentGallery.value = galleryName
-            startGalleryLog(galleryName, itemLabel, total = galleryTotal)
-            updateGalleryProgressLog(
-                galleryProgressMessage(galleryName, itemLabel, galleryDeleted, gallerySkipped, total = galleryTotal)
-            )
-            if (!updateTask(force = true) {
-                    it.copy(
-                        currentGalleryIndex = index,
-                        currentGalleryName = galleryName,
-                        completedGalleries = completedGalleries,
-                        currentGalleryDeleted = galleryDeleted,
-                        currentGallerySkipped = gallerySkipped,
-                        currentGalleryCaptchaSolved = currentGalleryCaptchaSolved,
-                        totalDeleted = totalDeleted,
-                        state = DeleteTaskState.RUNNING,
-                        statusMessage = "$galleryName 최근 ${itemLabel}부터 삭제 중",
-                        captchaRequired = false,
-                        newestFirstPage = page,
-                        newestFirstTotalCount = galleryTotal ?: -1,
-                        newestFirstDonePosts = terminalPosts.toList()
-                    )
-                }) return
-            galleryTotal?.takeIf { it > 0 }?.let { total ->
-                updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, total, galleryName)
-            }
-
-            var galleryFinished = false
-            var stoppedForRecentDays = false
-            while (!galleryFinished && currentCoroutineContext().isActive) {
-                val task = currentTask ?: return
-                val canRestoreQueue = DeleteQueueCheckpoint.canRestoreQueue(
-                    hasPersistedQueue = task.hasPersistedQueue,
-                    queueGalleryIndex = task.queueGalleryIndex,
-                    currentGalleryIndex = index,
-                    hasQueueFile = deleteTaskStore.hasQueue(task.id)
-                )
-
-                val batchSize: Int
-                val batchStartDeleted: Int
-                if (canRestoreQueue) {
-                    val remainingQueue = deleteTaskStore.loadRemainingQueue(task.id, task.queueCursor)
-                    val queueIsConsistent = remainingQueue != null &&
-                            task.queueCursor in 0..task.queueSize &&
-                            remainingQueue.size + task.queueCursor == task.queueSize
-                    if (!queueIsConsistent) {
-                        pauseCurrentTask(DeleteTaskState.INTERRUPTED, "$galleryName 저장 큐를 읽지 못했어요. 작업 기록을 확인해 주세요.")
-                        _isDeleting.value = false
-                        return
-                    }
-                    cleaner.importCollectedPosts(remainingQueue)
-                    batchSize = task.queueSize
-                    batchStartDeleted = task.newestFirstBatchStartDeleted
-                    page = task.newestFirstPage.coerceAtLeast(1)
-                } else {
-                    cleaner.clearPostData()
-                    if (!deleteTaskStore.deleteQueue(task.id)) {
-                        pauseCurrentTask(DeleteTaskState.INTERRUPTED, "$galleryName 이전 삭제 큐를 정리하지 못했어요.")
-                        _isDeleting.value = false
-                        return
-                    }
-                    delay(timing.pageRequestDelayMillis)
-                    val pageResult = cleaner.getPostList(gno, initialTask.deleteType, page)
-                    val pagePosts = when (pageResult) {
-                        is PostListResult.Success -> {
-                            pageResult.requireRequestedGallery()
-                            val listedTotal = pageResult.totalCount
-                            if (listedTotal != null && pageResult.posts.isNotEmpty()) {
-                                val shrunk = listTotal?.let { it - (galleryDeleted - deletedAtListRead) - listedTotal } ?: 0
-                                listTotal = listedTotal
-                                deletedAtListRead = galleryDeleted
-                                listPageSize = maxOf(listPageSize, pageResult.posts.size)
-                                val reread = pageToRereadAfterShrink(page, listPageSize, shrunk)
-                                if (reread < page && listRereads < 5) {
-                                    listRereads++
-                                    page = reread
-                                    if (!updateTask(force = true) { it.copy(newestFirstPage = page) }) return
-                                    continue
-                                }
-                            }
-                            // 최근 N일만이면 오래된 쪽은 읽지 않으므로 갤로그 전체 수는 진행률의 전체가 아니다(모름으로 둔다).
-                            if (galleryTotal == null && pageResult.totalCount != null && !(minPostAgeDaysToDelete >= 0 && dateRecentOnly)) {
-                                // On an old resumed task the DOM count excludes already deleted items,
-                                // while skipped items are still present in the gallog list.
-                                val discoveredTotal = pageResult.totalCount + galleryDeleted
-                                galleryTotal = discoveredTotal
-                                if (!updateTask(force = true) {
-                                        it.copy(newestFirstTotalCount = discoveredTotal)
-                                    }) return
-                                updateGalleryProgressLog(
-                                    galleryProgressMessage(
-                                        galleryName,
-                                        itemLabel,
-                                        galleryDeleted,
-                                        gallerySkipped,
-                                        galleryTotal
-                                    )
-                                )
-                                if (discoveredTotal > 0) {
-                                    updateGalleryItemProgress(completedGalleries, galleryDeleted, gallerySkipped, totalGalleries, discoveredTotal, galleryName)
-                                }
-                            }
-                            pageResult.posts
-                        }
-                        is PostListResult.Blocked, PostListResult.Failed -> {
-                            pauseCurrentTask(
-                                DeleteTaskState.NETWORK_ERROR,
-                                "$galleryName ${page}페이지를 불러오지 못했어요. 이어서 하면 이 페이지부터 다시 시작해요."
-                            )
-                            _isDeleting.value = false
-                            return
-                        }
-                    }
-                    if (minPostAgeDaysToDelete >= 0 && dateRecentOnly &&
-                        pageIsOlderThanRecentDays(pagePosts.map(cleaner::getPostAgeDays), minPostAgeDaysToDelete)
-                    ) {
-                        addLogMessage(recentDaysStopMessage(minPostAgeDaysToDelete, itemLabel))
-                        stoppedForRecentDays = true
-                        galleryFinished = true
-                        continue
-                    }
-                    if (pagePosts.isEmpty()) {
-                        galleryFinished = true
-                        continue
-                    }
-                    // 이 쪽에서 사라진 번호는 더 기억하지 않는다(저장하는 기록이 쪽 크기를 넘지 않게).
-                    terminalPosts.retainAll(pagePosts.toSet())
-
-                    val unprocessedPosts = pagePosts.asReversed().filterNot { it in terminalPosts || it in doneInGallery }
-                    if (unprocessedPosts.isEmpty()) {
-                        delay(timing.pageRequestDelayMillis)
-                        val totalPages = cleaner.getPageCount(gno, initialTask.deleteType)
-                        if (totalPages <= 0) {
-                            pauseCurrentTask(
-                                DeleteTaskState.NETWORK_ERROR,
-                                "$galleryName 페이지 수를 불러오지 못했어요. 이어서 하면 ${page}페이지부터 다시 시작해요."
-                            )
-                            _isDeleting.value = false
-                            return
-                        }
-                        if (page >= totalPages) {
-                            galleryFinished = true
-                            continue
-                        }
-                        page++
-                        terminalPosts.clear()
-                        if (!updateTask(force = true) {
-                                it.copy(
-                                    newestFirstPage = page,
-                                    newestFirstDonePosts = emptyList(),
-                                    statusMessage = "$galleryName 다음 페이지 확인 중"
-                                )
-                            }) return
-                        continue
-                    }
-
-                    val collectedBatch = cleaner.exportCollectedPosts(unprocessedPosts)
-                    if (!deleteTaskStore.saveQueue(task.id, collectedBatch)) {
-                        pauseCurrentTask(DeleteTaskState.INTERRUPTED, "$galleryName ${page}페이지 삭제 큐를 저장하지 못했어요.")
-                        _isDeleting.value = false
-                        return
-                    }
-                    batchSize = collectedBatch.size
-                    batchStartDeleted = galleryDeleted
-                    cleaner.importCollectedPosts(collectedBatch)
-                    if (!updateTask(force = true) {
-                            it.copy(
-                                queueGalleryIndex = index,
-                                queueSize = batchSize,
-                                queueCursor = 0,
-                                hasPersistedQueue = true,
-                                newestFirstPage = page,
-                                newestFirstBatchStartDeleted = batchStartDeleted,
-                                newestFirstDonePosts = terminalPosts.toList(),
-                                currentGalleryDeleted = galleryDeleted,
-                                currentGallerySkipped = gallerySkipped,
-                                statusMessage = "$galleryName ${page}페이지 삭제 중"
-                            )
-                        }) return
-                }
-
-                val result = processNewestFirstBatch(
-                    cleaner = cleaner,
-                    task = initialTask,
-                    galleryName = galleryName,
-                    batchSize = batchSize,
-                    galleryDeleted = galleryDeleted,
-                    gallerySkipped = gallerySkipped,
-                    totalDeleted = totalDeleted,
-                    terminalPosts = terminalPosts,
-                    galleryTotal = galleryTotal,
-                    completedGalleries = completedGalleries,
-                    totalGalleries = totalGalleries
-                ) ?: return
-                galleryDeleted = result.galleryDeleted
-                gallerySkipped = result.gallerySkipped
-                totalDeleted = result.totalDeleted
-                doneInGallery += terminalPosts
-                currentCoroutineContext().ensureActive()
-
-                val deletedInBatch = galleryDeleted > batchStartDeleted
-                if (!deleteTaskStore.deleteQueue(task.id)) {
-                    pauseCurrentTask(DeleteTaskState.INTERRUPTED, "$galleryName 처리한 삭제 큐를 정리하지 못했어요.")
-                    _isDeleting.value = false
-                    return
-                }
-                if (!deletedInBatch) {
-                    page++
-                    terminalPosts.clear()
-                }
-                if (!updateTask(force = true) {
-                        it.copy(
-                            queueSize = 0,
-                            queueCursor = 0,
-                            hasPersistedQueue = false,
-                            newestFirstPage = page,
-                            newestFirstBatchStartDeleted = galleryDeleted,
-                            newestFirstDonePosts = terminalPosts.toList(),
-                            currentGalleryDeleted = galleryDeleted,
-                            currentGallerySkipped = gallerySkipped,
-                            totalDeleted = totalDeleted,
-                            statusMessage = "$galleryName ${page}페이지 확인 중"
-                        )
-                    }) return
-            }
-            currentCoroutineContext().ensureActive()
-            // 그사이 삭제로 답한 갤러리의 저장분을 지운다. 답이 늦으면 다음 갤러리 끝에서, 작업이 끝난 뒤면 이어 지우는 작업으로.
-            val retried = retryAnsweredRestricted(cleaner, galleryName) ?: return
-            if (retried.isNotEmpty()) {
-                // 건너뛰었다가 지운 글은 제외에서 빼서 두 번 세지 않는다. 갤러리 수는 이 갤러리에서 건너뛴 글만 옮긴다.
-                // 글 단계가 아니면 이 단계 수는 두고 글 수로 넘긴다(countingRestricted).
-                if (initialTask.deleteType == "posting") {
-                    val own = retried.count(galleryRestricted::contains)
-                    galleryDeleted += own
-                    gallerySkipped = (gallerySkipped - own).coerceAtLeast(0)
-                    totalDeleted += retried.size
-                    deletionSpeedSkippedCount = (deletionSpeedSkippedCount - retried.size).coerceAtLeast(0)
-                }
-                if (!updateTask(force = true) {
-                        it.copy(currentGalleryDeleted = galleryDeleted, currentGallerySkipped = gallerySkipped, totalDeleted = totalDeleted)
-                            .countingRestricted(retried.size)
-                    }) return
-            }
-
-            completeGalleryLog(
-                galleryName,
-                itemLabel,
-                galleryDeleted,
-                gallerySkipped,
-                // 오래된 쪽을 읽지 않고 멈췄으면 갤로그 전체 수는 다 못 채우므로 본 것까지를 전체로 보인다.
-                total = galleryTotal.takeUnless { stoppedForRecentDays }
-            )
-            completedGalleries++
-            _progress.value = completedGalleries.toFloat() / totalGalleries.toFloat()
-            _currentGallery.value = galleryName
-            _deletedCount.value = completedGalleries
-            if (!updateTask(force = true) {
-                    it.copy(
-                        currentGalleryIndex = index + 1,
-                        completedGalleries = completedGalleries,
-                        currentGalleryDeleted = 0,
-                        currentGallerySkipped = 0,
-                        currentGalleryCaptchaSolved = 0,
-                        currentGalleryFailed = 0,
-                        totalDeleted = totalDeleted,
-                        queueGalleryIndex = -1,
-                        queueSize = 0,
-                        queueCursor = 0,
-                        hasPersistedQueue = false,
-                        newestFirstPage = 1,
-                        newestFirstBatchStartDeleted = 0,
-                        newestFirstTotalCount = -1,
-                        newestFirstDonePosts = emptyList(),
-                        statusMessage = "$galleryName 처리 완료"
-                    )
-                }) return
-            currentTask?.id?.let(deleteTaskStore::deleteQueue)
-        }
-
-        completeDeletion(initialTask, totalDeleted)
-    }
-
-    private suspend fun processNewestFirstBatch(
-        cleaner: CleanerPort,
-        task: DeleteTaskProgress,
-        galleryName: String,
-        batchSize: Int,
-        galleryDeleted: Int,
-        gallerySkipped: Int,
-        totalDeleted: Int,
-        terminalPosts: MutableSet<String>,
-        galleryTotal: Int?,
-        completedGalleries: Int,
-        totalGalleries: Int
-    ): NewestFirstBatchResult? {
-        var deleted = galleryDeleted
-        var skipped = gallerySkipped
-        var deletedTotal = totalDeleted
-        val itemLabel = if (task.deleteType == "posting") "글" else "댓글"
-        // 끝낸 번호도 같이 저장해 이어할 때 이 쪽의 남김·못 지움을 다시 세지 않는다.
-        fun checkpoint(force: Boolean = false) = checkpointItemProgress(deleted, skipped, deletedTotal, force, terminalPosts)
-        fun updateProgress() {
-            updateGalleryProgressLog(
-                galleryProgressMessage(galleryName, itemLabel, deleted, skipped, galleryTotal)
-            )
-            galleryTotal?.let { total ->
-                updateCurrentGalleryEstimatedTimeLeft(deleted, skipped, total)
-                if (total > 0) updateGalleryItemProgress(completedGalleries, deleted, skipped, totalGalleries, total, galleryName)
-            }
-        }
-
-        while (cleaner.getPostListSize() > 0 && currentCoroutineContext().isActive) {
-            val postNo = cleaner.getFirstPost() ?: break
-            if (minPostAgeDaysToDelete >= 0) {
-                val ageDays = cleaner.getPostAgeDays(postNo)
-                if (!matchesDateCondition(ageDays, minPostAgeDaysToDelete, dateRecentOnly)) {
-                    failureStreak = 0
-                    skipped++
-                    deletionSpeedSkippedCount++
-                    terminalPosts += postNo
-                    cleaner.removeFirstPost()
-                    if (!checkpoint()) return null
-                    updateProgress()
-                    continue
-                }
-            }
-
-            val regexFilterMismatch = keepsForRegex(cleaner, task, postNo)
-            if (regexFilterMismatch) {
-                failureStreak = 0
-                skipped++
-                deletionSpeedSkippedCount++
-                terminalPosts += postNo
-                cleaner.removeFirstPost()
-                if (!checkpoint()) return null
-                updateProgress()
-                continue
-            }
-
-            if (task.deleteType == "posting" &&
-                (minRecommendToKeep >= 0 || minCommentToKeep >= 0 || minViewToKeep >= 0)
-            ) {
-                // 글을 못 열었으면(null) 남기되 실패로 센다.
-                val keep = keepsForCountConditions(cleaner, task, postNo)
-                if (keep == null && stopsAfterFailure()) return null
-                if (keep != false) {
-                    if (keep == true) failureStreak = 0
-                    skipped++
-                    deletionSpeedSkippedCount++
-                    terminalPosts += postNo
-                    cleaner.removeFirstPost()
-                    if (!checkpoint()) return null
-                    updateProgress()
-                    continue
-                }
-            }
-
-            if (task.deleteType == "comment" && (myPostFilterEnabled || dcconOnlyFilterEnabled)) {
-                // 원글을 못 읽었으면(null) 못 지움으로 세고 "원글 확인 필요"를 남긴다.
-                val matches = matchesCommentTypeFilter(cleaner, postNo)
-                if (matches == null && stopsAfterFailure()) return null
-                if (matches != true) {
-                    // 남길 댓글로 확인됐으면 같은 작업에서 전에 원글을 못 읽어 단 못 지움·표시를 뗀다(두 번 세지 않게).
-                    if (matches == false) { failureStreak = 0; clearFailure(task.deleteType, postNo) }
-                    else recordUncheckedComment(cleaner, task, postNo)
-                    skipped++
-                    deletionSpeedSkippedCount++
-                    terminalPosts += postNo
-                    cleaner.removeFirstPost()
-                    if (!checkpoint(force = matches == null)) return null
-                    updateProgress()
-                    continue
-                }
-            }
-
-            markCaptchaDeletionAttemptStarted()
-            var deleteResult = cleaner.deletePost(
-                postNo,
-                task.deleteType,
-                solveCaptcha = false,
-                deleteQuestionPosts = deletesRestricted(cleaner, task, postNo)
-            )
-            if (deleteResult is DeleteResult.Error && isCaptchaError(deleteResult.message)) {
-                val captchaResult = handleCaptcha(
-                    cleaner,
-                    postNo,
-                    task.deleteType,
-                    galleryName,
-                    batchSize,
-                    deletesRestricted(cleaner, task, postNo)
-                )
-                    ?: return null
-                deleteResult = captchaResult.result
-                if (deleteResult is DeleteResult.Success) {
-                    failureStreak = 0
-                    clearFailure(task.deleteType, postNo)
-                    terminalPosts += postNo
-                    currentGalleryCaptchaSolved++
-                    deleted++
-                    deletedTotal++
-                    deletionSpeedDeletedCount++
-                    if (!checkpoint(force = true)) return null
-                    cleaner.removeFirstPost()
-                    recordSuccessfulDeletionForCaptchaEstimate()
-                    updateProgress()
-                    delay(timing.captchaSettleDelayMillis)
-                    continue
-                }
-            }
-
-            if (deleteResult is DeleteResult.Success) {
-                failureStreak = 0
-                clearFailure(task.deleteType, postNo)
-                // 지웠다는 답 뒤에도 목록에 남아 보이는 글을 또 지우지 않게.
-                terminalPosts += postNo
-                deleted++
-                deletedTotal++
-                deletionSpeedDeletedCount++
-                if (!checkpoint(force = true)) return null
-                cleaner.removeFirstPost()
-                recordSuccessfulDeletionForCaptchaEstimate()
-                updateProgress()
-            } else {
-                if (!isRequestFailure(deleteResult)) failureStreak = 0 else if (stopsAfterFailure()) return null
-                skipped++
-                deletionSpeedSkippedCount++
-                terminalPosts += postNo
-                noteRestricted(cleaner, task, postNo, deleteResult, galleryName)
-                recordFailure(task, postNo, deleteResult)
-                logSink.addLog(
-                    "Delete",
-                    if (deleteResult is DeleteResult.Excluded) {
-                        "$galleryName: $postNo 삭제 제외됨 (삭제 확인 필요: ${deleteResult.message.take(100)})"
-                    } else {
-                        "$galleryName: $postNo 삭제 실패로 건너뜀"
-                    }
-                )
-                captchaDeleteAttemptStartedAt = 0L
-                if (!checkpoint(force = true)) return null
-                cleaner.removeFirstPost()
-                updateProgress()
-            }
-            delay(timing.postRequestDelayMillis)
-        }
-        currentCoroutineContext().ensureActive()
-        return NewestFirstBatchResult(deleted, skipped, deletedTotal)
-    }
-
     /** 작업 마무리. 이어서 할 단계가 있으면 같은 코루틴에서 바로 넘어가 삭제 중 상태(포그라운드 서비스)가 끊기지 않게 한다. */
     private suspend fun completeDeletion(
         initialTask: DeleteTaskProgress,
@@ -2019,7 +1326,7 @@ class DccleanerExecutionEngine(
         restrictedFailed: List<String> = emptyList()
     ) {
         val cleaner = cleaner ?: return
-        // 작업 기록을 지우기 전에(캡챠로 멈춰도 이어 할 수 있게) 삭제로 답한 저장분을 남김없이 지운다.
+        // 작업을 끝내기 전에 삭제로 답한 저장분을 남김없이 지운다.
         // 못 지운 번호는 다 돈 뒤에 되돌려(같은 번호를 거듭 지우지 않게) 끝날 때 다시 묻는다.
         val failed = restrictedFailed.toMutableList()
         var retried = 0
@@ -2035,7 +1342,7 @@ class DccleanerExecutionEngine(
             restrictedPosts.putBack(failed)
         }
         val totalDeleted = phaseDeleted + if (initialTask.deleteType == "posting") retried else 0
-        if (retried > 0 && !updateTask(force = true) { it.copy(totalDeleted = totalDeleted).countingRestricted(retried) }) return
+        if (retried > 0 && !updateTask { it.copy(totalDeleted = totalDeleted).countingRestricted(retried) }) return
         val completedTask = currentTask
         // 글 단계가 아닐 때 지운 저장분은 기록의 앞 단계 글 수에 더해 두었다.
         val carried = completedTask ?: initialTask
@@ -2045,12 +1352,10 @@ class DccleanerExecutionEngine(
         if (followUp != null) {
             val job = currentCoroutineContext()[Job]
             currentCoroutineContext().ensureActive()
-            val now = System.currentTimeMillis()
-            // 중단(기록 삭제)·일시정지·키 변경(updateTask)과 엇갈리면 멈춘 작업의 다음 단계가 남거나 끝난 기록이 되살아나서,
-            // 같은 잠금 안에서 최신 기록을 확인하고 저장·교체한다.
+            // 중단·일시정지·키 변경(updateTask)과 엇갈리지 않게 같은 잠금 안에서 최신 작업을 확인하고 바꾼다.
             val next = synchronized(this) {
                 val latest = currentTask
-                // 사용자가 멈췄으면 그대로 끝내고, 일시정지됐으면 첫 단계 기록이 남아 이어하기 때 바로 다음 단계로 넘어간다.
+                // 사용자가 멈췄거나 일시정지됐으면 다음 단계로 넘어가지 않는다.
                 if (latest == null || latest.id != completedTask.id || latest.state != DeleteTaskState.RUNNING) return
                 val next = followUp.copy(
                     loginId = latest.loginId,
@@ -2062,26 +1367,13 @@ class DccleanerExecutionEngine(
                     failures = latest.failures,
                     state = DeleteTaskState.RUNNING,
                     statusMessage = "",
-                    captchaRequired = false,
-                    createdAt = now,
-                    updatedAt = now
+                    captchaRequired = false
                 )
-                // 다음 단계를 먼저 저장하고 끝난 기록을 지워야 중간에 꺼져도 이어서 할 작업이 남는다.
-                if (!deleteTaskStore.save(next)) {
-                    handleTaskPersistenceFailure("다음 단계 삭제 작업을 저장하지 못했어요.")
-                    return
-                }
-                if (!deleteTaskStore.remove(latest.id)) {
-                    handleTaskPersistenceFailure("완료된 삭제 작업 기록을 정리하지 못했어요.")
-                    return
-                }
                 currentTask = next
-                // 다음 단계도 같은 작업이라 답·저장분을 이어 쓴다(다음 단계를 멈췄다 재개해도 지우지 않게).
+                // 다음 단계도 같은 작업이라 답·저장분을 이어 쓴다.
                 restrictedPosts.claim(next.id, keep = true)
                 // 키 등록과 엇갈려 옛 키로 되돌리지 않게 같은 잠금 안에서 적용한다.
                 applyTaskSettings(next)
-                operationsSinceCheckpoint = 0
-                lastCheckpointAt = now
                 next
             }
             // 멈춤 요청이 이미 삭제 중 표시를 껐으면 다시 켜지 않는다. 켜면 작업 없이 삭제 중으로 남는다.
@@ -2100,14 +1392,9 @@ class DccleanerExecutionEngine(
             performDeletion(next)
             return
         }
-        // 키 등록(useTwoCaptchaKey)이 사이에 끼어 끝난 기록을 다시 저장하지 않게 같은 잠금 안에서 지운다.
-        val removed = synchronized(this) {
-            (completedTask == null || deleteTaskStore.remove(completedTask.id)).also { if (it) currentTask = null }
-        }
-        if (!removed) {
-            handleTaskPersistenceFailure("완료된 삭제 작업 기록을 정리하지 못했어요.")
-            return
-        }
+        synchronized(this) { currentTask = null }
+        // 지울 것은 다 지웠다. 뒤이은 방명록 기록 중에 멈추거나 앱이 꺼져도 멈춤으로 알리지 않는다.
+        stopTrace?.save(null)
         cleaner.clearPostData()
         if (initialTask.recordGuestbookLog) {
             updateDeleteProgressStatus("📝 방명록 가동 기록 작성 중")
@@ -2161,12 +1448,6 @@ class DccleanerExecutionEngine(
         else copy(carriedDeletedPosts = carriedDeletedPosts + count, carriedKept = (carriedKept - count).coerceAtLeast(0))
 
     private fun phaseLabel(deleteType: String): String = if (deleteType == "posting") "게시글" else "댓글"
-
-    private data class NewestFirstBatchResult(
-        val galleryDeleted: Int,
-        val gallerySkipped: Int,
-        val totalDeleted: Int
-    )
 
     /**
      * 추천·댓글·조회 기준으로 남길 글이면 true, 지울 글이면 false. 글을 못 열었으면 null(남기되 실패로 센다).
@@ -2383,7 +1664,7 @@ class DccleanerExecutionEngine(
                         _showCaptchaDialog.value = false
                         resetCaptchaEstimateCycle()
                         cleaner.resetCaptchaState()
-                        if (!updateTask(force = true) {
+                        if (!updateTask {
                                 it.copy(state = DeleteTaskState.RUNNING, statusMessage = "캡챠 해결 완료, 삭제 재개 중", captchaRequired = false)
                             }) return null
                         updateDeleteProgressStatus("✅ 캡챠가 풀려 이어서 지워요")
@@ -2396,7 +1677,7 @@ class DccleanerExecutionEngine(
             if (currentCoroutineContext().isActive && !_captchaFlag.value) {
                 val solveWithUpdatedKey = _isTwoCaptchaConfigured.value && twoCaptchaKeyGeneration != keyAtPrompt
                 delay(timing.captchaSettleDelayMillis)
-                if (!updateTask(force = true) {
+                if (!updateTask {
                         it.copy(
                             state = DeleteTaskState.RUNNING,
                             statusMessage = "캡챠 해결 완료, 삭제 재개 중",
@@ -2432,11 +1713,11 @@ class DccleanerExecutionEngine(
     }
 }
 
-/** 삭제·확인 요청이 연달아 이만큼 실패하면 멈춘다(로그인 풀림·차단·연결 끊김에 남은 것을 모두 못 지움으로 넘기지 않게). */
-/** 초고속으로 바꾸려고 멈춘 일반 삭제의 이어하기 카드 문구. 초고속 시작을 취소했을 때만 카드로 보인다. */
+/** 초고속으로 바꾸려고 멈춘 일반 삭제의 멈춘 까닭. */
 internal const val HAND_OFF_PAUSE_MESSAGE = "초고속 삭제로 바꾸려고 멈췄어요"
+/** 삭제·확인 요청이 연달아 이만큼 실패하면 멈춘다(로그인 풀림·차단·연결 끊김에 남은 것을 모두 못 지움으로 넘기지 않게). */
 internal const val FAILURE_STREAK_LIMIT = 3
-internal const val FAILURE_STREAK_PAUSE_MESSAGE = "연결이 끊겼거나 로그인이 풀려서 멈췄어요. 이어서 하면 여기서부터 다시 지워요."
+internal const val FAILURE_STREAK_PAUSE_MESSAGE = "연결이 끊겼거나 로그인이 풀려서 멈췄어요. $RESTART_HINT."
 
 /** 캡챠 대기 중 다시 지워 보는 간격: 앱을 보는 중. */
 internal const val CAPTCHA_RECHECK_FOREGROUND_MILLIS = 10_000L
@@ -2502,6 +1783,10 @@ fun pageIsOlderThanRecentDays(ageDays: List<Long?>, days: Int): Boolean =
 /** 목록 읽기를 멈출 때 진행 창에 남기는 한 줄. */
 fun recentDaysStopMessage(days: Int, itemLabel: String): String =
     "📅 최근 ${days}일 ${itemLabel}까지만 확인했어요. 그 전 ${itemLabel}은 그대로 둬요"
+
+/** "N일 지난 것만"에서 끝 쪽부터 읽다가 남은 쪽이 모두 N일 안 된 것이라 멈출 때 남기는 한 줄. */
+fun olderDaysStopMessage(days: Int, itemLabel: String): String =
+    "📅 ${days}일 지난 ${itemLabel}은 다 확인했어요. 최근 ${days}일 ${itemLabel}은 그대로 둬요"
 
 /**
  * 1쪽부터 목록을 읽는 중 전체 수가 [shrunk]개 줄었으면, 아직 안 읽은 글이 그만큼 이미 읽은 쪽(1..[nextPage]-1)으로 당겨졌을 수 있다.

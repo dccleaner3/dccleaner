@@ -24,6 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import com.dccleaner.app.ui.cleaner.GalleryListReload
 import com.dccleaner.app.runtime.CommentCleanerLog
+import com.dccleaner.app.runtime.StopTraceStore
+import com.dccleaner.app.runtime.stopTraceSupersededByFast
 import com.dccleaner.app.ui.cleaner.LocalGalleryListReload
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,11 +46,6 @@ import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.DeletePhase
 import com.dccleaner.app.model.DeleteTaskProgress
 import com.dccleaner.app.model.DeleteTaskStartValidator
-import com.dccleaner.app.model.resumableFrom
-import com.dccleaner.app.model.resumeGalleryMap
-import com.dccleaner.app.model.resumesWithoutStartDialog
-import com.dccleaner.app.model.savedDeleteQuestionPosts
-import com.dccleaner.app.model.withSavedTask
 import com.dccleaner.app.model.GallListResult
 import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
 import com.dccleaner.app.model.retryTask
@@ -136,7 +133,9 @@ fun DesktopDccleanerApp(
     onCloseCancelled: () -> Unit = {},
     onExit: () -> Unit = {}
 ) {
-    val taskStore = remember { DesktopDeleteTaskStore() }
+    val gallerySelectionStore = remember { DesktopGallerySelectionStore() }
+    // 예전 판이 남긴 이어하기 기록 파일을 지운다(지금 판은 쓰지 않는다).
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { deleteOldTaskRecords() } }
     val themeStore = remember { DesktopThemePreferenceStore() }
     val credentialStore = remember {
         if (credentialStorageSupported()) runCatching { DesktopCredentialStore() }.getOrNull() else null
@@ -180,9 +179,12 @@ fun DesktopDccleanerApp(
             wasRunning = state is MyRecapState.Loading
         }
     }
+    // 앱이 꺼져 멈춘 일반 삭제의 표시. 켤 때 한 번 읽어 클리너 탭에 한 줄로 알린다.
+    val stopTraceStore = remember { StopTraceStore(File(DesktopPaths.appDataDir, "delete_stop_trace")) }
+    var stopTrace by remember { mutableStateOf(stopTraceStore.load()) }
     val controller = remember {
         DccleanerTaskController(
-            deleteTaskStore = taskStore,
+            stopTrace = stopTraceStore,
             logSink = logSink,
             // 삭제 완료·캡챠·중단은 클리너 탭이나 삭제 진행 창을 보고 있으면 화면에 이미 나와 알리지 않는다.
             notifier = object : RuntimeNotifier {
@@ -226,9 +228,15 @@ fun DesktopDccleanerApp(
     var id by remember { mutableStateOf("") }
     var pw by remember { mutableStateOf("") }
     var loginInfo by remember { mutableStateOf<UserInfo?>(null) }
+    // 같은 계정의 초고속 작업이 돌면 멈춘 일반 삭제를 이어받은 것이라 멈춤 표시를 지운다(넘기기 때와 같다).
+    LaunchedEffect(proxyCleaner.hasActiveJob, loginInfo?.userId) {
+        if (stopTraceSupersededByFast(stopTrace, loginInfo?.userId, proxyCleaner.hasActiveJob)) {
+            stopTrace = null
+            withContext(Dispatchers.IO) { stopTraceStore.save(null) }
+        }
+    }
     var saveLogin by remember { mutableStateOf(credentialStore != null) }
     var savedAccounts by remember { mutableStateOf(emptyList<SavedAccount>()) }
-    var interruptedTasks by remember { mutableStateOf<List<DeleteTaskProgress>>(emptyList()) }
     var isLoggingIn by remember { mutableStateOf(false) }
     var sessionExpired by remember { mutableStateOf(false) }
     var postingGallList by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -339,16 +347,11 @@ fun DesktopDccleanerApp(
     var isCheckingDeletionSession by remember { mutableStateOf(false) }
     var deletionSessionCheckJob by remember { mutableStateOf<Job?>(null) }
     var showDeleteProgressDialog by remember { mutableStateOf(false) }
-    // 이어하기로 연 삭제 시작 창의 작업. 창에서 일반·2Captcha로 시작하면 저장된 진행에서 이어 간다.
-    var resumeTaskPending by remember { mutableStateOf<DeleteTaskProgress?>(null) }
     var showStopDeleteDialog by remember { mutableStateOf(false) }
     var showErrorDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
     var accountToDelete by remember { mutableStateOf<SavedAccount?>(null) }
-    var deleteTaskToRemove by remember { mutableStateOf<DeleteTaskProgress?>(null) }
-    var restoringTaskId by remember { mutableStateOf<String?>(null) }
-    var restoringMessage by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) }
     var developerMode by remember {
         mutableStateOf(themeStore.getDeveloperMode())
@@ -450,13 +453,12 @@ fun DesktopDccleanerApp(
         userDataRefreshRequest++
     }
 
-    /** 못 지운 번호만 다시 지우는 작업을 시작하거나 이어 간다. */
-    fun resumeRetryTask(task: DeleteTaskProgress) {
+    /** 못 지운 번호만 다시 지우는 작업을 시작한다. */
+    fun startRetryTask(task: DeleteTaskProgress) {
         runningPhases = task.followUp?.let { listOf(task.deleteType, it.deleteType) } ?: emptyList()
-        restoringTaskId = null
         showDeleteProgressDialog = true
         deleteLog = emptyList()
-        controller.resumeDeletion(task)
+        controller.startTask(task)
     }
 
     fun gallListOf(type: String) = if (type == "posting") postingGallList else commentGallList
@@ -511,6 +513,33 @@ fun DesktopDccleanerApp(
         otherDateRecentOnly = settingsOf(otherTypeOf(deleteType)).dateRecentOnly,
         postContentRegexNegate = postContentRegexNegate, commentContentRegexNegate = commentContentRegexNegate
     )
+    // 고른 갤러리를 계정·종류별로 기기에 남겨 다음 로그인 때 되살린다(같은 갤러리로 바로 다시 시작). 목록을 못 받은 종류는 건드리지 않는다.
+    val postingSelection = settingsOf("posting").selection
+    val commentSelection = settingsOf("comment").selection
+    LaunchedEffect(loginInfo?.userId, postingSelection, commentSelection, postingGallList, commentGallList, galleryListLoading) {
+        // 목록을 새로 받는 중에는 한 종류만 받아 선택이 아직 비어 있을 수 있다. 다 받은 뒤에 남긴다.
+        if (galleryListLoading) return@LaunchedEffect
+        val loginId = cleaner.getUserId().takeIf { loginInfo != null && it.isNotBlank() } ?: return@LaunchedEffect
+        val toSave = mapOf("posting" to postingSelection, "comment" to commentSelection)
+            .filterKeys { gallListOf(it).isNotEmpty() }
+            .mapValues { (type, selection) -> DeleteTaskStartValidator.selectionToSave(selection, gallListOf(type)) }
+        delay(300)
+        withContext(Dispatchers.IO) { toSave.forEach { (type, selection) -> gallerySelectionStore.save(loginId, type, selection) } }
+    }
+
+    /** 로그인해 목록을 처음 받으면 이 계정에서 지난번에 고른 갤러리를 되살린다(목록에 없는 것은 뺀다). 저장분이 없으면 전체. */
+    fun restoreSavedGallerySelection() {
+        val loginId = cleaner.getUserId()
+        selectedGallList = DeleteTaskStartValidator.initialSelection(gallerySelectionStore.get(loginId, deleteType), gallListOf(deleteType))
+        selectionBeforeEmpty = emptyMap()
+        val otherType = otherTypeOf(deleteType)
+        val otherSaved = gallerySelectionStore.get(loginId, otherType)
+        // 저장분이 없으면 다른 종류는 전체로 두되, 날짜 조건·최근부터는 지킨다.
+        otherSelectAll = otherSaved == null
+        if (otherSaved != null) otherTypeSettings = settingsOf(otherType).copy(
+            selection = DeleteTaskStartValidator.initialSelection(otherSaved, gallListOf(otherType)))
+    }
+
     // 너무 길어 저장하지 못한 조건이면 클리너 탭에 알린다(앱을 다시 켜면 이전 조건으로 돌아가므로).
     var conditionsTooLongToSave by remember { mutableStateOf(false) }
     LaunchedEffect(deleteConditions) {
@@ -571,17 +600,16 @@ fun DesktopDccleanerApp(
         selectionBeforeEmpty = emptyMap()
         // 다시 로그인하면 다른 종류 갤러리는 전체로 두되, 날짜 조건·최근부터는 지킨다(몰래 더 지우지 않게).
         otherSelectAll = true
-        interruptedTasks = emptyList()
         deleteLog = emptyList()
         showDeleteProgressDialog = false
         isLoggingIn = false
     }
 
     // 창 밖에서 글·댓글을 썼을 수 있어 돌아오면 다시 불러온다. 요청이 셋이라 1분에 한 번만,
-    // 삭제 중(끝나면 어차피 불러온다)·시작 확인 중·이어하기 준비 중에는 숫자와 선택을 흔들지 않게 건너뛴다.
+    // 삭제 중(끝나면 어차피 불러온다)·시작 확인 중에는 숫자와 선택을 흔들지 않게 건너뛴다.
     LaunchedEffect(windowInfo.isWindowFocused) {
         if (windowInfo.isWindowFocused && loginInfo != null && !isDeleting && !showDeleteConfirmDialog &&
-            restoringTaskId == null && System.nanoTime() - lastUserDataRefreshAt >= 60_000_000_000L
+            System.nanoTime() - lastUserDataRefreshAt >= 60_000_000_000L
         ) requestUserDataRefresh()
     }
 
@@ -602,6 +630,7 @@ fun DesktopDccleanerApp(
             try {
                 galleryListLoading = true
                 val wasEmpty = mapOf("posting" to postingGallList.isEmpty(), "comment" to commentGallList.isEmpty())
+                val previousKeys = mapOf("posting" to postingGallList.keys.toList(), "comment" to commentGallList.keys.toList())
                 loginInfo = cleaner.refreshUserInfo(loginInfo)
 
                 val posting = cleaner.getGallList("posting")
@@ -626,7 +655,8 @@ fun DesktopDccleanerApp(
 
                 // 오류로 빈 목록이 오면 선택을 기억해 두고, 목록이 돌아오면 그 선택을 되살린다(전체로 넓히지 않는다).
                 fun refreshed(type: String, selected: List<String>) = DeleteTaskStartValidator.refreshSelection(
-                    selected, selectionBeforeEmpty[type], wasEmpty.getValue(type), gallListOf(type)
+                    selected, selectionBeforeEmpty[type], wasEmpty.getValue(type), gallListOf(type), gallerySelectionStore.get(uiLoginId, type),
+                    previous = previousKeys.getValue(type)
                 )
                 val remembered = mutableMapOf<String, List<String>>()
                 refreshed(deleteType, selectedGallList).let {
@@ -648,8 +678,6 @@ fun DesktopDccleanerApp(
                 galleryListLoading = false
             }
         }
-
-        interruptedTasks = taskStore.getForLogin(uiLoginId.ifBlank { serviceTaskLoginId })
     }
 
     LaunchedEffect(isDeleting) {
@@ -769,11 +797,6 @@ fun DesktopDccleanerApp(
         stopReason = stopReason,
         displayedTotalCount = totalCount,
         displayedDeleteLog = displayedDeleteLog,
-        interruptedTasks = interruptedTasks,
-        resumeEnabled = !isDeleting && restoringTaskId == null,
-        restoringTaskId = restoringTaskId,
-        focusedTaskId = null,
-        restoringMessage = restoringMessage,
         selectedTab = selectedTab,
         developerMode = developerMode,
         commentCleanerRunning = commentMonitorJob != null,
@@ -811,16 +834,15 @@ fun DesktopDccleanerApp(
         appUpdate = appUpdater?.state ?: AppUpdateState.Idle,
         showErrorDialog = showErrorDialog,
         errorMessage = errorMessage,
-        deleteTaskToRemove = deleteTaskToRemove,
         isCheckingDeletionSession = isCheckingDeletionSession,
         showDeleteConfirmDialog = showDeleteConfirmDialog,
-        resumingTaskId = resumeTaskPending?.id,
         activeFilters = deleteConditions.conditionLines(deleteType, deleteQuestionPosts),
         showDeleteProgressDialog = showDeleteProgressDialog,
         progressDeleteType = serviceDeleteType.ifBlank { deleteType },
         deleteBoth = deleteBoth,
         noDeleteTarget = noDeleteTarget,
         conditionsTooLongToSave = conditionsTooLongToSave,
+        stopTraceLoginId = stopTrace?.loginId,
         commentFirst = commentFirst,
         otherSelectedGallList = otherSettings.selection,
         otherPhase = phaseOf(otherType),
@@ -894,9 +916,8 @@ fun DesktopDccleanerApp(
         }
     }
 
-    /** 삭제 시작 창을 연다(검사·세션 확인 포함). [resume]이면 이어하기로 연 창이다. */
-    fun openStartDeletionDialog(resume: DeleteTaskProgress? = null) {
-        resumeTaskPending = resume
+    /** 삭제 시작 창을 연다(검사·세션 확인 포함). */
+    fun openStartDeletionDialog() {
         if (noDeleteTarget) {
             errorMessage = "지울 것(게시글·댓글)을 먼저 골라 주세요."
             showErrorDialog = true
@@ -914,8 +935,7 @@ fun DesktopDccleanerApp(
                 showErrorDialog = true
                 return
             }
-            // 이어하기로 연 창은 작업에 저장된 갤러리 정보도 본다(이미 다 지워 목록에서 빠진 갤러리가 있어도 저장된 진행에서 이어 간다).
-            if (!DeleteTaskStartValidator.hasCompleteGalleryMap(selection, resume?.resumeGalleryMap(type, gallListOf(type)) ?: gallListOf(type))) {
+            if (!DeleteTaskStartValidator.hasCompleteGalleryMap(selection, gallListOf(type))) {
                 errorMessage = "갤러리 목록을 불러온 뒤 다시 시도해 주세요."
                 showErrorDialog = true
                 return
@@ -1017,10 +1037,7 @@ fun DesktopDccleanerApp(
                     }
                     postingGallList = (posting as? GallListResult.Success)?.galleries ?: emptyMap()
                     commentGallList = (comment as? GallListResult.Success)?.galleries ?: emptyMap()
-                    selectedGallList = gallListOf(deleteType).keys.toList()
-                    selectionBeforeEmpty = emptyMap()
-                    otherSelectAll = true
-                    interruptedTasks = taskStore.getForLogin(cleaner.getUserId())
+                    restoreSavedGallerySelection()
                     isLoggingIn = false
                 }
             },
@@ -1046,7 +1063,6 @@ fun DesktopDccleanerApp(
                 selectionBeforeEmpty = emptyMap()
                 // 다른 종류의 작성일·최근부터 조건은 남기고 갤러리 선택만 비운다(삭제 조건은 앱을 다시 켜도 남는다).
                 otherSelectAll = true
-                interruptedTasks = emptyList()
                 deleteLog = emptyList()
                 showDeleteProgressDialog = false
                 // 안드로이드처럼 클리너 탭에서 다시 시작하고 방명록 명단·메시지를 비운다(다음 계정이 지난 명단을 보지 않게).
@@ -1065,68 +1081,6 @@ fun DesktopDccleanerApp(
                 guestbookAutoStopReason = null
             },
             onStopRunningClick = { showStopDeleteDialog = true },
-            onResumeTask = { task ->
-                // 못 지운 것 다시 시도 작업은 갤러리 선택·조건이 없어 화면 설정을 바꾸지 않고 이어 간다.
-                if (RETRY_FAILED_GALLERY in task.selectedGalleries) resumeRetryTask(task.copy(twoCaptchaApiKey = activeTwoCaptchaKey()))
-                else if (!DeleteTaskStartValidator.hasCompleteGalleryMap(task.selectedGalleries, task.galleryMap)) {
-                    errorMessage = "저장된 작업의 갤러리 정보를 복원하지 못했어요."
-                    showErrorDialog = true
-                } else {
-                    // 조건으로 고르는 작업은 저장된 조건을 화면에 넣고 삭제 시작 창을 연다(방식 고르기·시작 전 검사가 그대로 돈다).
-                    // 번호만 지우는 작업(삭제 제한 말머리 저장분)은 창에 보일 조건이 없어 바로 이어 간다.
-                    val direct = task.resumesWithoutStartDialog()
-                    if (direct) {
-                        restoringTaskId = task.id
-                        restoringMessage = "저장된 설정으로 이어서 삭제를 시작해요"
-                    }
-                    coroutine.launch {
-                        if (direct) kotlinx.coroutines.delay(400)
-                        switchEditedType(task.deleteType)
-                        selectedGallList = task.selectedGalleries
-                        // 이어 하는 작업의 선택이 기억해 둔 선택보다 앞선다.
-                        selectionBeforeEmpty = emptyMap()
-                        val followUp = task.followUp
-                        deleteBoth = followUp != null
-                        noDeleteTarget = false
-                        runningPhases = if (followUp != null) listOf(task.deleteType, followUp.deleteType) else emptyList()
-                        if (followUp != null) {
-                            commentFirst = task.deleteType == "comment"
-                            otherSelectAll = false
-                            otherTypeSettings = TypeSettings(
-                                selection = followUp.selectedGalleries,
-                                dateFilterEnabled = followUp.dateFilterEnabled,
-                                deleteNewestFirst = followUp.deleteNewestFirst,
-                                minPostAgeDaysToDelete = followUp.minPostAgeDaysToDelete.takeIf { it >= 0 }?.toString() ?: "5",
-                                dateRecentOnly = followUp.dateRecentOnly
-                            )
-                        }
-                        if (!direct) {
-                            applyDeleteConditions(deleteConditions.withSavedTask(task))
-                            task.savedDeleteQuestionPosts()?.let { deleteQuestionPosts = it }
-                            openStartDeletionDialog(resume = task)
-                            return@launch
-                        }
-                        restoringTaskId = null
-                        showDeleteProgressDialog = true
-                        controller.resumeDeletion(task.copy(twoCaptchaApiKey = activeTwoCaptchaKey()))
-                    }
-                }
-            },
-            onDeleteTask = { deleteTaskToRemove = it },
-            onDiscardTaskRecord = { taskId ->
-                // 초고속이 시작돼 필요 없어진 기록이라 묻지 않는다. 지우지 못하면 카드가 남을 뿐이다(직접 지울 수 있다).
-                if (taskStore.remove(taskId)) interruptedTasks = taskStore.getForLogin(cleaner.getUserId())
-            },
-            onDeleteAllTasks = {
-                if (!isDeleting && restoringTaskId == null) {
-                    val failedCount = interruptedTasks.count { !taskStore.remove(it.id) }
-                    interruptedTasks = taskStore.getForLogin(cleaner.getUserId())
-                    if (failedCount > 0) {
-                        errorMessage = "작업 기록 ${failedCount}개를 삭제하지 못했어요."
-                        showErrorDialog = true
-                    }
-                }
-            },
             onTabChange = { selectedTab = it },
             onDeveloperModeToggle = {
                 developerMode = !developerMode
@@ -1162,18 +1116,7 @@ fun DesktopDccleanerApp(
                 }
             },
             onStopForProxyHandOff = {
-                controller.stopForHandOff().also { stoppedTaskId ->
-                    if (stoppedTaskId != null) {
-                        // 이어하기로 복원한 선택에는 이미 다 지워 목록에서 빠진 갤러리가 남을 수 있어, 시작 창을 열기 전에 거른다.
-                        selectedGallList = DeleteTaskStartValidator.retainAvailableSelection(selectedGallList, gallListOf(deleteType))
-                        val otherType = if (deleteType == "posting") "comment" else "posting"
-                        if (!otherSelectAll) otherTypeSettings = otherTypeSettings?.let {
-                            it.copy(selection = DeleteTaskStartValidator.retainAvailableSelection(it.selection, gallListOf(otherType)))
-                        }
-                        runningPhases = emptyList()
-                        interruptedTasks = taskStore.getForLogin(cleaner.getUserId())
-                    }
-                }
+                controller.stopForHandOff().also { stopped -> if (stopped) runningPhases = emptyList() }
             },
             onStartCommentCleaner = ::startCommentMonitor,
             onStopCommentCleaner = ::stopCommentMonitor,
@@ -1213,6 +1156,10 @@ fun DesktopDccleanerApp(
                 controller.useTwoCaptchaKey(activeTwoCaptchaKey())
             },
             onShowDeleteDialog = { openStartDeletionDialog() },
+            onDismissStopTrace = {
+                stopTrace = null
+                stopTraceStore.save(null)
+            },
             onSelectedGallListChange = { selectedGallList = it },
             onMinRecommendToKeepChange = { minRecommendToKeep = it },
             onMinCommentToKeepChange = { minCommentToKeep = it },
@@ -1274,36 +1221,13 @@ fun DesktopDccleanerApp(
             onQuitApp = { kotlin.system.exitProcess(0) },
             onOpenReleasePage = { DesktopExternalNavigator.openUrl(RELEASE_PAGE_URL) },
             onDismissError = { showErrorDialog = false },
-            onConfirmDeleteTaskRecord = {
-                deleteTaskToRemove?.let {
-                    if (taskStore.remove(it.id)) {
-                        interruptedTasks = taskStore.getForLogin(cleaner.getUserId())
-                    } else {
-                        errorMessage = "저장된 삭제 작업 기록을 삭제하지 못했어요."
-                        showErrorDialog = true
-                    }
-                }
-                deleteTaskToRemove = null
-            },
-            onDismissDeleteTaskRecord = { deleteTaskToRemove = null },
             onConfirmStartDeletion = {
                 showDeleteConfirmDialog = false
-                val resume = resumeTaskPending
-                resumeTaskPending = null
                 coroutine.launch startDeletion@{
                     deletionSessionCheckJob = null
                     isCheckingDeletionSession = false
                     val firstType = if (!deleteBoth) deleteType else if (commentFirst) "comment" else "posting"
                     val types = if (deleteBoth) listOf(firstType, if (firstType == "posting") "comment" else "posting") else listOf(firstType)
-                    // 이어하기로 연 창이고 창에 보인 조건·갤러리가 그 작업 그대로면 저장된 진행에서 이어 간다.
-                    // 갤러리 정보는 작업에 저장돼 있어 지금 목록에서 빠진 갤러리(이미 다 지움)가 있어도 된다.
-                    if (resume != null && resume.resumableFrom(deleteConditions, deleteQuestionPosts,
-                            types.associateWith { settingsOf(it).selection }, types.associateWith { gallListOf(it).keys })) {
-                        restoringTaskId = null
-                        showDeleteProgressDialog = true
-                        controller.resumeDeletion(resume.copy(twoCaptchaApiKey = activeTwoCaptchaKey()))
-                        return@startDeletion
-                    }
                     if (types.any { !DeleteTaskStartValidator.hasCompleteGalleryMap(settingsOf(it).selection, gallListOf(it)) }) {
                         errorMessage = "갤러리 목록을 불러온 뒤 다시 시도해 주세요."
                         showErrorDialog = true
@@ -1312,7 +1236,6 @@ fun DesktopDccleanerApp(
                     val first = phaseOf(firstType)
                     val followUp = types.getOrNull(1)?.let(::phaseOf)
                     runningPhases = if (followUp != null) types else emptyList()
-                    restoringTaskId = null
                     showDeleteProgressDialog = true
                     deleteLog = emptyList()
                     controller.startDeletion(
@@ -1349,7 +1272,6 @@ fun DesktopDccleanerApp(
                 deletionSessionCheckJob = null
                 isCheckingDeletionSession = false
                 showDeleteConfirmDialog = false
-                resumeTaskPending = null
             },
             onCloseDeleteProgress = { showDeleteProgressDialog = false },
             onOpenDeleteProgress = { showDeleteProgressDialog = true },
@@ -1357,13 +1279,11 @@ fun DesktopDccleanerApp(
                 showDeleteProgressDialog = false
                 runningPhases = emptyList()
                 deleteLog = controllerDeleteLog.ifEmpty { deleteLog }
-                interruptedTasks = taskStore.getForLogin(cleaner.getUserId())
             },
             onStopDeleteRequest = { showStopDeleteDialog = true },
             onConfirmStopDelete = {
                 showStopDeleteDialog = false
                 controller.stopDeletion()
-                interruptedTasks = taskStore.getForLogin(cleaner.getUserId())
             },
             onDismissStopDelete = { showStopDeleteDialog = false },
             onOpenGallogForCaptcha = {
@@ -1372,7 +1292,7 @@ fun DesktopDccleanerApp(
             },
             onRetryFailed = retry@{
                 val task = runResult?.takeIf { it.loginId == cleaner.getUserId() }?.retryTask(activeTwoCaptchaKey()) ?: return@retry
-                if (!controller.isDeleting.value) resumeRetryTask(task)
+                if (!controller.isDeleting.value) startRetryTask(task)
             },
             onAnswerRestricted = { gallery, delete ->
                 // 작업이 끝난 뒤의 삭제는 저장해 둔 글 번호만 지우는 새 작업으로 처리한다.
@@ -1380,7 +1300,6 @@ fun DesktopDccleanerApp(
                 controller.answerRestricted(gallery, delete)
                 if (delete && !controller.isDeleting.value && targets.isNotEmpty()) {
                     runningPhases = emptyList()
-                    restoringTaskId = null
                     showDeleteProgressDialog = true
                     deleteLog = emptyList()
                     controller.startDeletion(

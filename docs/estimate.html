@@ -52,14 +52,18 @@ h1 { font-size: 26px; line-height: 1.35; margin: 12px 0 8px; letter-spacing: -0.
   padding: 10px 4px; min-height: 44px; border-radius: 12px; white-space: nowrap; background: var(--chip); color: var(--text);
 }
 .chip[aria-pressed="true"] { background: var(--blue); color: #fff; }
-.custom { display: none; margin-top: 12px; align-items: center; gap: 8px; }
-.custom.show { display: flex; }
+.custom { display: none; margin-top: 12px; grid-template-columns: 1fr 1fr; gap: 8px; }
+.custom.show { display: grid; }
+.field { display: flex; align-items: center; gap: 6px; min-height: 48px; padding: 0 12px; border-radius: 12px; border: 1.5px solid var(--line); }
+.field:focus-within { border-color: var(--blue); }
 .custom input {
-  font: inherit; font-size: 17px; font-weight: 600; width: 100%; min-height: 48px; padding: 0 14px;
-  border-radius: 12px; border: 1.5px solid var(--line); background: var(--card); color: var(--text);
+  font: inherit; font-size: 17px; font-weight: 600; width: 100%; min-width: 0; min-height: 44px; padding: 0;
+  border: 0; background: transparent; color: var(--text); text-align: right; font-variant-numeric: tabular-nums;
 }
-.custom input:focus { outline: none; border-color: var(--blue); }
+.custom input:focus { outline: none; }
 .custom span { font-size: 15px; color: var(--sub); white-space: nowrap; }
+.sum { grid-column: 1 / -1; margin: 4px 2px 0; font-size: 15px; color: var(--sub); }
+.sum b { color: var(--text); font-variant-numeric: tabular-nums; }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
 .switch-text strong { display: block; font-size: 15px; }
 .switch-text small { display: block; margin-top: 2px; color: var(--sub); font-size: 13px; line-height: 1.5; }
@@ -117,8 +121,9 @@ h1 { font-size: 26px; line-height: 1.35; margin: 12px 0 8px; letter-spacing: -0.
       <button type="button" class="chip" data-count="custom" aria-pressed="false">직접 입력</button>
     </div>
     <div class="custom" id="custom">
-      <input id="custom-input" inputmode="numeric" autocomplete="off" placeholder="예: 32,000" aria-label="지울 글·댓글 수">
-      <span>개</span>
+      <label class="field"><span>글</span><input class="count-input" inputmode="numeric" autocomplete="off" placeholder="0" aria-label="지울 글 수"><span>개</span></label>
+      <label class="field"><span>댓글</span><input class="count-input" inputmode="numeric" autocomplete="off" placeholder="0" aria-label="지울 댓글 수"><span>개</span></label>
+      <p class="sum">합계 <b id="custom-sum">0</b>개</p>
     </div>
   </section>
 
@@ -215,6 +220,7 @@ var PRICING_URL = "https://raw.githubusercontent.com/dccleaner3/dccleaner/main/p
 var KAKAO_FALLBACK = "https://open.kakao.com/o/srjxdlWi";
 var MAX_COUNT = 9999999;
 var pricing = null, count = 10000, noApp = false;
+var countInputs = Array.prototype.slice.call(document.querySelectorAll(".count-input"));
 
 function won(n) { return n.toLocaleString("ko-KR") + "원"; }
 function num(n) { return n.toLocaleString("ko-KR"); }
@@ -280,21 +286,34 @@ document.querySelectorAll(".chip").forEach(function (chip) {
     var custom = chip.dataset.count === "custom";
     document.getElementById("custom").classList.toggle("show", custom);
     if (custom) {
-      var input = document.getElementById("custom-input");
-      input.focus();
-      count = parseInt(input.value.replace(/[^0-9]/g, ""), 10) || 0;
+      countInputs[0].focus();
+      count = customTotal();
     } else {
       count = parseInt(chip.dataset.count, 10);
     }
     render();
   });
 });
-document.getElementById("custom-input").addEventListener("input", function (e) {
-  var digits = e.target.value.replace(/[^0-9]/g, "").replace(/^0+/, "");
-  var n = Math.min(parseInt(digits, 10) || 0, MAX_COUNT);
-  e.target.value = n ? num(n) : "";
-  count = n;
-  render();
+// 입력 중에는 칸의 글자를 다시 쓰지 않는다. 쉼표를 다시 넣으면 커서가 끝으로 튀고("1,000"에서 1을 지우면 0이 다 사라짐),
+// 모바일 키보드는 한 번 지우기에 칸 전체를 지우기도 했다. 숫자·쉼표 밖의 글자만 빼고, 쉼표는 칸을 벗어날 때 넣는다.
+function fieldCount(el) { return Math.min(parseInt(el.value.replace(/[^0-9]/g, ""), 10) || 0, MAX_COUNT); }
+function customTotal() {
+  var total = Math.min(fieldCount(countInputs[0]) + fieldCount(countInputs[1]), MAX_COUNT);
+  document.getElementById("custom-sum").textContent = num(total);
+  return total;
+}
+countInputs.forEach(function (input) {
+  input.addEventListener("input", function (e) {
+    var el = e.target, v = el.value;
+    if (/[^0-9,]/.test(v)) {
+      var pos = v.slice(0, el.selectionStart).replace(/[^0-9,]/g, "").length;
+      el.value = v.replace(/[^0-9,]/g, "");
+      el.setSelectionRange(pos, pos);
+    }
+    count = customTotal();
+    render();
+  });
+  input.addEventListener("blur", function (e) { var n = fieldCount(e.target); e.target.value = n ? num(n) : ""; });
 });
 document.getElementById("no-app").addEventListener("change", function (e) { noApp = e.target.checked; render(); });
 if (/(^|[?&])iphone=1/.test(location.search)) { document.getElementById("no-app").checked = true; noApp = true; }

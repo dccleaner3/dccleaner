@@ -17,7 +17,7 @@ fun StopDeleteDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("삭제를 중단할까요?") },
-        text = { Text("중단하면 이어서 할 수 없어요.") },
+        text = { Text("다시 시작하면 멈춘 곳부터 지워요.".keepWords()) },
         confirmButton = {
             TextButton(onClick = onConfirm) { Text("삭제 중단", color = uiColors.danger) }
         },

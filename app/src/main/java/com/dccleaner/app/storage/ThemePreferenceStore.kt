@@ -11,6 +11,7 @@ private const val KEY_DELETE_TARGETS = "delete_targets"
 private const val KEY_DELETE_COMMENT_FIRST = "delete_comment_first"
 private const val KEY_DEVELOPER_MODE = "developer_mode"
 private const val KEY_DELETE_CONDITIONS = "delete_conditions"
+private const val KEY_GALLERY_SELECTION = "gallery_selection"
 
 fun getSavedDarkTheme(context: Context, defaultValue: Boolean): Boolean {
     val prefs = context.applicationContext.getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
@@ -109,5 +110,26 @@ fun saveDeleteConditions(context: Context, conditions: DeleteConditions) {
         .getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
         .putString(KEY_DELETE_CONDITIONS, DeleteConditionsCodec.encode(conditions))
+        .apply()
+}
+
+private fun gallerySelectionKey(loginId: String, type: String) = "$KEY_GALLERY_SELECTION.$type.${loginId.lowercase()}"
+
+/** 계정별 기록이라 테마 설정과 따로 두고 기기 백업에서 뺀다(backup_rules·data_extraction_rules, PRIVACY.md). */
+private const val GALLERY_SELECTION_PREFS = "gallery_selection"
+
+/** [loginId] 계정의 [type]("posting"·"comment") 갤러리 선택. 저장한 적 없거나 전체를 골랐으면 null. */
+fun getSavedGallerySelection(context: Context, loginId: String, type: String): List<String>? =
+    context.applicationContext
+        .getSharedPreferences(GALLERY_SELECTION_PREFS, Context.MODE_PRIVATE)
+        .getString(gallerySelectionKey(loginId, type), null)
+        ?.split(',')?.filter(String::isNotEmpty)
+
+/** 고른 갤러리를 남긴다. null이면(전체를 고름) 지운다. */
+fun saveGallerySelection(context: Context, loginId: String, type: String, selection: List<String>?) {
+    context.applicationContext
+        .getSharedPreferences(GALLERY_SELECTION_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .apply { if (selection == null) remove(gallerySelectionKey(loginId, type)) else putString(gallerySelectionKey(loginId, type), selection.joinToString(",")) }
         .apply()
 }

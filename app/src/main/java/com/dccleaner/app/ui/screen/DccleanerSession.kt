@@ -10,7 +10,9 @@ import com.dccleaner.app.network.GalleryKinds
 import com.dccleaner.app.service.DcCleanerService
 import com.dccleaner.app.service.sessionToAdopt
 import com.dccleaner.app.ui.screen.CommentDccons
-import com.dccleaner.app.storage.DeleteTaskStore
+import com.dccleaner.app.storage.deleteOldTaskRecords
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
 import com.dccleaner.app.util.LogManager
 import kotlinx.coroutines.Dispatchers
 import java.io.File
@@ -28,7 +30,10 @@ class DccleanerSession(application: Application) : AndroidViewModel(application)
         com.dccleaner.app.runtime.KeptPosts.storeFile = File(application.filesDir, "kept_posts.tsv")
         CommentDccons.cleaner = it
     }
-    val deleteTaskStore = DeleteTaskStore(application)
+    init {
+        // 예전 판이 남긴 이어하기 기록을 지운다(지금 판은 쓰지 않는다).
+        viewModelScope.launch(storageDispatcher) { deleteOldTaskRecords(application) }
+    }
     val id = mutableStateOf(adopted?.getUserId().orEmpty())
     val password = mutableStateOf("")
     val loginInfo = mutableStateOf(adopted?.let { UserInfo(nickname = "", article_num = "0", comment_num = "0", userId = it.getUserId()) })

@@ -1,11 +1,8 @@
 package com.dccleaner.app.runtime
 
-import com.dccleaner.app.desktop.DesktopDeleteTaskStore
 import com.dccleaner.app.model.CollectedPost
 import com.dccleaner.app.model.DeletePhase
 import com.dccleaner.app.model.DeleteResult
-import com.dccleaner.app.model.DeleteTaskProgress
-import com.dccleaner.app.model.DeleteTaskState
 import com.dccleaner.app.model.PostDetails
 import com.dccleaner.app.model.PostListResult
 import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
@@ -16,12 +13,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import java.io.File
-import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -124,18 +118,8 @@ class RestrictedPostFlowTest {
         override suspend fun getPostWriterUid(postUrl: String): String? = null
     }
 
-    private val root: File = Files.createTempDirectory("dccleaner-restricted-flow").toFile()
-    /** [failSave]면 작업 저장이 실패한다(저장 공간 문제). */
-    private class FlakyStore(private val inner: DeleteTaskStorePort) : DeleteTaskStorePort by inner {
-        @Volatile var failSave = false
-        override fun save(task: DeleteTaskProgress) = !failSave && inner.save(task)
-    }
-    private val store = FlakyStore(DesktopDeleteTaskStore(root))
-
-    @AfterTest fun cleanUp() { root.deleteRecursively() }
-
     private fun controllerFor(fake: FakeDc): DccleanerTaskController =
-        DccleanerTaskController(store, timing = DccleanerExecutionTiming.Immediate).also { it.setCleaner(fake) }
+        DccleanerTaskController(timing = DccleanerExecutionTiming.Immediate).also { it.setCleaner(fake) }
 
     private suspend fun awaitFinished(controller: DccleanerTaskController) = withTimeout(60_000) {
         while (controller.isDeleting.value) delay(10)
@@ -321,39 +305,8 @@ class RestrictedPostFlowTest {
         } finally { fake.release.countDown(); controller.close() }
     }
 
-    /** 7. 저장분 작업이 중단됐다가 재개하면 남은 번호부터 이어 지운다. */
-    @Test fun restrictedOnlyJobResumesFromRemainingNumbers() = runBlocking {
-        val fake = FakeDc(listOf("1", "2", "3").map { Post(it, "programming", "프로그래밍", restricted = true) })
-        // 두 번째 삭제 요청을 붙잡고 그사이 중단한다.
-        fake.holdWhen = { _ -> fake.deletes.size >= 1 }
-        val controller = controllerFor(fake)
-        try {
-            controller.startDeletion(listOf("programming"), "posting", mapOf("programming" to "프로그래밍"),
-                recordGuestbookLog = false, deleteQuestionPosts = true, restrictedPostNumbers = listOf("1", "2", "3"))
-            val taskId = checkNotNull(controller.getCurrentTaskId())
-            assertTrue(fake.held.await(30, TimeUnit.SECONDS))
-            controller.interruptDeletion(notify = false)
-            // 2번 요청이 붙잡혀 있는 동안 저장분을 읽는다. 풀어 준 뒤 읽으면 2번 응답이 먼저 저장될 수도 있어 결과가 갈린다.
-            val saved = checkNotNull(store.get(taskId))
-            assertEquals(DeleteTaskState.INTERRUPTED, saved.state)
-            assertEquals(listOf("2", "3"), saved.restrictedPostNumbers)
-            fake.release.countDown()
-            // 재개는 앞 작업이 2번 응답을 받고 멈춘 뒤에 시작한다. 앞 작업의 요청은 1·2번 두 개.
-            controller.resumeDeletion(saved)
-            awaitFinished(controller)
-            assertFinishedCleanly(controller)
-            val resumed = fake.deletes.drop(2)
-            assertEquals(listOf("2", "3"), resumed.map { it.no }, "재개 요청: $resumed")
-            assertTrue(resumed.all { it.limitOk })
-            assertEquals(emptyList(), fake.remaining())
-        } finally { fake.release.countDown(); controller.close() }
-    }
-
-    /**
-     * 9. 글→댓글 순서에서 댓글 단계 중 "삭제" 답 → 댓글 단계를 멈췄다 재개해도 답이 남아 지우고,
-     * 그 글은 댓글 수가 아니라 글 수로 센다.
-     */
-    @Test fun answerDuringCommentPhaseSurvivesResumeAndCountsAsPosts() = runBlocking {
+    /** 9. 글→댓글 순서에서 댓글 단계 중 "삭제" 답 → 댓글 갤러리 끝에서 지우고, 그 글은 댓글 수가 아니라 글 수로 센다. */
+    @Test fun answerDuringCommentPhaseCountsAsPosts() = runBlocking {
         val fake = FakeDc(
             listOf("1", "2", "3", "4", "5").map { Post(it, "programming", "프로그래밍", restricted = it == "2" || it == "4") } +
                 listOf("11", "12").map { Post(it, "programming", "프로그래밍", comment = true) },
@@ -365,39 +318,12 @@ class RestrictedPostFlowTest {
             controller.startDeletion(listOf("7"), "posting", mapOf("7" to "프로그래밍"), recordGuestbookLog = true,
                 followUp = DeletePhase("comment", listOf("7"), mapOf("7" to "프로그래밍"), false, false, -1))
             assertTrue(fake.held.await(30, TimeUnit.SECONDS), "댓글 단계로 넘어가지 않음")
-            val commentTaskId = checkNotNull(controller.getCurrentTaskId())
             controller.answerRestricted("programming", true)
-            controller.interruptDeletion(notify = false)
             fake.release.countDown()
-            awaitFinished(controller)
-            controller.resumeDeletion(checkNotNull(store.get(commentTaskId)))
             awaitFinished(controller)
             assertFinishedCleanly(controller)
             assertEquals(emptyList(), fake.remaining(), "요청: ${fake.deletes}")
             assertEquals(listOf(5 to 2), fake.guestbook.toList())
-        } finally { fake.release.countDown(); controller.close() }
-    }
-
-    /** 10. 갤러리 끝 재시도가 중단되면 꺼낸 번호를 되돌려 재개 때 다시 지운다. */
-    @Test fun interruptedRetryPutsNumbersBack() = runBlocking {
-        val fake = fiveInOneGallery()
-        val controller = controllerFor(fake)
-        fake.holdWhen = { kind ->
-            if (kind == "delete:3:false") controller.answerRestricted("programming", true)
-            kind == "delete:2:true"
-        }
-        try {
-            controller.startPosting("7", "프로그래밍")
-            val taskId = checkNotNull(controller.getCurrentTaskId())
-            assertTrue(fake.held.await(30, TimeUnit.SECONDS), "재시도에 들어가지 않음")
-            controller.interruptDeletion(notify = false)
-            fake.release.countDown()
-            awaitFinished(controller)
-            val before = fake.deletes.size
-            controller.resumeDeletion(checkNotNull(store.get(taskId)))
-            awaitFinished(controller)
-            assertFinishedCleanly(controller)
-            assertTrue(fake.deletes.drop(before).any { it.no == "2" && it.limitOk }, "재개가 2번을 다시 지우지 않음: ${fake.deletes}")
         } finally { fake.release.countDown(); controller.close() }
     }
 
@@ -442,24 +368,6 @@ class RestrictedPostFlowTest {
             assertFinishedCleanly(controller)
             assertEquals(listOf("4"), fake.remaining())
             assertEquals(listOf(RestrictedGallery("programming", "프로그래밍", listOf("4"))), controller.restrictedPending.value)
-        } finally { controller.close() }
-    }
-
-    /** 13. 저장분 작업을 저장하지 못해 시작하지 않으면 번호와 질문이 그대로 남는다. */
-    @Test fun failedRestrictedStartKeepsQuestion() = runBlocking {
-        val fake = fiveInOneGallery()
-        val controller = controllerFor(fake)
-        try {
-            controller.startPosting("7", "프로그래밍")
-            awaitFinished(controller)
-            val targets = controller.restrictedPending.value
-            store.failSave = true
-            controller.answerRestricted("programming", true)
-            val started = controller.startDeletion(targets.map { it.key }, "posting", targets.associate { it.key to it.name },
-                recordGuestbookLog = false, deleteQuestionPosts = true, restrictedPostNumbers = targets.flatMap { it.postNumbers })
-            assertEquals(false, started)
-            assertEquals(listOf(RestrictedGallery("programming", "프로그래밍", listOf("2", "4"))),
-                controller.restrictedPending.value.map { it.copy(postNumbers = it.postNumbers.sorted()) })
         } finally { controller.close() }
     }
 }

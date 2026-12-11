@@ -25,10 +25,12 @@ fun workLossLines(
     guestbookSending: Boolean,
     ranking: SubpageWork,
     userPosts: SubpageWork,
-    recap: SubpageWork = SubpageWork.NONE
+    recap: SubpageWork = SubpageWork.NONE,
+    /** 방명록 탭에 써 둔 명단·메시지가 있음(보내는 중이 아닐 때). 로그아웃하면 지워진다. */
+    guestbookDraft: Boolean = false
 ): List<String> = buildList {
     if (deleting) add("삭제가 멈춰요")
-    if (guestbookSending) add("방명록 보내기가 멈춰요")
+    if (guestbookSending) add("방명록 보내기가 멈춰요") else if (guestbookDraft) add("방명록에 써 둔 명단·메시지가 지워져요")
     when (ranking) {
         SubpageWork.RUNNING -> add("만들던 갤창랭킹이 멈춰요")
         SubpageWork.RESULT -> add("갤창랭킹 결과가 지워져요")

@@ -1,19 +1,15 @@
 package com.dccleaner.app.model
 
-import com.dccleaner.app.platform.currentTimeMillis
 import com.dccleaner.app.platform.generateDeleteTaskId
 
 /**
  * 일반 삭제 개수. [skipped]는 지우지 않은 전부(조건으로 남김 + 못 지움)라 진행률·남은 시간 계산에 그대로 쓴다.
- * [failed]는 그중 못 지운 것(네트워크·디시 거절·캡챠). 예전 기록엔 없어 0이라 예전 건너뜀은 모두 '조건으로 남김'으로 보인다.
- * [deletedThisRun]은 이번 실행(이어 하기면 다시 시작한 뒤)에 지운 수. 이어 하기 전 지운 것은 로그인 정보의 글·댓글 수에 이미 빠져 있어
- * 남은 개수를 셀 때 이것만 뺀다.
+ * [failed]는 그중 못 지운 것(네트워크·디시 거절·캡챠).
  */
 data class DeleteItemCounts(
     val deleted: Int = 0,
     val skipped: Int = 0,
     val failed: Int = 0,
-    val deletedThisRun: Int = deleted,
     /** 함께 지우기에서 앞 단계가 지운 수. [deleted]는 지금 단계 수라 전체는 둘을 더한다. */
     val earlierPhasesDeleted: Int = 0
 ) {
@@ -21,7 +17,7 @@ data class DeleteItemCounts(
 }
 
 /**
- * 일반 삭제에서 못 지운 것. 다시 시도할 갤로그 번호(종류별)와 이유별 수. 작업 기록에 같이 저장돼 이어하기·다음 단계로 이어진다.
+ * 일반 삭제에서 못 지운 것. 다시 시도할 갤로그 번호(종류별)와 이유별 수. 함께 지우기면 다음 단계로 이어진다.
  * 같은 번호는 한 번만 센다. 조건을 모두 통과한 뒤 삭제 요청만 실패한 것이라 다시 지워도 조건을 어기지 않는다.
  */
 data class DeleteFailures(
@@ -38,7 +34,7 @@ data class DeleteFailures(
     val galleries: Map<String, String> = emptyMap(),
     /**
      * "원글 확인 필요": "내 글에 단 댓글만"에서 원글을 못 읽어 못 지운 댓글 번호 → 원글 주소.
-     * 다시 시도는 이 댓글만 원글을 다시 읽어 내 글(또는 지워진 글)일 때만 지운다. 예전 기록엔 없어 빈 값.
+     * 다시 시도는 이 댓글만 원글을 다시 읽어 내 글(또는 지워진 글)일 때만 지운다.
      */
     val postChecks: Map<String, String> = emptyMap()
 ) {
@@ -100,15 +96,11 @@ data class DeletePhase(
 
 enum class DeleteTaskState {
     RUNNING,
-    PAUSED_BY_USER,
     CAPTCHA_REQUIRED,
     NETWORK_ERROR,
     SERVICE_TIMEOUT,
     INTERRUPTED
 }
-
-fun DeleteTaskState.isEligibleForResume(): Boolean =
-    this != DeleteTaskState.PAUSED_BY_USER
 
 data class DeleteTaskProgress(
     val id: String = generateDeleteTaskId(),
@@ -116,9 +108,8 @@ data class DeleteTaskProgress(
     val deleteType: String,
     val selectedGalleries: List<String>,
     val galleryMap: Map<String, String>,
+    // 지금은 이 객체를 저장하지 않지만, 나중에 저장·직렬화해도 키가 평문으로 남지 않게 둔다.
     @Transient val twoCaptchaApiKey: String = "",
-    /** 이번 실행을 시작할 때의 [totalDeleted](이어 하기 전 지운 수). 저장하지 않는다. */
-    @Transient val runStartDeleted: Int = 0,
     val recommendFilterEnabled: Boolean = false,
     val commentFilterEnabled: Boolean = false,
     val viewFilterEnabled: Boolean = false,
@@ -134,14 +125,14 @@ data class DeleteTaskProgress(
     val dcconOnlyFilterEnabled: Boolean = false,
     val postContentRegex: String = "",
     val commentRegexFilter: String = "",
-    /** true면 정규식과 "맞지 않는" 것만 지운다. 예전 기록엔 없어 false(맞는 것만)로 읽힌다. */
+    /** true면 정규식과 "맞지 않는" 것만 지운다. */
     val postContentRegexNegate: Boolean = false,
     val commentContentRegexNegate: Boolean = false,
     val minPostAgeDaysToDelete: Int = -1,
-    /** true면 쓴 지 [minPostAgeDaysToDelete]일 안 된 것만, false면 그만큼 지난 것만 지운다. 예전 기록엔 없어 false(지난 것만)로 읽힌다. */
+    /** true면 쓴 지 [minPostAgeDaysToDelete]일 안 된 것만, false면 그만큼 지난 것만 지운다. */
     val dateRecentOnly: Boolean = false,
     val recordGuestbookLog: Boolean = true,
-    /** 글+댓글을 함께 고르면 이 작업이 끝난 뒤 이어서 할 두 번째 단계. 작업 기록에 같이 저장돼 중간에 끊겨도 이어진다. */
+    /** 글+댓글을 함께 고르면 이 작업이 끝난 뒤 이어서 할 두 번째 단계. */
     val followUp: DeleteTaskProgress? = null,
     /** 앞 단계에서 지운 글·댓글 수. 마지막 단계가 끝날 때 방명록 기록·완료 알림에 합쳐 쓴다. */
     val carriedDeletedPosts: Int = 0,
@@ -154,55 +145,16 @@ data class DeleteTaskProgress(
     val failures: DeleteFailures = DeleteFailures(),
     /** 앞 단계에서 조건으로 남긴 수. 마지막 단계가 끝날 때 결과에 합친다. */
     val carriedKept: Int = 0,
-    val currentGalleryIndex: Int = 0,
-    val currentGalleryName: String = "",
-    val completedGalleries: Int = 0,
-    val currentGalleryDeleted: Int = 0,
-    val currentGallerySkipped: Int = 0,
-    val currentGalleryCaptchaSolved: Int = 0,
-    val currentGalleryFailed: Int = 0,
     val totalDeleted: Int = 0,
+    /** 지우지 않은 전부(조건으로 남김 + 못 지움). 못 지움을 나중에 지우면 여기서도 뺀다. */
     val totalSkipped: Int = 0,
-    val queueGalleryIndex: Int = -1,
-    val queueSize: Int = 0,
-    val queueCursor: Int = 0,
-    val hasPersistedQueue: Boolean = false,
-    val collectionTotalPages: Int = 0,
-    val collectionNextPage: Int = -1,
-    /** 목록을 1쪽부터 읽는 중(최근 N일만). 이어할 때 잇지 않고 1쪽부터 다시 읽는다. 예전 기록은 false(끝 쪽부터 읽어 저장분을 잇는다). */
-    val collectionForward: Boolean = false,
-    val newestFirstPage: Int = 1,
-    val newestFirstBatchStartDeleted: Int = 0,
-    val newestFirstTotalCount: Int = -1,
-    /** 최근 글부터 지우기에서 지금 쪽에서 이미 끝낸(지움·남김·못 지움) 번호. 이어할 때 다시 세지 않는다. 예전 기록엔 없어 null로 읽힌다. */
-    val newestFirstDonePosts: List<String> = emptyList(),
     val state: DeleteTaskState = DeleteTaskState.RUNNING,
     val statusMessage: String = "",
-    val captchaRequired: Boolean = false,
-    val createdAt: Long = currentTimeMillis(),
-    val updatedAt: Long = createdAt
+    val captchaRequired: Boolean = false
 ) {
     /** 이 단계 개수. 못 지운 수는 이 단계 종류의 번호 수다(단계마다 종류가 다르다). */
     fun itemCounts(): DeleteItemCounts = DeleteItemCounts(totalDeleted, totalSkipped, failures.numbersOf(deleteType).size,
-        deletedThisRun = (totalDeleted - runStartDeleted).coerceAtLeast(0),
         earlierPhasesDeleted = carriedDeletedPosts + carriedDeletedComments)
-
-    /**
-     * Gson은 기록에 없는 목록·객체를 기본값 대신 null로 둔다(예전 기록). copy가 null 검사에 걸리지 않게 채운다.
-     * 키는 @Transient라 저장되지 않으니 [twoCaptchaApiKey]로 채운다. 이어서 할 단계(followUp)도 같이 맞춘다.
-     */
-    @Suppress("USELESS_ELVIS", "SENSELESS_COMPARISON")
-    fun withStoredDefaults(twoCaptchaApiKey: String = ""): DeleteTaskProgress = copy(
-        twoCaptchaApiKey = twoCaptchaApiKey,
-        restrictedPostNumbers = restrictedPostNumbers ?: emptyList(),
-        retryPostNumbers = retryPostNumbers ?: emptyList(),
-        newestFirstDonePosts = newestFirstDonePosts ?: emptyList(),
-        failures = failures?.let {
-            it.copy(postNumbers = it.postNumbers ?: emptyList(), commentNumbers = it.commentNumbers ?: emptyList(), reasons = it.reasons ?: emptyMap(),
-                galleries = it.galleries ?: emptyMap(), postChecks = it.postChecks ?: emptyMap())
-        } ?: DeleteFailures(),
-        followUp = followUp?.withStoredDefaults()
-    )
 
     fun normalizedForExecution(): DeleteTaskProgress {
         val effectiveRecommendFilter = recommendFilterEnabled || minRecommendToKeep >= 0
@@ -215,7 +167,6 @@ data class DeleteTaskProgress(
         val effectiveDateFilter = dateFilterEnabled || minPostAgeDaysToDelete >= 0
 
         return copy(
-            totalSkipped = maxOf(totalSkipped, currentGallerySkipped),
             recommendFilterEnabled = effectiveRecommendFilter,
             commentFilterEnabled = effectiveCommentFilter,
             viewFilterEnabled = effectiveViewFilter,

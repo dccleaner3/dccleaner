@@ -25,6 +25,10 @@ import com.dccleaner.app.runtime.CAPTCHA_NOTICE_TITLE
 import com.dccleaner.app.runtime.DELETE_DONE_TITLE
 import com.dccleaner.app.runtime.NoticeScreen
 import com.dccleaner.app.runtime.PAUSED_RESUME_HINT
+import com.dccleaner.app.runtime.RESTART_HINT
+import com.dccleaner.app.runtime.pausedNoticeTitle
+import com.dccleaner.app.runtime.notifiesStopOnRestart
+import com.dccleaner.app.storage.deleteStopTraceStore
 import com.dccleaner.app.runtime.guestbookResultNotice
 import com.dccleaner.app.runtime.ScreenInView
 import com.dccleaner.app.runtime.runCommentMonitor
@@ -39,7 +43,6 @@ import com.dccleaner.app.runtime.GuestbookExecutionProgress
 import com.dccleaner.app.runtime.GuestbookExecutionRunner
 import com.dccleaner.app.runtime.RuntimeLogSink
 import com.dccleaner.app.runtime.RuntimeNotifier
-import com.dccleaner.app.storage.DeleteTaskStore
 import com.dccleaner.app.storage.GuestbookSentRecorder
 import com.dccleaner.app.storage.GuestbookSentUserCache
 import com.dccleaner.app.util.LogManager
@@ -90,7 +93,6 @@ class DcCleanerService : Service() {
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private lateinit var logManager: LogManager
-    private lateinit var deleteTaskStore: DeleteTaskStore
     private lateinit var guestbookSentUserCache: GuestbookSentUserCache
     private lateinit var notifier: DcCleanerNotifier
     private lateinit var wakeLockManager: WakeLockManager
@@ -192,15 +194,14 @@ class DcCleanerService : Service() {
     override fun onCreate() {
         super.onCreate()
         logManager = LogManager(applicationContext)
-        deleteTaskStore = DeleteTaskStore(applicationContext)
         guestbookSentUserCache = GuestbookSentUserCache(applicationContext)
         notifier = DcCleanerNotifier(applicationContext)
         wakeLockManager = WakeLockManager(applicationContext)
         notifier.createNotificationChannel()
         engine = DccleanerExecutionEngine(
-            deleteTaskStore = deleteTaskStore,
             logSink = RuntimeLogSink { tag, message -> logManager.addLog(tag, message) },
-            notifier = AndroidEngineNotifier()
+            notifier = AndroidEngineNotifier(),
+            stopTrace = deleteStopTraceStore(applicationContext)
         )
         startStateMonitor()
         startRestrictedNotifications()
@@ -208,6 +209,17 @@ class DcCleanerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 시스템이 삭제 중인 앱을 끈 뒤 서비스를 다시 살렸다(START_STICKY, 인텐트 없음). 꺼지는 순간엔 코드가 돌지 않으니 여기서 알린다.
+        // 포그라운드 시작이 막혀도 알림은 나가게 먼저 보낸다. 앱을 보고 있으면 클리너 탭 한 줄이 알린다.
+        // 엔진이 스스로 멈췄거나 이미 알린 멈춤은 다시 알리지 않는다(댓글 자동 정리로 서비스가 거듭 살아나도 한 번만).
+        if (intent == null && !isDeleting.value) {
+            val traces = deleteStopTraceStore(applicationContext)
+            val trace = traces.load()
+            if (trace != null && notifiesStopOnRestart(trace, deleting = false, appInFront = ScreenInView.foreground))
+                notifier.showInterruptionNotification(trace.loginId, pausedNoticeTitle(DeleteTaskState.INTERRUPTED), PAUSED_RESUME_HINT)
+            // 앱을 보고 있어 알리지 않았어도 탭 한 줄이 알렸다.
+            traces.markStopped()
+        }
         // 이미 도는 일이 있으면 그 일이 대표로 남는다(댓글 자동 정리를 켜도 삭제 진행이 덮이지 않게). 아직 시작 전인 일은 시작한 것으로 보고 그린다.
         intent?.action?.takeIf { it in START_ACTIONS }?.let { startingAction.value = it }
         val initialNotice = ongoingNotice(runningWork())
@@ -220,7 +232,6 @@ class DcCleanerService : Service() {
         startNotificationUpdates()
 
         if (intent == null) {
-            runEngineCommand { markInterruptedTasksFromProcessRestart() }
             stopDeletion(preserveTask = true)
             return START_NOT_STICKY
         }
@@ -288,8 +299,8 @@ class DcCleanerService : Service() {
                 throw error
             } catch (error: Exception) {
                 logManager.addLog("Service", "작업 명령 실패: ${error.message}")
-                notifier.showInterruptionNotification(engine.getCurrentTaskId(), "작업이 멈췄어요",
-                    "작업을 시작하거나 저장하지 못했어요. 앱에서 작업 기록을 확인해 주세요.")
+                notifier.showInterruptionNotification(engine.getCurrentTaskLoginId(), "작업이 멈췄어요",
+                    "작업을 시작하지 못했어요. 앱에서 다시 시작해 주세요.")
             } finally {
                 pendingEngineCommands--
                 settleStarting()
@@ -325,7 +336,7 @@ class DcCleanerService : Service() {
         }
     }
 
-    suspend fun stopForHandOff(): String? {
+    suspend fun stopForHandOff(): Boolean {
         pendingEngineCommands++
         try {
             // 멈추지 못했으면(이미 끝나던 참 등) 캡챠를 여전히 기다릴 수 있으므로 알림을 남긴다.
@@ -434,8 +445,8 @@ class DcCleanerService : Service() {
         }
     }
 
-    fun resumeDeletion(task: DeleteTaskProgress) {
-        runEngineCommand { engine.resumeDeletion(task) }
+    fun startTask(task: DeleteTaskProgress) {
+        runEngineCommand { engine.startTask(task) }
     }
 
     fun stopDeletion(preserveTask: Boolean = false) {
@@ -743,33 +754,13 @@ class DcCleanerService : Service() {
         notifier.showGuestbookCompletedNotification(title, text)
     }
 
-    private fun markInterruptedTasksFromProcessRestart() {
-        deleteTaskStore.getAll()
-            .filter {
-                it.state == DeleteTaskState.RUNNING ||
-                    it.state == DeleteTaskState.CAPTCHA_REQUIRED
-            }
-            .forEach { task ->
-                deleteTaskStore.updateState(
-                    task.id,
-                    DeleteTaskState.INTERRUPTED,
-                    "앱이 꺼져서 작업이 멈췄어요. 로그인한 뒤 이어서 해 주세요."
-                )
-                notifier.showInterruptionNotification(
-                    task.id,
-                    "삭제가 멈췄어요",
-                    "로그인하면 멈춘 곳부터 이어서 할 수 있어요."
-                )
-            }
-    }
-
     private fun acquireWakeLockIfNeeded() {
         if (!wakeLockManager.isHeld) wakeLockManager.acquire()
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         shutdownState = DeleteTaskState.SERVICE_TIMEOUT
-        shutdownMessage = "Android 백그라운드 실행 시간이 다 됐어요. 앱을 열어 이어서 해 주세요."
+        shutdownMessage = "Android 백그라운드 실행 시간이 다 됐어요. 앱에서 $RESTART_HINT."
         runEngineCommand {
             if (isDeleting.value) engine.pauseDeletion(shutdownState, shutdownMessage)
         }
@@ -809,18 +800,18 @@ class DcCleanerService : Service() {
             // 캡챠는 풀어야 삭제가 이어지니, 풀지 않고 앱을 떠나면 그때 알린다(그새 풀었으면 보내지 않는다).
             if (ScreenInView.showing(NoticeScreen.CLEANER)) {
                 if (title == CAPTCHA_NOTICE_TITLE) ScreenInView.sendWhenHidden(CAPTCHA_NOTICE) {
-                    if (showCaptchaDialog.value) notifier.showCaptchaNotification(null)
+                    if (showCaptchaDialog.value) notifier.showCaptchaNotification()
                 }
                 return
             }
-            val taskId = engine.getCurrentTaskId()
+            val loginId = engine.getCurrentTaskLoginId()
             serviceScope.launch {
                 when {
                     // 알림을 띄우기 전에 저절로 풀려 창이 닫혔으면 보내지 않는다.
-                    title == CAPTCHA_NOTICE_TITLE -> if (showCaptchaDialog.value) notifier.showCaptchaNotification(null)
+                    title == CAPTCHA_NOTICE_TITLE -> if (showCaptchaDialog.value) notifier.showCaptchaNotification()
                     title == DELETE_DONE_TITLE -> notifier.showCompletedNotification(title, message)
                     else -> notifier.showInterruptionNotification(
-                        taskId,
+                        loginId,
                         title,
                         message
                     )

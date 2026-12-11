@@ -21,11 +21,22 @@ class MyRecapLoadTest {
     private val dc = FakeDc { request -> gallog.route(request) ?: FakeDc.ok("<html></html>") }
     private val cleaner = Cleaner().also { FakeDc.attach(it, dc, "tester") }
 
-    @AfterTest fun close() = FakeDc.close(dc)
+    init {
+        MyRecapRunner.pageDelayMillis = 0
+        MyRecapRunner.retryDelays = List(5) { 0L }
+        MyRecapRunner.calendarRetryDelays = List(2) { 0L }
+    }
+
+    @AfterTest fun close() {
+        MyRecapRunner.pageDelayMillis = Cleaner.PAGE_REQUEST_DELAY
+        MyRecapRunner.retryDelays = RECAP_RETRY_DELAYS
+        MyRecapRunner.calendarRetryDelays = CALENDAR_RETRY_DELAYS
+        FakeDc.close(dc)
+    }
 
     private suspend fun read(type: String, onIdle: () -> Unit = {}) = readRecapEntries(
-        from, fetch = { cleaner.getPostList("", type, it, cachePostData = false) }, awaitIdle = onIdle,
-        pageDelayMillis = 0, retryDelayMillis = 0
+        from, fetch = { cleaner.readGallogList("", type, it, cachePostData = false) }, awaitIdle = onIdle,
+        pageDelayMillis = 0, retryDelays = List(5) { 0L }
     )
 
     private fun listRequests(type: String) = dc.count { "/tester/$type/index" in it }
@@ -52,8 +63,8 @@ class MyRecapLoadTest {
         gallog.add("posting", "1", "싱글벙글", "singlebungle", 5, LocalDate.of(2026, 6, 1))
         gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2027, 1, 3))
         val entries = readRecapEntries(
-            from, LocalDate.of(2026, 12, 31), fetch = { cleaner.getPostList("", "posting", it, cachePostData = false) },
-            pageDelayMillis = 0, retryDelayMillis = 0
+            from, LocalDate.of(2026, 12, 31), fetch = { cleaner.readGallogList("", "posting", it, cachePostData = false) },
+            pageDelayMillis = 0, retryDelays = emptyList()
         )
         assertEquals(5, entries.size)
         assertTrue(entries.all { it.date.year == 2026 })
@@ -74,20 +85,44 @@ class MyRecapLoadTest {
     }
 
     @Test
-    fun loggedOutPageFailsAfterRetries() = runBlocking {
+    fun loggedOutPageStopsAtOnce() = runBlocking {
         gallog.add("posting", "2", "싱글벙글", "singlebungle", 5, LocalDate.of(2026, 3, 1))
         gallog.loggedIn = false
-        assertFailsWith<RecapLoadException> { read("posting") }
-        assertEquals(3, listRequests("posting"))
+        gallog.privateGallog = false
+        val stop = assertFailsWith<RecapStop> { read("posting") }
+        // 로그인이 풀린 화면은 다시 받아도 같아 3·10·30·60·120초를 기다리지 않는다.
+        assertTrue(stop.loggedOut)
+        assertEquals(1, listRequests("posting"))
+    }
+
+    @Test
+    fun brokenPageIsRetriedFiveTimes() = runBlocking {
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 5, LocalDate.of(2026, 3, 1))
+        gallog.beforeList = { _, _, _ -> FakeDc.Reply(500, "") }
+        val stop = assertFailsWith<RecapStop> { read("posting") }
+        assertEquals("HTTP 500", stop.reason)
+        // 처음 + 다시 받기 5번(3·10·30·60·120초).
+        assertEquals(6, listRequests("posting"))
+    }
+
+    @Test
+    fun loggedOutPrivateGallogStopsAtOnceAndSaysSo() = runBlocking {
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 5, LocalDate.of(2026, 3, 1))
+        gallog.loggedIn = false
+        val stop = assertFailsWith<RecapStop> { read("posting") }
+        assertTrue(stop.privateGallog)
+        // 비공개로 보이는 쪽은 다시 받아도 같아 두드리지 않는다.
+        assertEquals(1, listRequests("posting"))
     }
 
     @Test
     fun blockedPageIsNotRetriedAndIdleIsCheckedAfterTheWait() = runBlocking {
         val events = mutableListOf<String>()
-        assertFailsWith<RecapLoadException> {
-            readRecapEntries(from, fetch = { events += "fetch"; com.dccleaner.app.model.PostListResult.Blocked },
-                awaitIdle = { events += "idle" }, pageDelayMillis = 0, retryDelayMillis = 0)
+        val stop = assertFailsWith<RecapStop> {
+            readRecapEntries(from, fetch = { events += "fetch"; com.dccleaner.app.network.GallogListRead(com.dccleaner.app.model.PostListResult.Blocked, "403") },
+                awaitIdle = { events += "idle" }, pageDelayMillis = 0, retryDelays = List(5) { 0L })
         }
+        assertTrue(stop.blocked)
         assertEquals(listOf("idle", "fetch"), events)
     }
 
@@ -113,11 +148,12 @@ class MyRecapLoadTest {
         assertEquals("롤토체스", done.recap.topGalleries.first().name)
 
         gallog.loggedIn = false
+        gallog.privateGallog = false
         MyRecapRunner.clear()
         MyRecapRunner.start(cleaner, today = LocalDate.of(2026, 12, 7))
         val failed = withTimeout(60_000) { MyRecapRunner.state.first { it is MyRecapState.Failed } }
         assertIs<MyRecapState.Failed>(failed)
-        assertEquals("로그인이 풀렸어요. 로그아웃한 뒤 다시 로그인하면 만들 수 있어요", failed.message)
+        assertEquals("로그인이 풀려 갤로그를 읽을 수 없어요. 다시 로그인하면 바로 만들 수 있어요", failed.message)
         assertTrue(failed.loginExpired)
         MyRecapRunner.clear()
     }

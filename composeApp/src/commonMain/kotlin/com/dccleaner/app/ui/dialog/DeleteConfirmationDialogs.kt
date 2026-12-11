@@ -155,9 +155,7 @@ fun StartDeletionDialog(
     /** [directEstimate] 중 조건 때문에 절반 속도로 지우는 개수. */
     directHalvedCount: Int = 0,
     /** 남은 삭제 개수를 못 읽었을 때 "다시 확인". null이면 버튼이 없다. */
-    onRetryBalance: (() -> Unit)? = null,
-    /** 중단한 작업을 이어하기로 연 창. 일반 삭제면 제목·버튼을 "이어서 삭제"로 보인다(초고속은 새 작업이라 평소 문구). */
-    resuming: Boolean = false
+    onRetryBalance: (() -> Unit)? = null
 ) {
     val activeProxy = proxy?.takeIf { useProxy }
     val needsCharge = activeProxy != null && !activeProxy.activeJob && activeProxy.balance != null &&
@@ -189,9 +187,8 @@ fun StartDeletionDialog(
                         item {
                             // 좁은 창에서 "삭제할까/요?"로 끊기지 않게 어구 사이에서 줄을 바꾼다.
                             // 초고속은 "동시에"를 제목에 둔다(사용자 2026-12-03, 아래 회색 줄을 옮김).
-                            // 이어하기로 열었어도 초고속은 새 작업이라 "이어서"라고 하지 않는다.
                             Text(if (useProxy) "글과 댓글을\n동시에 삭제할까요?"
-                                else "${phases.joinToString("과 ") { it.label }}을\n${if (resuming) "이어서" else "차례로"} 삭제할까요?",
+                                else "${phases.joinToString("과 ") { it.label }}을\n차례로 삭제할까요?",
                                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
                             // 차례·동시는 제목과 아래 번호 붙은 상자가 말한다.
@@ -202,7 +199,7 @@ fun StartDeletionDialog(
                             item { PhaseSummary(index.takeUnless { useProxy }, phase, uiColors, questionPostsMayBeExcluded && phase.label == "게시글") }
                         }
                     } else item {
-                        Text(if (resuming && !useProxy) "${targetLabel}을\n이어서 삭제할까요?" else "${targetLabel}을 삭제할까요?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text("${targetLabel}을 삭제할까요?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
                         Text("지운 글·댓글은 되돌릴 수 없어요", color = uiColors.danger, fontWeight = FontWeight.Medium)
                     }
@@ -360,7 +357,6 @@ fun StartDeletionDialog(
                             when {
                                 needsCharge -> "삭제 개수 충전하기"
                                 checkingSession -> "로그인 상태 확인 중…"
-                                resuming -> "이어서 삭제"
                                 else -> "삭제 시작"
                             }
                         )

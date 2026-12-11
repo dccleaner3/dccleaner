@@ -1,5 +1,6 @@
 package com.dccleaner.app.ranking
 
+import com.dccleaner.app.runtime.KeepAwake
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -11,6 +12,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -57,16 +59,29 @@ class GalleryRankingRunnerTest {
     }.build()
 
     private val original = GalleryRankingRunner.crawler
+    /** PC 잠자기 막기를 잡은 수·놓은 수. */
+    private val awake = AtomicInteger()
+    private val asleep = AtomicInteger()
 
     init {
         GalleryRankingRunner.cancel()
         GalleryRankingRunner.crawler = GalleryRankingCrawler(client)
+        KeepAwake.platform = { awake.incrementAndGet(); AutoCloseable { asleep.incrementAndGet() } }
     }
 
     @AfterTest fun restore() {
         commentGate.countDown()
         GalleryRankingRunner.cancel()
         GalleryRankingRunner.crawler = original
+        KeepAwake.platform = null
+    }
+
+    /** 만들기가 끝나면(완성·건너뛰기·취소·실패) 잠자기 막기를 놓는다. 닫기는 결과를 알린 뒤라 잠깐 기다린다. */
+    private fun assertReleasedAwake() {
+        val until = System.currentTimeMillis() + 5_000
+        while (asleep.get() < awake.get() && System.currentTimeMillis() < until) Thread.sleep(10)
+        assertTrue(awake.get() >= 1, "잠자기 막기를 잡지 않음")
+        assertEquals(awake.get(), asleep.get(), "잠자기 막기를 놓지 않음")
     }
 
     private fun awaitState(predicate: (GalleryRankingState) -> Boolean) = runBlocking {
@@ -100,6 +115,7 @@ class GalleryRankingRunnerTest {
         assertEquals(listOf("갤창 순위 1"), done.popular.noConcept.map { it.title })
         assertEquals(listOf("갤창" to 2, "순위" to 2), done.keywords)
         assertTrue("[부문별 1위]" in done.toText(extras = RankingExtra.entries))
+        assertReleasedAwake()
     }
 
     @Test fun skippingCommentsBuildsAPostOnlyResult() {
@@ -127,6 +143,7 @@ class GalleryRankingRunnerTest {
         assertTrue("삭제된 글" in done.toText(extras = RankingExtra.entries))
         val text = done.toText(extras = RankingExtra.entries)
         assertFalse("[댓글 순위]" in text || "디시콘" in text || "실댓" in text || "댓글 단 사람" in text)
+        assertReleasedAwake()
     }
 
     @Test fun cancellingDuringCommentsLeavesNoResult() {
@@ -137,6 +154,7 @@ class GalleryRankingRunnerTest {
         commentGate.countDown()
         Thread.sleep(300) // 늦게 끝난 일꾼이 결과로 덮어쓰지 않는지 본다
         assertEquals(GalleryRankingState.Idle, GalleryRankingRunner.state.value)
+        assertReleasedAwake()
     }
 
     @Test fun unreachableGalleryFailsWithMessageAndCanRetry() {
@@ -144,9 +162,116 @@ class GalleryRankingRunnerTest {
         assertTrue(GalleryRankingRunner.start(request))
         val failed = assertIs<GalleryRankingState.Failed>(awaitState { it !is GalleryRankingState.Running })
         assertEquals("갤러리를 찾지 못했어요. 주소나 ID를 확인해 주세요", failed.message)
+        assertReleasedAwake()
         down = false // 디시가 돌아오면 같은 조건으로 다시 만들 수 있다
         assertTrue(GalleryRankingRunner.start(request))
         assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running })
+    }
+
+    /**
+     * 글 400개(목록 4쪽, 글마다 댓글 1~2쪽)를 느린 가짜 디시로 만든다. 목록을 읽는 동안 댓글도 받기 시작하고,
+     * 디시에 동시에 나간 요청은 목록·댓글 합쳐 50개, 목록은 3개를 넘지 않는다. 댓글 쪽은 모두 한 번씩만 받는다.
+     */
+    @Test fun commentsStartWhileTheListIsReadAndStayWithinTheRequestLimit() {
+        val total = AtomicInteger(); val lists = AtomicInteger()
+        val maxTotal = AtomicInteger(); val maxLists = AtomicInteger()
+        val commentsDuringList = AtomicInteger()
+        val pagesAsked = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val posts = (0 until 400).map { i -> 1000L - i }
+        fun commentCount(no: Long) = if (no % 9 == 0L) 150 else 1 + (no % 5).toInt()
+        // 23:59부터 1분씩 앞으로(목록처럼 최근 글부터).
+        fun time(no: Long) = day.atTime(23, 59).minusMinutes(1000 - no).toLocalTime()
+        fun listRow(no: Long) = "<tr class=\"ub-content us-post\" data-type=\"icon_txt\"><td class=\"gall_num\">$no</td>" +
+            "<td class=\"gall_tit\"><a href=\"/view?no=$no\">글 $no</a><a class=\"reply_numbox\"><span class=\"reply_num\">[${commentCount(no)}]</span></a></td>" +
+            "<td class=\"gall_writer ub-writer\" data-nick=\"닉${no % 13}\" data-uid=\"u${no % 13}\" data-ip=\"\"></td>" +
+            "<td class=\"gall_date\" title=\"2026-10-17 ${time(no)}:00\">x</td><td class=\"gall_count\">1</td></tr>"
+        val slow = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            val isComment = url.encodedPath == "/board/comment/"
+            val isList = "/lists/" in url.encodedPath
+            maxTotal.accumulateAndGet(total.incrementAndGet(), ::maxOf)
+            if (isList) maxLists.accumulateAndGet(lists.incrementAndGet(), ::maxOf)
+            if (isComment && lists.get() > 0) commentsDuringList.incrementAndGet()
+            try {
+                Thread.sleep(if (isList) 60 else 15)
+                val page = url.queryParameter("page")?.toInt() ?: 1
+                val body = when {
+                    isComment -> {
+                        val form = chain.request().body as FormBody
+                        fun field(name: String) = (0 until form.size).first { form.name(it) == name }.let(form::value)
+                        val key = field("no") + "/" + field("comment_page")
+                        pagesAsked.merge(key, 1, Int::plus)
+                        "{\"comments\":[{\"name\":\"댓글러\",\"user_id\":\"c$key\",\"ip\":\"\",\"reg_date\":\"2026.10.17 23:59:00\"," +
+                            "\"memo\":\"$key\",\"del_yn\":\"N\",\"nicktype\":\"00\",\"gallog_icon\":\"\"}]}"
+                    }
+                    "/write/" in url.encodedPath -> "<html></html>"
+                    else -> "<html><head><title>테스트 갤러리 - 마이너 갤러리</title></head><body><table class=\"gall_list\"><tbody class=\"listwrap2\">" +
+                        posts.drop((page - 1) * 100).take(100).joinToString("") { listRow(it) } + "</tbody></table></body></html>"
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body.toResponseBody()).build()
+            } finally {
+                total.decrementAndGet()
+                if (isList) lists.decrementAndGet()
+            }
+        }.build()
+        GalleryRankingRunner.crawler = GalleryRankingCrawler(slow)
+        assertTrue(GalleryRankingRunner.start(request))
+        val done = assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running }).result
+        val expectedPages = posts.sumOf { (commentCount(it) + 99) / 100 }
+        assertEquals(400, done.postCount)
+        assertEquals(expectedPages, pagesAsked.size, "받지 못한 댓글 쪽이 있음")
+        assertTrue(pagesAsked.values.all { it == 1 }, "같은 댓글 쪽을 두 번 받음")
+        assertEquals(expectedPages, done.commentCount)
+        assertTrue(maxTotal.get() <= GalleryRankingCrawler.REQUEST_LIMIT, "동시 요청 ${maxTotal.get()}개")
+        assertEquals(3, maxLists.get(), "목록 동시 요청")
+        assertTrue(commentsDuringList.get() > 0, "목록을 다 읽은 뒤에야 댓글을 받기 시작함")
+        assertReleasedAwake()
+    }
+
+    /**
+     * 목록 1~3쪽(글 2개씩)은 받고 4쪽이 계속 503이라 목록이 실패하는데(다시 받기 포함 약 9초), 그때 댓글 요청은 1분 동안 답이 없다.
+     * 받던 댓글 요청을 끊고 실패를 바로 알려야 한다(고치기 전에는 댓글 요청이 끝날 때까지 실패 표시가 늦었다).
+     */
+    @Test fun listFailureShowsAtOnceEvenWithCommentRequestsInFlight() {
+        val stall = CountDownLatch(1)
+        val commentsInFlight = AtomicInteger()
+        val maxComments = AtomicInteger()
+        val failing = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            fun reply(code: Int, body: String) = Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code)
+                .message("x").body(body.toResponseBody()).build()
+            when {
+                url.encodedPath == "/board/comment/" -> {
+                    maxComments.accumulateAndGet(commentsInFlight.incrementAndGet(), ::maxOf)
+                    try { stall.await(60, TimeUnit.SECONDS) } finally { commentsInFlight.decrementAndGet() }
+                    reply(200, """{"comments":[]}""")
+                }
+                "/write/" in url.encodedPath -> reply(200, "<html></html>")
+                url.queryParameter("page") == "4" -> reply(503, "")
+                else -> {
+                    val page = url.queryParameter("page")!!.toLong()
+                    reply(200, "<html><head><title>테스트 갤러리 - 마이너 갤러리</title></head><body>" +
+                        """<table class="gall_list"><tbody class="listwrap2">""" +
+                        row(8 - 2 * page, "글쓴이", "writer", "${13 - page}:30:00") + row(7 - 2 * page, "글쓴이", "writer", "${13 - page}:00:00") +
+                        "</tbody></table></body></html>")
+                }
+            }
+        }.build()
+        GalleryRankingRunner.crawler = GalleryRankingCrawler(failing)
+        try {
+            val begun = System.currentTimeMillis()
+            assertTrue(GalleryRankingRunner.start(request))
+            // 목록 실패까지 약 9초. 댓글 요청을 기다렸다면 1분 넘게 걸린다(awaitState는 15초에 멈춘다).
+            val failed = assertIs<GalleryRankingState.Failed>(awaitState { it !is GalleryRankingState.Running })
+            val took = System.currentTimeMillis() - begun
+            assertEquals("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요", failed.message)
+            assertTrue(maxComments.get() > 0, "목록이 실패할 때 받던 댓글 요청이 없었음")
+            assertTrue(took < 12_000, "실패를 ${took}ms 뒤에 알림")
+            val until = System.currentTimeMillis() + 2_000
+            while (commentsInFlight.get() > 0 && System.currentTimeMillis() < until) Thread.sleep(10)
+            assertEquals(0, commentsInFlight.get(), "끊기지 않은 댓글 요청")
+            assertReleasedAwake()
+        } finally { stall.countDown() }
     }
 
     @Test fun skipOutsideCommentStageDoesNothing() {

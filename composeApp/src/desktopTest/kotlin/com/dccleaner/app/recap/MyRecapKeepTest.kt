@@ -13,6 +13,16 @@ class MyRecapKeepTest {
 
     @AfterTest fun reset() = MyRecapRunner.cancel()
 
+    /** 확인 창이 떠 있는 사이 다 읽었으면 "그만 읽기"가 다 읽은 리캡을 지우지 않는다. */
+    @Test fun stopFillLeavesAFinishedRecapAlone() {
+        MyRecapRunner.setStateForTest(done)
+        MyRecapRunner.stopFill()
+        assertEquals(done, MyRecapRunner.state.value)
+        assertEquals(false, recapCanStopFill(done))
+        assertEquals(false, recapCanStopFill(MyRecapState.Loading("alice", posts = true, reached = null, found = 0)))
+        assertEquals(true, recapCanStopFill(MyRecapState.Loading("alice", posts = true, reached = null, found = 0, quick = done.recap)))
+    }
+
     @Test fun keepsTheFinishedRecapForTheSameAccount() {
         MyRecapRunner.setStateForTest(done)
         MyRecapRunner.keepOnlyFor("ALICE")

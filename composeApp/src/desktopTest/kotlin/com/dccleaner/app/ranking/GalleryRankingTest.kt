@@ -196,6 +196,28 @@ class GalleryRankingTest {
     }
 
     @Test
+    fun yearCoversJanuaryToDecemberAndStopsAtToday() {
+        val today = LocalDate.of(2026, 12, 10)
+        // 올해는 오늘까지, 지난해는 1월 1일~12월 31일 전체.
+        assertEquals(LocalDate.of(2026, 1, 1)..today, RankingPeriod.YEAR.range(LocalDate.of(2026, 3, 15), today))
+        assertEquals(LocalDate.of(2025, 1, 1)..LocalDate.of(2025, 12, 31), RankingPeriod.YEAR.range(LocalDate.of(2025, 7, 1), today))
+        // 윤년은 366일.
+        assertEquals(366, RankingPeriod.YEAR.range(LocalDate.of(2024, 2, 29), today).days)
+        assertEquals(365, RankingPeriod.YEAR.range(LocalDate.of(2025, 1, 1), today).days)
+        // ◀ ▶는 한 해씩. 2월 29일에서 옮겨도 그해 범위가 나온다.
+        assertEquals(LocalDate.of(2025, 2, 28), RankingPeriod.YEAR.shift(LocalDate.of(2024, 2, 29), 1))
+        assertEquals(LocalDate.of(2025, 1, 1)..LocalDate.of(2025, 12, 31),
+            RankingPeriod.YEAR.range(RankingPeriod.YEAR.shift(LocalDate.of(2024, 2, 29), 1), today))
+        // 기본: 12월이면 올해(오늘까지), 그 밖엔 지난해 전체.
+        assertEquals(LocalDate.of(2026, 1, 1)..today, RankingPeriod.YEAR.range(RankingPeriod.YEAR.defaultAnchor(today), today))
+        val january = LocalDate.of(2027, 1, 5)
+        assertEquals(LocalDate.of(2026, 1, 1)..LocalDate.of(2026, 12, 31),
+            RankingPeriod.YEAR.range(RankingPeriod.YEAR.defaultAnchor(january), january))
+        val november = LocalDate.of(2026, 11, 30)
+        assertEquals(2025, RankingPeriod.YEAR.defaultAnchor(november).year)
+    }
+
+    @Test
     fun allowsTopNBeyondFifty() {
         val posts = (1..120).map { post(it.toLong(), "닉$it", "u$it", at(it / 60, it % 60)) }
         val result = GalleryRankingAggregator.aggregate(gallery, RankingPeriod.DAY, day..day, posts, emptyList(),
@@ -602,15 +624,46 @@ class GalleryRankingTest {
             okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
                 .body(okhttp3.ResponseBody.Companion.run { body.toResponseBody() }).build()
         }.build()
-        val targets = CommentTargets().apply { for (no in 1L..120L) add(no, 1_000) } // 글당 10페이지, 1200장
+        val targets = CommentTargets().apply { for (no in 1L..120L) add(no, 1_000); close(120) } // 글당 10페이지, 1200장
         val seen = java.util.Collections.synchronizedList(ArrayList<Pair<Long, String>>())
         kotlinx.coroutines.runBlocking {
-            GalleryRankingCrawler(client).collectComments(gallery, targets, 120, { comment, order -> seen += order to comment.content }) {}
+            GalleryRankingCrawler(client).collectComments(gallery, targets, { comment, order -> seen += order to comment.content }, {})
         }
         val expected = (1L..120L).flatMap { no -> (1..10).flatMap { page -> listOf("$no-$page-a", "$no-$page-b") } }
         assertTrue(seen.map { it.second } != expected, "가짜 서버가 순서를 섞지 못했다")
         assertEquals(expected.size, seen.map { it.first }.toSet().size, "순서가 겹친다")
         assertEquals(expected, seen.sortedBy { it.first }.map { it.second })
+    }
+
+    @Test
+    fun cancellingCutsCommentRequestsInFlightAndReturnsTheirSlots() {
+        // 댓글 답이 1분 동안 오지 않는 가짜 서버. 취소하면 받던 요청을 끊고 바로 끝나며, 동시 요청 칸을 모두 돌려줘야 한다.
+        val stall = java.util.concurrent.CountDownLatch(1)
+        val inFlight = java.util.concurrent.atomic.AtomicInteger()
+        val started = java.util.concurrent.CountDownLatch(GalleryRankingCrawler.REQUEST_LIMIT)
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            inFlight.incrementAndGet()
+            started.countDown()
+            try { stall.await(60, java.util.concurrent.TimeUnit.SECONDS) } finally { inFlight.decrementAndGet() }
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body(okhttp3.ResponseBody.Companion.run { """{"comments":[]}""".toResponseBody() }).build()
+        }.build()
+        val targets = CommentTargets().apply { for (no in 1L..200L) add(no, 1); close(200) }
+        val limit = kotlinx.coroutines.sync.Semaphore(GalleryRankingCrawler.REQUEST_LIMIT)
+        try {
+            kotlinx.coroutines.runBlocking {
+                val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+                    GalleryRankingCrawler(client).collectComments(gallery, targets, { _, _ -> }, {}, limit)
+                }
+                assertTrue(started.await(10, java.util.concurrent.TimeUnit.SECONDS), "일꾼이 요청을 다 보내지 않음")
+                val begun = System.nanoTime()
+                job.cancelAndJoin()
+                val waited = (System.nanoTime() - begun) / 1_000_000
+                assertTrue(waited < 2_000, "취소 뒤 ${waited}ms 기다림")
+                assertEquals(0, inFlight.get(), "끊기지 않은 요청")
+                assertEquals(GalleryRankingCrawler.REQUEST_LIMIT, limit.availablePermits, "돌려주지 않은 칸")
+            }
+        } finally { stall.countDown() }
     }
 
     @Test
@@ -627,10 +680,10 @@ class GalleryRankingTest {
             okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
                 .body(okhttp3.ResponseBody.Companion.run { body.toResponseBody() }).build()
         }.build()
-        val targets = CommentTargets().apply { for (no in 1L..500L) add(no, 1_000) } // 5000장
+        fun targets() = CommentTargets().apply { for (no in 1L..500L) add(no, 1_000); close(500) } // 5000장
         val crawler = GalleryRankingCrawler(client)
         kotlinx.coroutines.runBlocking {
-            val job = launch(kotlinx.coroutines.Dispatchers.Default) { crawler.collectComments(gallery, targets, 500, { _, _ -> }) {} }
+            val job = launch(kotlinx.coroutines.Dispatchers.Default) { crawler.collectComments(gallery, targets(), { _, _ -> }, {}) }
             while (requests.get() < 200) kotlinx.coroutines.delay(1)
             job.cancel()
             gate.countDown()
@@ -641,9 +694,9 @@ class GalleryRankingTest {
         gate = java.util.concurrent.CountDownLatch(1)
         val failure = runCatching {
             kotlinx.coroutines.runBlocking {
-                crawler.collectComments(gallery, targets, 500, { _, _ ->
+                crawler.collectComments(gallery, targets(), { _, _ ->
                     if (requests.get() >= 200) { gate.countDown(); error("집계 실패") }
-                }) {}
+                }, {})
             }
         }.exceptionOrNull()
         assertEquals("집계 실패", failure?.message)

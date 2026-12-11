@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -35,6 +36,10 @@ class GalleryRankingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watch: Job? = null
     private var lastStartId = 0
+    /** 모으는 동안 폰이 잠들어 요청이 멈추지 않게 잡는다(리캡·삭제 서비스와 같은 PARTIAL). 끝·취소·실패·서비스가 내려갈 때 놓는다. */
+    private var wakeLock: PowerManager.WakeLock? = null
+    /** 지금 잡은 웨이크락이 저절로 풀리는 때(elapsedRealtime). */
+    private var wakeUntil = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -63,6 +68,8 @@ class GalleryRankingService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        // 시작 신호가 닿기 전에 이미 끝났으면 잡지 않는다(감시가 같은 값에 다시 반응하지 않아 최대 4시간 남는다).
+        if (GalleryRankingRunner.state.value is GalleryRankingState.Running) holdWakeLock(null)
         if (watch == null) watch = scope.launch {
             // 진행은 값이 바뀔 때만·2초 간격으로 그리고(댓글은 여러 스레드가 진행을 알려 초마다 수십 번 바뀐다), 단계가 바뀌거나 끝나면 바로.
             // 한 줄로 차례대로 받아야 끝난 뒤에 밀려 있던 진행 알림이 다시 뜨지 않는다.
@@ -72,6 +79,8 @@ class GalleryRankingService : Service() {
                 .collectAsProgressNotification({ (it as? RankingNotice)?.stage ?: it }) { value ->
                     if (value is RankingNotice) {
                         manager.notify(PROGRESS_ID, progressNotification(value))
+                        // 남은 시간이 처음 잡은 시간 제한보다 길어지면 늘린다. 건너뛴 뒤·마무리처럼 어림이 없으면 그대로 둔다.
+                        ((GalleryRankingRunner.state.value as? GalleryRankingState.Running)?.progress?.etaSeconds)?.let(::holdWakeLock)
                         return@collectAsProgressNotification
                     }
                     // 갤창랭킹 화면을 보고 있으면 결과가 이미 보여 알리지 않는다.
@@ -82,6 +91,7 @@ class GalleryRankingService : Service() {
                             "갤창랭킹을 만들지 못했어요", value.message))
                         else -> Unit
                     }
+                    releaseWakeLock()
                     ServiceCompat.stopForeground(this@GalleryRankingService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     // 끝난 뒤 곧바로 다시 시작했다면 새 시작은 멈추지 않는다.
                     stopSelf(lastStartId)
@@ -92,19 +102,45 @@ class GalleryRankingService : Service() {
 
     /** 안드로이드 15+: dataSync 시간 한도를 다 쓰면 불린다. 몇 초 안에 멈추지 않으면 앱이 죽으니 바로 내려간다. */
     override fun onTimeout(startId: Int, fgsType: Int) {
+        releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
     }
 
+    /**
+     * 시간 제한: 처음(남은 시간을 모를 때)은 4시간. 다 끝나기까지 남은 시간을 알면 그 2배 + 10분(15분~4시간)이고,
+     * 그 끝이 지금 잡은 제한보다 1분 넘게 늦을 때만 다시 잡아 늘린다(진행 알림마다 다시 잡지 않게). 멈춘 채 진행이 없으면 저절로 풀린다.
+     */
+    private fun holdWakeLock(etaSeconds: Long?) {
+        val limit = etaSeconds?.let { (it * 2 + 10 * 60) * 1_000L }?.coerceIn(WAKE_MIN_MILLIS, WAKE_MAX_MILLIS) ?: WAKE_MAX_MILLIS
+        val until = SystemClock.elapsedRealtime() + limit
+        if (wakeLock?.isHeld == true && until < wakeUntil + 60_000L) return
+        runCatching {
+            val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DcCleaner::GalleryRankingWakeLock")
+                .apply { setReferenceCounted(false) }
+                .also { wakeLock = it }
+            lock.acquire(limit)
+            wakeUntil = until
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+    }
+
     private fun progressText(progress: CrawlProgress) = when (progress.stage) {
         CrawlProgress.Stage.RESOLVING -> "갤러리를 확인하고 있어요"
-        CrawlProgress.Stage.POSTS -> "글 ${"%,d".format(progress.posts)}개 모으는 중"
-        CrawlProgress.Stage.COMMENTS -> if (progress.skipping) "댓글을 건너뛰고 글로만 만드는 중" else "댓글 ${"%,d".format(progress.commentRequestsDone)}/${"%,d".format(progress.commentRequestsTotal)}쪽 모으는 중"
+        // 화면과 같이: 목록을 읽는 동안 댓글도 함께 받고, 목록이 끝나면 남은 댓글을 받는다.
+        CrawlProgress.Stage.POSTS -> "글과 댓글 모으는 중 · 글 ${"%,d".format(progress.posts)}개"
+        CrawlProgress.Stage.COMMENTS -> if (progress.skipping) "댓글을 건너뛰고 글로만 만드는 중" else "남은 댓글 ${"%,d".format(progress.commentRequestsDone)}/${"%,d".format(progress.commentRequestsTotal)}쪽 모으는 중"
+    // 남은 시간은 화면처럼 단계가 아니라 다 끝나기까지다. 알림은 접힌 한 줄이라 '다 끝나기까지' 없이 짧게(제목이 '만드는 중').
     } + (formatEta(progress.etaSeconds)?.let { " · $it" } ?: "")
 
     private fun progressNotification(notice: RankingNotice) = builder(CHANNEL, notice.title, notice.text)
@@ -143,6 +179,8 @@ class GalleryRankingService : Service() {
         private const val RESULT_CHANNEL = "DCCLEANER_COMPLETION_CHANNEL"
         private const val PROGRESS_ID = 4_301
         private const val RESULT_ID = 4_302
+        private const val WAKE_MIN_MILLIS = 15 * 60 * 1_000L
+        private const val WAKE_MAX_MILLIS = 4 * 60 * 60 * 1_000L
 
         /** 갤창랭킹 화면을 열면 이미 와 있던 완성·실패 알림을 지운다. */
         fun cancelResultNotification(context: Context) =

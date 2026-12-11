@@ -784,13 +784,6 @@ sealed interface ProxyStartResult {
     data class Failed(val message: String?, val maybeStarted: Boolean = false) : ProxyStartResult
 }
 
-/**
- * 초고속 시작 뒤 지울 멈춘 일반 삭제 기록(이어하기로 연 작업·초고속으로 넘기며 멈춘 작업). 서버가 이번 요청을 받았을 때만 지운다.
- * 응답을 놓쳐 찾은 작업([ProxyStartResult.Recovered])은 이번 요청인지 몰라 남긴다(잃는 것보다 카드가 남는 편이 낫다).
- */
-internal fun taskToDiscardAfterProxyStart(result: ProxyStartResult, takeoverTaskId: String?): String? =
-    takeoverTaskId.takeIf { result == ProxyStartResult.Started }
-
 /** 서버가 요청을 분명히 거절했다(받지 않았다). 응답이 끊겼거나 서버 오류·이미 진행 중인 작업이면 받았을 수도 있다. */
 private fun ProxyCleanerException.isDefiniteRefusal(): Boolean =
     code !in setOf("network", "invalid_server_response", "job_already_active") && !code.startsWith("http_5")

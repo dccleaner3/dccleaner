@@ -76,10 +76,101 @@ class OddDcResponseCrawlTest {
         var posts = 0
         try {
             withTimeout(30_000) {
-                crawler.collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"), today.minusDays(3)..today, { posts++ }, {})
+                crawler.collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"), today.minusDays(3)..today, CommentTargets(), { posts++ }, {})
             }
         } finally { FakeDc.close(dc) }
         posts
+    }
+
+    /**
+     * 읽는 사이 새 글이 올라와 쪽이 밀리면 다음 쪽 첫머리에 이미 본 글이 다시 온다(한 번만 센다).
+     * 3쪽 맨 아래에 제자리보다 위로 올라온 글(700, 제자리는 4쪽)이 끌올 거르기를 빠져나가도, 그 위 번호(705~701)를 버리지 않는다.
+     * '본 가장 작은 번호 이상이면 본 글'로 거르면 여기서 5개를 잃는다.
+     */
+    @Test fun shiftedPagesAndABumpedPostAtAPageBottomKeepEveryPostOnce(): Unit = runBlocking {
+        val now = LocalDateTime.now(KST).minusMinutes(5)
+        fun row(no: Long) = Row(no, "닉", "u", "", now.minusMinutes(1000 - no))
+        val pages = listOf(
+            (1000L downTo 901L).map(::row),
+            (905L downTo 806L).map(::row),                            // 새 글 5개만큼 밀림: 905~901 다시
+            (805L downTo 707L).map(::row) + row(700),                 // 맨 아래 700은 제자리가 아님
+            (706L downTo 607L).map(::row)                             // 700의 제자리
+        )
+        val dc = FakeDc { request ->
+            val url = request.url
+            val page = url.queryParameter("page")?.toInt() ?: 1
+            when {
+                url.encodedPath != "/board/lists/" -> FakeDc.Reply(404, "")
+                page > pages.size -> FakeDc.Reply(302, "", "/board/lists/?id=g&page=${pages.size}&list_num=100")
+                else -> FakeDc.ok(listPage("테스트", pages[page - 1]))
+            }
+        }
+        val seen = ArrayList<Long>()
+        try {
+            val today = LocalDate.now(KST)
+            withTimeout(30_000) {
+                GalleryRankingCrawler(dc.client).collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"),
+                    today.minusDays(3)..today, CommentTargets(), { seen += it.no }, {})
+            }
+        } finally { FakeDc.close(dc) }
+        assertEquals(seen.size, seen.toSet().size, "같은 글을 두 번 셈")
+        assertEquals((1000L downTo 607L).toSet(), seen.toSet())
+    }
+
+    /** [pages]를 쪽마다 100개씩 주는 가짜 목록에서 글을 모은다. 없는 쪽은 실제처럼 다른 쪽으로 302(빈 쪽으로 본다). */
+    private fun collectNos(pages: (page: Int) -> List<Row>?): List<Long> = runBlocking {
+        val dc = FakeDc(maxRequests = 10_000) { request ->
+            val url = request.url
+            val page = url.queryParameter("page")?.toInt() ?: 1
+            val rows = pages(page)
+            when {
+                url.encodedPath != "/board/lists/" -> FakeDc.Reply(404, "")
+                rows == null -> FakeDc.Reply(302, "", "/board/lists/?id=g&page=1&list_num=100")
+                else -> FakeDc.ok(listPage("테스트", rows))
+            }
+        }
+        val seen = ArrayList<Long>()
+        try {
+            val today = LocalDate.now(KST)
+            withTimeout(60_000) {
+                GalleryRankingCrawler(dc.client).collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"),
+                    today.minusDays(3)..today, CommentTargets(), { seen += it.no }, {})
+            }
+        } finally { FakeDc.close(dc) }
+        seen
+    }
+
+    /** 3쪽까지 읽은 뒤 새 글 650개가 한꺼번에 올라오면, 이미 본 1~3쪽 글이 7~10쪽에 다시 온다. 한 번만 센다. */
+    @Test fun manyNewPostsBetweenBatchesAreNotCountedTwice() {
+        val now = LocalDateTime.now(KST).minusMinutes(5)
+        val old = (0 until 1200).map { i -> Row(10_000L - i, "닉", "u", "", now.minusMinutes(2000L + i)) }
+        val fresh = (0 until 650).map { j -> Row(20_000L - j, "닉", "u", "", now.minusMinutes(1000L + j)) }
+        var list = old
+        val lock = Any()
+        val seen = collectNos { page ->
+            synchronized(lock) {
+                // 4쪽 묶음을 주기 전에 새 글이 올라온다.
+                if (page >= 4 && list === old) list = fresh + old
+                list.drop((page - 1) * 100).take(100).takeIf { it.isNotEmpty() }
+            }
+        }
+        assertEquals(seen.size, seen.toSet().size, "같은 글을 ${seen.size - seen.toSet().size}번 더 셈")
+        assertEquals((old.map { it.no } + fresh.drop(300).map { it.no }).toSet(), seen.toSet())
+    }
+
+    /**
+     * 1쪽에 큰 번호 구멍(199952 → 100049)이 있으면 끝 글 거르기 기준(평균 간격×10)이 느슨해져, 맨 아래 끌올 글 99000이 남는다.
+     * 그 제자리는 1,000개 아래(11쪽)다. 거기서 다시 와도 한 번만 센다.
+     */
+    @Test fun bumpedPostWhoseRealPlaceIsFarBelowIsNotCountedTwice() {
+        val now = LocalDateTime.now(KST).minusMinutes(5)
+        val order = (200_000L downTo 199_952L) + (100_049L downTo 98_001L)
+        fun row(no: Long) = Row(no, "닉", "u", "", now.minusMinutes(order.indexOf(no).toLong()))
+        val firstPage = order.take(98).map(::row) + row(99_000)
+        val rest = order.drop(98).map(::row).chunked(100)
+        val seen = collectNos { page -> if (page == 1) firstPage else rest.getOrNull(page - 2) }
+        assertEquals(seen.size, seen.toSet().size, "같은 글을 ${seen.size - seen.toSet().size}번 더 셈")
+        assertEquals(order.toSet(), seen.toSet())
     }
 
     @Test fun minorGalleryOpenedWithTheMajorAddressIsFound(): Unit = runBlocking {
@@ -123,11 +214,11 @@ class OddDcResponseCrawlTest {
             else base.route(request)
         }
         val crawler = GalleryRankingCrawler(dc.client)
-        val targets = CommentTargets().apply { add(1250, 1) }
+        val targets = CommentTargets().apply { add(1250, 1); close(1) }
         var comments = 0
         try {
             withTimeout(20_000) {
-                crawler.collectComments(RankingGallery("g", GalleryKind.MAJOR, "테스트"), targets, 1, { _, _ -> comments++ }, {})
+                crawler.collectComments(RankingGallery("g", GalleryKind.MAJOR, "테스트"), targets, { _, _ -> comments++ }, {})
             }
         } finally { FakeDc.close(dc); FakeDc.close(base) }
         assertEquals(1, comments, "JSON이 아닌 200 응답을 '댓글 0개'로 받아들임(다시 받지 않음)")

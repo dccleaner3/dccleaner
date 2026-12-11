@@ -35,13 +35,14 @@ import androidx.compose.runtime.setValue
 
 class MainActivity : ComponentActivity() {
     companion object {
-        /** "이어서 삭제" 바로가기. 이어 갈 작업이 있으면 알림의 이어하기처럼 그 작업을, 없으면 클리너 탭을 연다. */
+        /** "글·댓글 삭제" 바로가기. 클리너 탭을 연다(삭제 중이면 진행 화면). */
         const val EXTRA_SHORTCUT_RESUME_DELETE = "shortcut_resume_delete"
         /** "반고닉 글 찾기" 바로가기. */
         const val EXTRA_OPEN_USER_POSTS = "open_user_posts"
     }
 
-    private var resumeTaskId by mutableStateOf<String?>(null)
+    /** 멈춘 삭제 알림으로 들어왔으면 그 작업의 로그인 아이디. */
+    private var stoppedLoginId by mutableStateOf<String?>(null)
     private var openCleaner by mutableStateOf(false)
     private var openCharge by mutableStateOf(false)
     private var openCaptcha by mutableStateOf(false)
@@ -70,7 +71,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 프로세스가 죽은 뒤 복원되거나 최근 앱 목록에서 다시 열 때는 처음 인텐트의 표시를 다시 읽지 않는다(사용자가 보던 탭을 지킨다).
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
-            resumeTaskId = intent.getStringExtra(DcCleanerNotifier.EXTRA_RESUME_TASK_ID)
+            stoppedLoginId = intent.getStringExtra(DcCleanerNotifier.EXTRA_STOPPED_LOGIN_ID)
             openGalleryRanking = intent.getBooleanExtra(EXTRA_OPEN_GALLERY_RANKING, false)
             openCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CLEANER, false)
             openCommentCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_COMMENT_CLEANER, false)
@@ -104,10 +105,10 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalUriHandler provides uriHandler) {
                 DccleanerTheme(darkTheme = darkTheme) {
                     DcinsideScreen(
-                        resumeTaskId = resumeTaskId,
-                        onResumeTaskConsumed = {
-                            resumeTaskId = null
-                            intent.removeExtra(DcCleanerNotifier.EXTRA_RESUME_TASK_ID)
+                        stoppedLoginId = stoppedLoginId,
+                        onStoppedLoginConsumed = {
+                            stoppedLoginId = null
+                            intent.removeExtra(DcCleanerNotifier.EXTRA_STOPPED_LOGIN_ID)
                         },
                         openGalleryRanking = openGalleryRanking,
                         onOpenGalleryRankingConsumed = {
@@ -174,7 +175,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        resumeTaskId = intent.getStringExtra(DcCleanerNotifier.EXTRA_RESUME_TASK_ID)
+        stoppedLoginId = intent.getStringExtra(DcCleanerNotifier.EXTRA_STOPPED_LOGIN_ID)
         openGalleryRanking = intent.getBooleanExtra(EXTRA_OPEN_GALLERY_RANKING, false)
         openCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CLEANER, false)
         openCommentCleaner = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_COMMENT_CLEANER, false)

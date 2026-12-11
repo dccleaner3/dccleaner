@@ -497,11 +497,12 @@ private fun layoutCloud(words: List<Pair<String, Int>>, pen: Pen): List<CloudWor
     return out
 }
 
-/** [days]가 1이면 그대로, 아니면 하루 평균(10개 미만은 소수 한 자리). 0은 −. */
+/** [days]가 1이면 그대로, 아니면 하루 평균(10개 미만은 소수 한 자리). 0은 −, 0이 아닌데 0.1로 안 올라가면 '0.1개 미만'. */
 private fun countValue(count: Int, days: Int): String {
     if (count == 0) return "−"
     if (days == 1) return "${"%,d".format(count)}개"
     val v = count.toDouble() / days
+    if (v < 0.05) return "0.1개 미만"
     return if (v >= 10) "${"%,d".format(Math.round(v))}개" else "%.1f개".format(v).replace(".0개", "개")
 }
 

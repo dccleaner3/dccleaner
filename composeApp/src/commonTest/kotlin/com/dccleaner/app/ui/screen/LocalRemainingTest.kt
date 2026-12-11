@@ -6,7 +6,7 @@ import kotlin.test.assertEquals
 class LocalRemainingTest {
     @Test fun resumedJobSubtractsOnlyThisRun() {
         // 로그인 정보는 이어 하기 전 지운 것이 이미 빠진 수(글 900개). 이번 실행에서 30개를 지웠으면 870개가 남는다.
-        assertEquals(LocalRemaining(870, 0, false), localRemaining(emptyList(), "posting", 900, 400, deletedThisRun = 30, upperBound = false))
+        assertEquals(LocalRemaining(870, 0, false), localRemaining(emptyList(), "posting", 900, 400, deleted = 30, upperBound = false))
     }
 
     @Test fun laterPhasesCountInFullAndEarlierPhasesAreDone() {

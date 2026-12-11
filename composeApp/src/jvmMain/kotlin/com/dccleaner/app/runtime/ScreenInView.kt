@@ -27,7 +27,6 @@ object ScreenInView {
             if (value && !field) returns.incrementAndGet()
             field = value
             foregroundFlow.value = value
-            com.dccleaner.app.platform.AppForeground.state.value = value
             if (!value) sendDeferred()
         }
     private var foregroundOwner: Any? = null

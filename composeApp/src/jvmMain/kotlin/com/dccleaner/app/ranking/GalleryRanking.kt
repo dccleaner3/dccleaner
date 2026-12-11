@@ -18,26 +18,29 @@ enum class GalleryKind(val listPath: String, val commentType: String) {
 data class RankingGallery(val id: String, val kind: GalleryKind, val name: String, val coverUrl: String = "")
 
 /**
- * 하루는 아무 날, 주는 월~일, 달은 1일~말일. [anchor]가 속한 단위로 범위를 만들고 오늘 뒤는 자른다.
- * 오늘이 낀 이번 주·이번 달은 지금까지만 센다.
+ * 하루는 아무 날, 주는 월~일, 달은 1일~말일, 해는 1월 1일~12월 31일. [anchor]가 속한 단위로 범위를 만들고 오늘 뒤는 자른다.
+ * 오늘이 낀 이번 주·이번 달·올해는 지금까지만 센다.
+ * [label]은 기간 고르기 칩·진행 줄·파일 이름에 쓰고(디시에서 부르는 말), [unit]은 '이전 ○'·'다음 ○' 화살표 이름에 쓴다.
  */
-enum class RankingPeriod(val label: String) {
-    DAY("하루"), WEEK("주"), MONTH("달");
+enum class RankingPeriod(val label: String, val unit: String) {
+    DAY("일간", "날"), WEEK("주간", "주"), MONTH("월간", "달"), YEAR("연간", "해");
 
     fun range(anchor: LocalDate, today: LocalDate = LocalDate.now(KST)): ClosedRange<LocalDate> {
         val (start, end) = when (this) {
             DAY -> anchor to anchor
             WEEK -> anchor.with(java.time.DayOfWeek.MONDAY).let { it to it.plusDays(6) }
             MONTH -> anchor.withDayOfMonth(1).let { it to it.plusMonths(1).minusDays(1) }
+            YEAR -> anchor.withDayOfYear(1).let { it to it.plusYears(1).minusDays(1) }
         }
         return start..end.coerceAtMost(today)
     }
 
-    /** 기본값: 어제·지난주·지난달. */
+    /** 기본값: 어제·지난주·지난달. 해는 12월이면 올해, 그 밖엔 지난해(연간 갤창은 12월~1월 초에 올린다). */
     fun defaultAnchor(today: LocalDate = LocalDate.now(KST)): LocalDate = when (this) {
         DAY -> today.minusDays(1)
         WEEK -> today.minusWeeks(1)
         MONTH -> today.minusMonths(1)
+        YEAR -> if (today.monthValue == 12) today else today.minusYears(1)
     }
 
     /** ◀ ▶로 한 단위씩 옮긴다. */
@@ -45,6 +48,7 @@ enum class RankingPeriod(val label: String) {
         DAY -> anchor.plusDays(by)
         WEEK -> anchor.plusWeeks(by)
         MONTH -> anchor.plusMonths(by)
+        YEAR -> anchor.plusYears(by)
     }
 }
 
@@ -329,19 +333,18 @@ internal object GalleryRankingAggregator {
     /**
      * 글·댓글을 받는 대로 사람별 집계에 더하고 원본은 버린다. 한 달짜리 대형 갤러리(글 수십만·댓글 수백만)도
      * 사람마다 활동 시각(분)만 숫자로 남아 메모리에 담긴다. 댓글을 여러 스레드가 동시에 더하므로 잠근다.
-     * 댓글은 도착 순서가 실행마다 다르다. 그래서 원래 순서를 함께 받아, 순서에 따라 달라지는 것(동점 순위·첫 아이콘·말버릇)을
-     * 모두 원래 순서대로 더한 것과 똑같이 정한다. 글은 늘 댓글보다 먼저, 받은 순서대로 더한다.
+     * 댓글은 도착 순서가 실행마다 다르고 글 사이사이에도 섞여 온다. 그래서 원래 순서를 함께 받아, 순서에 따라 달라지는 것
+     * (동점 순위·첫 아이콘·말버릇)을 모두 '글 전부 → 댓글 원래 순서'로 더한 것과 똑같이 정한다. 글은 받은 순서대로 더하고,
+     * 댓글은 그 글을 더한 뒤에 온다. 글만으로 센 값도 사람마다 따로 들고 있어, 댓글을 건너뛰면 그것으로 결과를 만든다([result]).
      */
     class Accumulator(
         private val dates: ClosedRange<LocalDate>,
-        genericNicks: Set<String>,
-        /** 인기글·키워드를 셀지. 댓글 건너뛰기용 글 집계는 같은 글을 받으니 세지 않고 원래 집계 것을 빌려 쓴다. */
-        private val galleryWide: Boolean = true
+        genericNicks: Set<String>
     ) {
         private val start = dates.start.atStartOfDay()
         private val end = dates.endInclusive.plusDays(1).atStartOfDay()
         private val generic = genericNicks + "ㅇㅇ"
-        // 댓글 내용은 하루짜리 말버릇에만 쓴다. 주·달은 남기지 않는다.
+        // 댓글 내용은 하루짜리 말버릇에만 쓴다. 주·달·해는 남기지 않는다.
         private val keepContent = dates.isSingleDay
         private val stats = HashMap<String, Stat>()
         private var postCount = 0
@@ -352,7 +355,7 @@ internal object GalleryRankingAggregator {
         private var lastNo = Long.MIN_VALUE
         private var periodPosts = 0
         private var periodComments = 0
-        // 글의 순서는 음수에서 시작해 어떤 댓글 순서(0 이상)보다도 앞선다.
+        // 글의 순서는 음수에서 시작해 어떤 댓글 순서(0 이상)보다도 앞선다. 그래서 순서가 음수면 글에서 온 것이다.
         private var nextPostOrder = Long.MIN_VALUE
         // 인기글과 키워드는 갤 전체를 본다. 기본 닉(ㅇㅇ) 유동 글도 넣는다.
         private val popular = PopularPool()
@@ -391,26 +394,55 @@ internal object GalleryRankingAggregator {
             return maxOf(sorted[sorted.size / 10], sorted[sorted.size / 2] / 2, 1)
         }
 
-        /** 한 사람이 쓴 닉 하나의 글·댓글 수와 마지막으로 쓴 시각. */
-        private class NickUse(var count: Int, var last: LocalDateTime)
+        /** 한 사람이 쓴 닉 하나의 글·댓글 수와 마지막으로 쓴 시각(초), 그중 글만 센 것. */
+        private open class NickUse {
+            var count = 0
+            var last = Long.MIN_VALUE
+            var postCount = 0
+            var postLast = Long.MIN_VALUE
+
+            fun add(second: Long, post: Boolean) {
+                count++
+                if (second > last) last = second
+                if (post) {
+                    postCount++
+                    if (second > postLast) postLast = second
+                }
+            }
+        }
 
         /**
          * 한 사람. 고닉·반고닉은 아이디가 열쇠라 닉을 바꿔도 한 줄이고, 유동은 닉+IP가 열쇠라 닉이 [firstNick] 하나다.
+         * 처음 받은 닉([firstNick])의 사용은 이 객체에 바로 두고, 다른 닉을 쓴 사람만 [otherNicks] 표를 만든다(대부분 닉 하나라 표가 없다).
          */
-        private class Stat(val firstNick: String, val idLabel: String, val hasUid: Boolean) {
-            /** 기간 안에 쓴 닉별 사용. 줄에는 가장 많이 쓴 닉을 적는다([shownNick]). */
-            val nicks = HashMap<String, NickUse>(2)
+        private class Stat(val firstNick: String, val idLabel: String, val hasUid: Boolean) : NickUse() {
+            var otherNicks: HashMap<String, NickUse>? = null
 
-            fun used(nick: String, time: LocalDateTime) {
-                val use = nicks.getOrPut(nick) { NickUse(0, time) }
-                use.count++
-                if (time.isAfter(use.last)) use.last = time
+            fun used(nick: String, time: LocalDateTime, post: Boolean) {
+                val use = if (nick == firstNick) this else (otherNicks ?: HashMap<String, NickUse>(2).also { otherNicks = it }).getOrPut(nick, ::NickUse)
+                use.add(time.toEpochSecond(java.time.ZoneOffset.UTC), post)
             }
 
-            /** 가장 많이 쓴 닉. 같으면 나중에 쓴 닉, 그것도 같으면 가나다순 앞(실행마다 같게). */
-            fun shownNick(): String = nicks.entries.maxWithOrNull(
-                compareBy<Map.Entry<String, NickUse>> { it.value.count }.thenBy { it.value.last }.thenByDescending { it.key }
-            )?.key ?: firstNick
+            /**
+             * 가장 많이 쓴 닉. 같으면 나중에 쓴 닉, 그것도 같으면 가나다순 앞(실행마다 같게). [postsOnly]면 글에 쓴 닉만 글 수로 본다.
+             * 처음 받은 닉은 도착 순서로 정해지지만, 고르는 건 수·시각·이름뿐이라 결과는 도착 순서와 상관없다.
+             */
+            fun shownNick(postsOnly: Boolean): String {
+                var best: String? = null
+                var bestCount = 0
+                var bestLast = Long.MIN_VALUE
+                fun offer(nick: String, use: NickUse) {
+                    val count = if (postsOnly) use.postCount else use.count
+                    val last = if (postsOnly) use.postLast else use.last
+                    if (count == 0) return
+                    if (best == null || count > bestCount || count == bestCount && (last > bestLast || last == bestLast && nick < best!!)) {
+                        best = nick; bestCount = count; bestLast = last
+                    }
+                }
+                offer(firstNick, this)
+                otherNicks?.forEach { (nick, use) -> offer(nick, use) }
+                return best ?: firstNick
+            }
 
             var posts = 0
             var comments = 0
@@ -430,10 +462,20 @@ internal object GalleryRankingAggregator {
             var firstOrder = Long.MAX_VALUE
             /** [iconUrl]을 준 글·댓글의 순서. 가장 먼저 나온, 비어 있지 않은 아이콘을 쓴다. */
             var iconOrder = Long.MAX_VALUE
-            /** 기간 첫날 0시부터 센 분. 날짜마다 목록을 따로 두면 그릇이 숫자보다 커서 한 줄에 모은다. */
-            val minutes = MutableIntList()
-            /** 하루짜리만: (순서, 댓글 내용). 말버릇이 동점이면 먼저 나온 말을 고르므로 순서를 함께 둔다. */
-            val contents = ArrayList<Pair<Long, String>>()
+            /**
+             * 기간 첫날 0시부터 센 분 × 2 + (댓글이면 1). 날짜마다 목록을 따로 두면 그릇이 숫자보다 커서 한 줄에 모으고,
+             * 댓글을 건너뛰면 글에서 온 분(짝수)만 쓴다. 대부분 몇 개뿐이라 작게 시작한다.
+             */
+            val minutes = MutableIntList(4)
+            /** 하루짜리만: (순서, 댓글 내용). 말버릇이 동점이면 먼저 나온 말을 고르므로 순서를 함께 둔다. 하루짜리가 아니면 만들지 않는다. */
+            var contents: ArrayList<Pair<Long, String>>? = null
+
+            /** 활동한 분(기간 첫날 0시부터). [postsOnly]면 글만. */
+            fun minuteList(postsOnly: Boolean): IntArray {
+                val out = MutableIntList(minutes.size)
+                minutes.forEach { if (!postsOnly || it and 1 == 0) out.add(it shr 1) }
+                return IntArray(out.size, out::get).apply { sort() }
+            }
 
             fun seen(order: Long, icon: String) {
                 if (order < firstOrder) firstOrder = order
@@ -450,8 +492,8 @@ internal object GalleryRankingAggregator {
 
         private val startDay = dates.start.toEpochDay()
 
-        private fun Stat.mark(time: LocalDateTime) =
-            minutes.add((time.toLocalDate().toEpochDay() - startDay).toInt() * MINUTES_PER_DAY + time.hour * 60 + time.minute)
+        private fun Stat.mark(time: LocalDateTime, comment: Boolean) = minutes.add(
+            ((time.toLocalDate().toEpochDay() - startDay).toInt() * MINUTES_PER_DAY + time.hour * 60 + time.minute) * 2 + if (comment) 1 else 0)
 
         private fun counts(time: LocalDateTime, nick: String, nickType: NickType, uid: String, ip: String) =
             !time.isBefore(start) && time.isBefore(end) && !(nickType == NickType.ANON && (uid.isBlank() && ip.isBlank() || generic.any { g ->
@@ -471,7 +513,7 @@ internal object GalleryRankingAggregator {
             lastNo = maxOf(lastNo, post.no)
             periodPosts++
             if (post.recommendConcept) conceptRecommends.add(post.recommends)
-            if (galleryWide) addGalleryWide(post)
+            addGalleryWide(post)
             if (!counts(post.time, post.nick, post.nickType, post.uid, post.ip)) return
             postCount++
             if (post.concept) conceptCount++
@@ -482,13 +524,14 @@ internal object GalleryRankingAggregator {
                     if (post.concept) conceptPosts.add(post.no)
                 }
                 if (!post.concept && post.recommends > 0) recommendedPlain[post.no] = PlainPost(this, post.recommends, post.commentCount, post.views)
-                posts++; commentsOnPosts += post.commentCount; mark(post.time); seen(order, post.iconUrl); used(post.nick, post.time)
+                posts++; commentsOnPosts += post.commentCount; mark(post.time, comment = false); seen(order, post.iconUrl)
+                used(post.nick, post.time, post = true)
                 if (post.concept) concepts++ else { plainPosts++; plainReceived += post.commentCount; plainViews += post.views }
                 if (post.commentCount == 0) noReply++
             }
         }
 
-        /** [order]는 댓글끼리의 원래 순서(0 이상)다. 어떤 순서로 불러도 결과는 순서대로 더한 것과 같다. */
+        /** [order]는 댓글끼리의 원래 순서(0 이상)다. 어떤 순서로 불러도 결과는 순서대로 더한 것과 같다. 댓글이 달린 글은 먼저 더해 둬야 한다. */
         @Synchronized fun addComment(comment: RankingComment, order: Long) {
             if (!comment.time.isBefore(start) && comment.time.isBefore(end)) periodComments++
             val countable = counts(comment.time, comment.nick, comment.nickType, comment.uid, comment.ip)
@@ -510,8 +553,9 @@ internal object GalleryRankingAggregator {
             commentCount++
             val dccon = "dccon" in comment.content
             commenter.apply {
-                comments++; if (keepContent) contents += order to comment.content; mark(comment.time); seen(order, comment.iconUrl)
-                used(comment.nick, comment.time)
+                comments++; if (keepContent) (contents ?: ArrayList<Pair<Long, String>>().also { contents = it }) += order to comment.content
+                mark(comment.time, comment = true); seen(order, comment.iconUrl)
+                used(comment.nick, comment.time, post = false)
                 if (dccon) dccons++
             }
         }
@@ -537,9 +581,15 @@ internal object GalleryRankingAggregator {
 
         private fun label(nick: String, uid: String, ip: String) = uid.ifBlank { ip }.let { if (it.isBlank()) nick else "$nick($it)" }
 
-        @Synchronized fun result(gallery: RankingGallery, period: RankingPeriod, topN: Int): GalleryRankingResult {
+        /**
+         * [skipComments]면 지금까지 더한 댓글은 없는 것으로 보고 글만으로 만든다(글을 쓴 사람만, 댓글로 세는 값은 0).
+         * 글의 순서가 모든 댓글보다 앞서 글쓴이의 처음 나온 순서는 댓글과 상관없다.
+         */
+        @Synchronized fun result(gallery: RankingGallery, period: RankingPeriod, topN: Int, skipComments: Boolean = false): GalleryRankingResult {
+            val sawComments = sawComments && !skipComments
+            fun Stat.comments() = if (skipComments) 0 else comments
             // 처음 나온 순서로 세운 뒤 순위를 매겨, 같은 수일 때 먼저 나온 사람이 앞서게 한다.
-            val ordered = stats.values.sortedBy { it.firstOrder }
+            val ordered = (if (skipComments) stats.values.filter { it.posts > 0 } else stats.values).sortedBy { it.firstOrder }
             // 해제된 개념글로 본 글은 개념글처럼 '개념글 빼고' 세는 값(받은 댓글·평균 조회수)에서 뺀다. 개념글 수에는 넣지 않는다.
             val released = HashMap<Stat, Released>()
             releasedFloor()?.let { floor ->
@@ -552,37 +602,38 @@ internal object GalleryRankingAggregator {
             }
             val none = Released()
             val postRanks = rankOf(ordered.filter { it.posts > 0 }.sortedByDescending { it.posts })
-            val commentRanks = rankOf(ordered.filter { it.comments > 0 }.sortedByDescending { it.comments })
+            val commentRanks = rankOf(ordered.filter { it.comments() > 0 }.sortedByDescending { it.comments() })
             val daily = dates.isSingleDay
             val users = ordered.map { s ->
                 val r = released[s] ?: none
-                val contents = if (daily) s.contents.sortedBy { it.first }.map { it.second } else emptyList()
+                val contents = if (daily && !skipComments) s.contents.orEmpty().sortedBy { it.first }.map { it.second } else emptyList()
                 // 활동 구간은 날짜마다 따로 묶는다. 자정을 넘겨 이어진 활동도 날짜별로 나뉜다.
-                val minutes = IntArray(s.minutes.size, s.minutes::get).apply { sort() }
+                val minutes = s.minuteList(skipComments)
                 val blocksByDay = minutes.asList().groupBy { it / MINUTES_PER_DAY }.values
                     .map { day -> mergeBlocks(day.map { it % MINUTES_PER_DAY }) }
                 RankedUser(
-                    nick = s.shownNick(),
+                    nick = s.shownNick(skipComments),
                     idLabel = s.idLabel,
                     activityMinutes = blocksByDay.sumOf { blocks -> blocks.sumOf { it.last - it.first + 1 } },
                     posts = s.posts,
-                    comments = s.comments,
+                    comments = s.comments(),
                     postRank = postRanks[s] ?: 0,
                     commentRank = commentRanks[s] ?: 0,
                     dayBlocks = if (daily) blocksByDay.flatten() else emptyList(),
                     avgCommentsPerPost = if (daily && s.posts > 0) Math.round(s.commentsOnPosts.toDouble() / s.posts).toInt() else null,
                     topComment = if (daily) repeatedComment(contents) else null,
                     dcconPercent = if (daily) dcconPercent(contents) else null,
-                    iconUrl = s.iconUrl,
+                    // 순서가 0 이상이면 댓글에서 온 아이콘이다.
+                    iconUrl = if (skipComments && s.iconOrder >= 0) "" else s.iconUrl,
                     hasUid = s.hasUid,
                     received = if (sawComments) s.plainFromOthers - r.fromOthers else s.plainReceived - r.received,
                     plainPosts = s.plainPosts - r.posts,
                     concepts = s.concepts,
                     noReply = s.noReply,
                     views = s.plainViews - r.views,
-                    dccons = s.dccons,
-                    answered = s.answered,
-                    commentsFromOthers = s.commentsFromOthers
+                    dccons = if (skipComments) 0 else s.dccons,
+                    answered = if (skipComments) 0 else s.answered,
+                    commentsFromOthers = if (skipComments) 0 else s.commentsFromOthers
                 )
             }
             val byTime = compareByDescending<RankedUser> { it.activityMinutes }
@@ -596,7 +647,7 @@ internal object GalleryRankingAggregator {
                     .sortedWith(compareByDescending<RankedUser> { it.shownScore(sort) }.thenByDescending { it.tieCount(sort) }
                         .then(byTime)).take(n)
             }
-            val activity = postCount + commentCount
+            val activity = postCount + if (skipComments) 0 else commentCount
             val summary = GallerySummary(
                 participants = users.size,
                 posters = users.count { it.posts > 0 },
@@ -613,7 +664,8 @@ internal object GalleryRankingAggregator {
                 dates = dates,
                 rankings = rankings,
                 postCount = periodPosts,
-                commentCount = periodComments,
+                commentCount = if (skipComments) 0 else periodComments,
+                commentsSkipped = skipComments,
                 summary = summary,
                 popular = popularPosts(),
                 keywords = topKeywords()

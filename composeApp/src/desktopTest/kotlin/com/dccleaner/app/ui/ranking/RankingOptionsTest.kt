@@ -17,6 +17,25 @@ class RankingOptionsTest {
         override fun putBoolean(key: String, value: Boolean) { map[key] = value }
     }
 
+    @Test fun defaultSortsFollowResultKindAndAvailability() {
+        assertEquals(RankingSort.MAIN, defaultSorts(singleDay = true, RankingSort.entries))
+        assertEquals(listOf(RankingSort.POST, RankingSort.COMMENT), defaultSorts(singleDay = false, RankingSort.entries))
+        // 댓글을 건너뛴 결과는 고를 수 있는 기본만, 다 빠지면 고를 수 있는 첫 기준.
+        val postsOnly = RankingSort.entries.filterNot { it.needsComments }
+        assertEquals(listOf(RankingSort.POST), defaultSorts(singleDay = false, postsOnly))
+        assertEquals(listOf(RankingSort.CONCEPT), defaultSorts(singleDay = false, listOf(RankingSort.CONCEPT)))
+    }
+
+    @Test fun quickPicksLeaveHiddenCoverAlone() {
+        // 텍스트 보기: 대문은 숨어 있어 전체 선택·기본으로가 켜고 끄지 않는다.
+        val available = RankingExtra.entries
+        val offered = available - RankingExtra.COVER
+        val current = listOf(RankingExtra.KEYWORDS)
+        assertEquals(offered, mergeChoice(current, RankingExtra.entries, offered, available))
+        assertEquals(listOf(RankingExtra.SUMMARY, RankingExtra.AWARDS), mergeChoice(current, RankingOptions().extras, offered, available))
+        assertEquals(available, mergeChoice(listOf(RankingExtra.COVER), RankingExtra.entries, offered, available))
+    }
+
     @Test fun emptyStoreGivesDefaults() = assertEquals(RankingOptions(), MapStore().loadRankingOptions())
 
     @Test fun savedOptionsComeBack() {

@@ -29,7 +29,8 @@ class DcCleanerNotifier(
         fun launcherIntent(context: Context): Intent =
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClass(context, MainActivity::class.java)
 
-        const val EXTRA_RESUME_TASK_ID = "resume_task_id"
+        /** 멈춘 삭제 알림으로 들어올 때 그 작업의 로그인 아이디(로그아웃 상태면 로그인 칸을 채운다). */
+        const val EXTRA_STOPPED_LOGIN_ID = "stopped_login_id"
         /** 삭제 완료 알림을 누르면 클리너 탭(결과 바·결과 창이 있는 곳)을 연다. */
         const val EXTRA_OPEN_CLEANER = "open_cleaner"
         /** "지우지 못하고 있어요" 알림을 누르면 댓글 자동 정리 화면을 연다. */
@@ -107,14 +108,14 @@ class DcCleanerNotifier(
             "삭제 작업 중단 알림",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "삭제가 멈춰 앱에서 이어서 해야 할 때"
+            description = "삭제가 멈췄을 때"
             enableVibration(true)
         }
         notificationManager.createNotificationChannel(interruptionChannel)
     }
 
-    fun showCaptchaNotification(taskId: String? = null) {
-        val intent = createResumeIntent(taskId).putExtra(EXTRA_OPEN_CAPTCHA, true)
+    fun showCaptchaNotification() {
+        val intent = createResumeIntent(null).putExtra(EXTRA_OPEN_CAPTCHA, true)
         val pendingIntent = PendingIntent.getActivity(
             context,
             // 요청 번호는 알림 id로 나눈다. 같은 번호·같은 화면(Activity)이면 나중 알림의 표시(extra)가 앞 알림을 덮어쓴다.
@@ -170,13 +171,13 @@ class DcCleanerNotifier(
         notificationManager.cancel(DcCleanerService.CAPTCHA_NOTIFICATION_ID)
     }
 
-    fun showInterruptionNotification(taskId: String?, title: String, contentText: String) {
-        val stableId = taskId?.takeIf(String::isNotBlank)?.let(::stableNotificationId)
+    fun showInterruptionNotification(loginId: String?, title: String, contentText: String) {
+        val stableId = loginId?.takeIf(String::isNotBlank)?.let(::stableNotificationId)
             ?: INTERRUPTION_NOTIFICATION_BASE_ID
         val pendingIntent = PendingIntent.getActivity(
             context,
             stableId,
-            createResumeIntent(taskId),
+            createResumeIntent(loginId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, INTERRUPTION_CHANNEL_ID)
@@ -331,16 +332,16 @@ class DcCleanerNotifier(
             createCompletionNotification(GUESTBOOK_NOTIFICATION_ID, title, contentText, openGuestbook = true))
     }
 
-    private fun createResumeIntent(taskId: String?): Intent =
+    private fun createResumeIntent(loginId: String?): Intent =
         launcherIntent(context).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
-            taskId?.takeIf(String::isNotBlank)?.let { putExtra(EXTRA_RESUME_TASK_ID, it) }
+            loginId?.takeIf(String::isNotBlank)?.let { putExtra(EXTRA_STOPPED_LOGIN_ID, it) }
         }
 
-    private fun stableNotificationId(taskId: String): Int =
+    private fun stableNotificationId(loginId: String): Int =
         INTERRUPTION_NOTIFICATION_BASE_ID +
-                ((taskId.hashCode() and Int.MAX_VALUE) % 1_000_000_000)
+                ((loginId.hashCode() and Int.MAX_VALUE) % 1_000_000_000)
 }
 
 /** 초고속 끝남 알림 번호. 작업마다 달라 계정을 바꿔 돌린 작업끼리 덮어쓰지 않는다. 중단 알림 범위(10,000~약 10억) 위에 둔다. */

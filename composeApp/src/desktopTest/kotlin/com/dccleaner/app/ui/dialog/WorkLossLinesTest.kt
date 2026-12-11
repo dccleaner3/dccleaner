@@ -27,4 +27,11 @@ class WorkLossLinesTest {
         assertEquals(listOf("갤창랭킹 결과가 지워져요", "리캡 결과가 지워져요"), workLossLines(guestbookSending = false,
             ranking = SubpageWork.RESULT, userPosts = SubpageWork.NONE, recap = SubpageWork.RESULT))
     }
+
+    @Test fun listsAGuestbookDraftOnlyWhenNotSending() {
+        assertEquals(listOf("방명록에 써 둔 명단·메시지가 지워져요"), workLossLines(guestbookSending = false,
+            ranking = SubpageWork.NONE, userPosts = SubpageWork.NONE, guestbookDraft = true))
+        assertEquals(listOf("방명록 보내기가 멈춰요"), workLossLines(guestbookSending = true,
+            ranking = SubpageWork.NONE, userPosts = SubpageWork.NONE, guestbookDraft = true))
+    }
 }
