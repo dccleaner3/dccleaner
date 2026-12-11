@@ -47,6 +47,12 @@ private class AndroidRankingPlatform(private val context: Context) : RankingPlat
         ContextCompat.startForegroundService(context, Intent(context, com.dccleaner.app.recap.MyRecapService::class.java))
     }
 
+    override fun onUserPostsStarted() {
+        ContextCompat.startForegroundService(context, Intent(context, com.dccleaner.app.userposts.UserPostSearchService::class.java))
+    }
+
+    override fun onUserPostsShown() = com.dccleaner.app.userposts.UserPostSearchService.cancelResultNotification(context)
+
     override val options: KeyValueStore by lazy { androidRankingOptionsStorage(context) }
 
     // 안드로이드 Font는 파일에서만 읽어서 리소스를 캐시 폴더에 한 번 풀어 둔다.

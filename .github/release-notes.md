@@ -14,9 +14,9 @@
 
 | 기기        |                                                    다운로드                                                    |                                              보안 검사 (VirusTotal)                                               |
 | :---------- | :------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------: |
-| **Android** |         [APK 받기](https://github.com/dccleaner3/dccleaner/releases/download/v2.12.1/app-release.apk)          | [결과 보기](https://www.virustotal.com/gui/file/894afbd40cd98e3dce95515098f5cc6c03692a32fd6c7594ba7d3e4eabf3dd9e) |
-| **macOS**   | [ZIP 받기](https://github.com/dccleaner3/dccleaner/releases/download/v2.12.1/DCCleaner-Mobile-macos-arm64.zip) | [결과 보기](https://www.virustotal.com/gui/file/154a9ce17bb255b59c4bbe41781e57289f93bd9c0c47584f5c9c30495f4df7a0) |
-| **Windows** |   [MSI 받기](https://github.com/dccleaner3/dccleaner/releases/download/v2.12.1/DCCleaner.Mobile-2.12.1.msi)    | [결과 보기](https://www.virustotal.com/gui/file/68e27ca68c1a941d69b6da895720ad51d46cd06665462396874da42237dc2d6d) |
+| **Android** |         [APK 받기](https://github.com/dccleaner3/dccleaner/releases/download/v2.12.2/app-release.apk)          | [결과 보기](https://www.virustotal.com/gui/file/894afbd40cd98e3dce95515098f5cc6c03692a32fd6c7594ba7d3e4eabf3dd9e) |
+| **macOS**   | [ZIP 받기](https://github.com/dccleaner3/dccleaner/releases/download/v2.12.2/DCCleaner-Mobile-macos-arm64.zip) | [결과 보기](https://www.virustotal.com/gui/file/154a9ce17bb255b59c4bbe41781e57289f93bd9c0c47584f5c9c30495f4df7a0) |
+| **Windows** |   [MSI 받기](https://github.com/dccleaner3/dccleaner/releases/download/v2.12.2/DCCleaner.Mobile-2.12.2.msi)    | [결과 보기](https://www.virustotal.com/gui/file/68e27ca68c1a941d69b6da895720ad51d46cd06665462396874da42237dc2d6d) |
 
 > 📱 **아이폰이세요?** 앱 설치 없이 [⚡ 초고속 삭제(유료)](#service)를 신청할 수 있어요.
 
@@ -26,7 +26,9 @@
 
 ## ✨ 새로운 기능
 
-- PC에서 리캡이 디시에 막히던 문제를 고쳤어요
+- 디시가 잠시 막아도 리캡이 이어서 읽어요
+- 리캡·갤창랭킹 결과가 앱을 다시 켜도 남아요
+- 반고닉 글 찾기가 앱을 내려도 계속 돌아가요
 
 ---
 
@@ -55,6 +57,6 @@
 
 ---
 
-![전체 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/total?style=for-the-badge&label=전체%20다운로드%20수) ![v2.12.1 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/v2.12.1/total?style=for-the-badge&label=v2.12.1%20다운로드%20수&color=0969DA)
+![전체 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/total?style=for-the-badge&label=전체%20다운로드%20수) ![v2.12.2 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/v2.12.2/total?style=for-the-badge&label=v2.12.2%20다운로드%20수&color=0969DA)
 
 문의·버그 제보: **[오픈채팅](https://open.kakao.com/o/srjxdlWi)**

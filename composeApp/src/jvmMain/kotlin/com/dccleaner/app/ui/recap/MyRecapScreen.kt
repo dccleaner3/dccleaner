@@ -86,6 +86,8 @@ import androidx.compose.ui.unit.isSpecified
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.model.calculateQuote
 import com.dccleaner.app.recap.recapEtaText
+import com.dccleaner.app.recap.recapBlockedLine
+import com.dccleaner.app.recap.RECAP_BLOCKED_TIP
 import com.dccleaner.app.ranking.formatMinutes
 import com.dccleaner.app.recap.MyRecap
 import com.dccleaner.app.recap.cleanRecapText
@@ -119,6 +121,7 @@ import com.dccleaner.app.recap.writeRecapPng
 import com.dccleaner.app.ui.ranking.ResultNote
 import com.dccleaner.app.ui.ranking.rememberRankingPlatform
 import com.dccleaner.app.ui.screen.CommentDccons
+import com.dccleaner.app.runtime.ResultFiles
 import com.dccleaner.app.ui.theme.BusyBar
 import com.dccleaner.app.ui.theme.dccleanerSwitchColors
 import com.dccleaner.app.ui.theme.tabularNums
@@ -157,7 +160,9 @@ actual fun setMyRecapFastBusy(busy: Boolean) = MyRecapRunner.setFastBusy(busy)
 actual fun myRecapWork(): SubpageWork = when (MyRecapRunner.state.value) {
     is MyRecapState.Loading -> SubpageWork.RUNNING
     is MyRecapState.Done -> SubpageWork.RESULT
-    else -> SubpageWork.NONE
+    // 앱을 다시 켠 뒤 리캡 화면을 아직 안 열었어도 저장된 결과가 있으면 로그아웃 경고에 넣는다(로그아웃하면 지워진다).
+    else -> if (CommentDccons.cleaner?.getUserId()?.takeIf(String::isNotBlank)
+            ?.let { ResultFiles.exists(ResultFiles.forAccount("recap", it)) } == true) SubpageWork.RESULT else SubpageWork.NONE
 }
 
 @Composable
@@ -244,7 +249,7 @@ internal fun recapLockStatus(state: MyRecapState.Loading, seconds: Long?): Strin
 }
 
 /** 채우기가 멈춰 있는지(다른 작업을 기다리거나 디시 응답을 다시 받는 중). 그동안 도는 표시는 멈춘다. */
-internal fun recapFillPaused(state: MyRecapState.Loading) = state.waiting || state.retrying
+internal fun recapFillPaused(state: MyRecapState.Loading) = state.waiting || state.retrying || state.gallogBlockedMinutes != null
 
 /**
  * 자주 쓴 말 카드: 1위 아래 순위 줄 수와 "똑같은 댓글" 줄을 둘지. 순위 줄은 낮은 카드도 4줄(공유 이미지와 같은 5개, 사용자 2026-12-10,
@@ -285,16 +290,18 @@ internal fun recapTimerStep(prev: RecapTimer?, progress: Float, estimate: Long?)
 
 /**
  * "리캡 새로 만들기"를 누르면 확인 창에 쓸 본문(잘못 누르면 결과가 날아가서, 사용자 2026-12-10). 잃을 결과가 없으면 null(묻지 않고 바로).
+ * 확인하면 결과를 지우고 처음 화면으로 돌아간다(바로 다시 읽지 않는다, 사용자 2026-12-11).
  * 빠른 리캡 뒤 목록을 읽는 중이면 읽은 것도 사라진다고 말한다.
  */
 internal fun recapRemakeWarning(state: MyRecapState): String? = when {
-    state is MyRecapState.Loading && state.quick != null -> "지금 결과와 읽은 것까지 사라지고 처음부터 다시 읽어요"
-    state is MyRecapState.Done && state.recap.total > 0 -> "지금 결과는 사라지고 처음부터 다시 읽어요"
+    state is MyRecapState.Loading && state.quick != null -> "지금 결과와 읽은 것까지 사라지고 처음 화면으로 돌아가요"
+    state is MyRecapState.Done && state.recap.total > 0 -> "지금 결과는 사라지고 처음 화면으로 돌아가요"
     else -> null
 }
 
 /** 빠른 리캡 아래 채우기 진행 제목. 기다리는 동안은 그 까닭. */
 internal fun recapFillTitle(state: MyRecapState.Loading) = when {
+    state.gallogBlockedMinutes != null -> recapBlockedLine(state.gallogBlockedMinutes)
     state.waiting -> "다른 작업이 끝나길 기다리고 있어요"
     state.retrying -> "디시 응답을 기다리고 있어요"
     else -> "갤러리·자주 쓴 말·디시콘 채우는 중"
@@ -302,6 +309,7 @@ internal fun recapFillTitle(state: MyRecapState.Loading) = when {
 
 /** 채우기 진행 아래 한 줄: "약 12분 · 앱을 내려도 계속돼요"(남은 시간은 잠긴 칸과 같은 [seconds]). 기다리는 동안은 언제 이어지는지. */
 internal fun recapFillNote(state: MyRecapState.Loading, seconds: Long?, keepsRunning: String) = when {
+    state.gallogBlockedMinutes != null -> RECAP_BLOCKED_TIP
     state.waiting -> "삭제·방명록이 끝나면 이어서 채워요"
     state.retrying -> "잠시 뒤 다시 받아요"
     else -> "${recapLockText(seconds)} · $keepsRunning"
@@ -322,9 +330,11 @@ actual fun MyRecapContent(
     fitHeight: Dp,
     modifier: Modifier
 ) {
+    val me = CommentDccons.cleaner?.getUserId().orEmpty()
+    // 앱이 정리됐다 다시 켜졌으면 이 계정의 저장된 리캡을 되살린다(처음 상태일 때만, 그리기 전에 읽어 처음 화면이 깜박이지 않게).
+    remember(me) { MyRecapRunner.restore(me) }
     val state by MyRecapRunner.state.collectAsState()
     val today = LocalDate.now(RECAP_ZONE)
-    val me = CommentDccons.cleaner?.getUserId().orEmpty()
     // 다른 계정으로 바뀌었으면 지난 계정의 리캡을 보이지 않는다.
     val owner = when (val s = state) {
         is MyRecapState.Loading -> s.userId
@@ -364,10 +374,7 @@ actual fun MyRecapContent(
                     color = uiColors.textSecondary, modifier = Modifier.padding(top = 4.dp))
                 PinnedBottomBar { PrimaryButton("다시 만들기", uiColors, onClick = start) }
             } else {
-                val remake = {
-                    recapRemakeWarning(shown)?.let { confirmRemake = it }
-                        ?: begin { MyRecapRunner.start(accountCounts = accountCounts, restart = true) }
-                }
+                val remake = { recapRemakeWarning(shown)?.let { confirmRemake = it } ?: MyRecapRunner.discard(owner) }
                 val toggles = RecapToggles(showNick, { showNick = it }, hideGalleries, { hideGalleries = it })
                 DoneContent(uiColors, result, filling, timer, nickname, fitHeight, today, toggles, share, remake, detail)
             }
@@ -399,7 +406,7 @@ actual fun MyRecapContent(
     confirmRemake?.let { body ->
         RemakeDialog(uiColors, body, onDismiss = { confirmRemake = null }) {
             confirmRemake = null
-            begin { MyRecapRunner.start(accountCounts = accountCounts, restart = true) }
+            MyRecapRunner.discard(owner)
         }
     }
 }
@@ -430,8 +437,8 @@ private fun rememberRecapBegin(): (() -> Unit) -> Unit {
 private fun IntroCard(uiColors: UiColors, today: LocalDate, fitHeight: Dp, start: () -> Unit) {
     // 먼저 갤로그 달력(한 해 12번)으로 빠르게 만들어 계정 크기와 상관없이 1분 안이다.
     val estimate = "1분 안에 먼저 보여 드려요"
-    // 버튼은 아래에 고정되고, 카드는 남은 칸을 채운다(아래 안내 줄: 간격 12 + 한 줄 20).
-    val below = 32.dp
+    // 버튼은 아래에 고정되고, 카드는 남은 칸을 채운다(아래 안내 줄: 간격 12 + 한 줄 20, 한 줄은 글자 배율만큼 커진다).
+    val below = 12.dp + 20.dp * LocalDensity.current.fontScale
     val height = if (fitHeight.isSpecified) (fitHeight - below).coerceIn(200.dp, 560.dp) else 240.dp
     val from = recapRange(today).first
     // 큰 글씨에서 제목이 카드 아래로 잘리지 않게 높이는 최소로만 정한다(넘치면 카드가 늘고 화면이 스크롤된다).
@@ -455,23 +462,26 @@ private fun IntroCard(uiColors: UiColors, today: LocalDate, fitHeight: Dp, start
 private fun LoadingCard(uiColors: UiColors, state: MyRecapState.Loading, today: LocalDate) {
     RecapCard(uiColors) {
         // 삭제를 기다리는 동안·디시가 응답하지 않는 동안은 그 까닭이 제목이다.
-        Text(when {
+        // 막힘 안내는 길어 넘치면 "·" 앞뒤로 두 줄(낱말 가운데서 꺾이지 않게).
+        DotText(when {
+            state.gallogBlockedMinutes != null -> recapBlockedLine(state.gallogBlockedMinutes)
             state.waiting -> "다른 작업이 끝나길 기다리고 있어요"
             state.retrying -> "디시 응답을 기다리고 있어요"
             else -> "리캡을 만들고 있어요"
-        }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }.keepWords(), MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         // 목록은 오늘부터 거꾸로 읽는다. 줄 수가 바뀌지 않게 늘 세 줄을 둔다(숫자가 늘며 아래 버튼이 들썩이지 않게).
         val list = recapListLine(state, today)
         // 기다리는 동안은 "읽는 중"이 제목과 어긋나 어디까지 읽었는지만 말한다.
         val kind = if (state.posts) "글" else "댓글"
-        val paused = state.waiting || state.retrying
+        val paused = recapFillPaused(state)
         Text(if (paused && state.calendar == null) state.reached?.let { "$kind ${monthDay(it)}까지 읽었어요" } ?: "$kind 읽기 대기 중" else list,
             style = MaterialTheme.typography.bodyMedium.tabularNums, color = uiColors.textSecondary, modifier = Modifier.padding(top = 4.dp))
         DotText(when {
+            state.gallogBlockedMinutes != null -> RECAP_BLOCKED_TIP
             state.waiting -> "삭제·방명록이 끝나면 이어서 읽어요"
             state.retrying -> "잠시 뒤 다시 받아요 · 읽은 데까지는 남아 있어요"
             else -> "글·댓글 ${n(state.found)}개 찾았어요"
-        }, style = MaterialTheme.typography.bodyMedium.tabularNums, color = uiColors.textSecondary)
+        }.keepWords(), style = MaterialTheme.typography.bodyMedium.tabularNums, color = uiColors.textSecondary)
         // 갤창랭킹과 같은 남은 시간 줄. 처음 몇 초는 흔들려 계산 중으로 두고, 기다리는 동안은 비운다.
         val eta = recapEtaText(state.etaSeconds)
         Text(if (paused) "" else eta ?: "남은 시간 계산 중…", style = MaterialTheme.typography.bodyMedium.tabularNums,
@@ -482,7 +492,8 @@ private fun LoadingCard(uiColors: UiColors, state: MyRecapState.Loading, today: 
         val fraction = recapProgress(state, from, to)
         // 기다리거나 다시 받는 동안은 채우기 막대처럼 멈춘다(움직이지 않는 막대, 진행 값은 그대로).
         if (fraction <= 0f && !paused) BusyBar(Modifier.fillMaxWidth(), color = uiColors.primary)
-        else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = uiColors.primary, drawStopIndicator = {})
+        else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(),
+            color = if (paused) uiColors.textSecondary else uiColors.primary, drawStopIndicator = {})
         Spacer(Modifier.height(14.dp))
         Text(rememberRankingPlatform().keepsRunningInBackground, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
         PinnedBottomBar {
@@ -727,7 +738,7 @@ private fun storyCards(
             }
         }
     }
-    // 댓글 습관 카드를 바꾼 표 한 장(사용자 2026-12-10). 값이 없는 줄은 숨긴다. 빠른 리캡은 달력으로 아는 줄(글댓비·쉰 기간)만.
+    // 댓글 습관 카드를 바꾼 표 한 장(사용자 2026-12-10). 값이 없는 줄은 숨긴다. 빠른 리캡에는 이 카드가 없다(목록을 다 읽은 뒤에만, [recapNumberRows]).
     val numbers = recapNumberRows(r)
     if (numbers.isNotEmpty()) cards[StoryKind.NUMBERS] = {
         StoryHead("올해의 숫자들")
@@ -1006,7 +1017,7 @@ private fun Summary(
 @Composable
 private fun FillCard(uiColors: UiColors, state: MyRecapState.Loading, timer: RecapTimer) {
     val platform = rememberRankingPlatform()
-    val paused = state.waiting || state.retrying
+    val paused = recapFillPaused(state)
     var askStop by remember { mutableStateOf(false) }
     // 그만 읽어도 빠른 리캡은 남고 읽은 데까지 기억해 "갤러리까지 이어서 채우기"로 이어 읽는다([MyRecapRunner.stop]·[MyRecapRunner.detail]).
     if (askStop) ConfirmDialog(uiColors, "그만 읽을까요?", "지금 결과는 그대로 남고, 나중에 이어서 채울 수 있어요", confirm = "그만 읽기", dismiss = "계속 읽기",
@@ -1022,7 +1033,8 @@ private fun FillCard(uiColors: UiColors, state: MyRecapState.Loading, timer: Rec
         val fraction = timer.progress
         // 기다리는 동안은 잠긴 칸 표시처럼 멈춘다(움직이지 않는 막대, 진행 값은 그대로).
         if (fraction <= 0f && !paused) BusyBar(Modifier.fillMaxWidth(), color = uiColors.primary)
-        else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = uiColors.primary, drawStopIndicator = {})
+        else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(),
+            color = if (paused) uiColors.textSecondary else uiColors.primary, drawStopIndicator = {})
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             DotText(recapFillNote(state, timer.seconds, platform.recapKeepsRunning).keepWords(), MaterialTheme.typography.bodySmall.tabularNums,
                 Modifier.weight(1f), uiColors.textSecondary, textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })

@@ -1,6 +1,10 @@
 package com.dccleaner.app.ui.screen
 
 import com.dccleaner.app.storage.deleteStopTraceStore
+import com.dccleaner.app.storage.guestbookStopTraceStore
+import com.dccleaner.app.runtime.GuestbookDrafts
+import com.dccleaner.app.runtime.KeepGuestbookDraft
+import com.dccleaner.app.runtime.clearsUsersAfterSend
 import com.dccleaner.app.runtime.stopTraceSupersededByFast
 import com.dccleaner.app.ui.cleaner.twoCaptchaKeyAfterCheck
 import com.dccleaner.app.ui.cleaner.twoCaptchaKeyForTask
@@ -62,6 +66,9 @@ import com.dccleaner.app.ui.card.*
 import com.dccleaner.app.ui.cleaner.DcCleanerTabContent
 import com.dccleaner.app.ui.cleaner.GalleryListReload
 import com.dccleaner.app.runtime.CommentCleanerLog
+import com.dccleaner.app.ui.userposts.userPostSearchWork
+import com.dccleaner.app.ui.recap.myRecapWork
+import com.dccleaner.app.ui.dialog.SubpageWork
 import com.dccleaner.app.runtime.GallogWork
 import com.dccleaner.app.ui.cleaner.LocalGalleryListReload
 import com.dccleaner.app.ui.dialog.*
@@ -423,6 +430,8 @@ fun DcinsideScreen(
     // 버전 체크 관련 상태
     var latestVersion by remember { mutableStateOf<String?>(null) }
     var isCheckingVersion by remember { mutableStateOf(false) }
+    var lastVersionCheckAt by remember { mutableStateOf<Long?>(null) }
+    var versionCheckRequest by remember { mutableStateOf(0) }
 
 
     val profileImage = rememberUserProfileImage(loginInfo?.userId.orEmpty())
@@ -467,6 +476,13 @@ fun DcinsideScreen(
 
     val serviceGuestbookIsSending by serviceManager.isGuestbookSending.collectAsStateWithLifecycle()
     val commentCleanerRunning by serviceManager.isCommentCleanerRunning.collectAsStateWithLifecycle()
+    // 앱이 꺼져 멈춘 방명록 보내기의 표시. 일반 삭제 표시와 같게 클리너 탭 한 줄로 알리고, 알렸으니 서비스가 다시 살아나도 또 알리지 않는다.
+    val guestbookStopTraceStore = remember { guestbookStopTraceStore(context) }
+    var guestbookStopTrace by remember { mutableStateOf(guestbookStopTraceStore.load()) }
+    LaunchedEffect(isServiceConnected, serviceGuestbookIsSending) {
+        if (serviceGuestbookIsSending) guestbookStopTrace = null
+        else if (isServiceConnected) withContext(Dispatchers.IO) { guestbookStopTraceStore.markStopped() }
+    }
 
 
     LaunchedEffect(loginInfo != null, commentCleanerRunning, logoutStarted) {
@@ -499,6 +515,11 @@ fun DcinsideScreen(
 
     var deleteTaskWasRunning by remember { mutableStateOf(false) }
     var guestbookTaskWasRunning by remember { mutableStateOf(false) }
+    // 방명록 명단·메시지를 계정별로 저장하고 앱을 새로 켜면 로그인 뒤 되살린다.
+    KeepGuestbookDraft(loginInfo?.userId, guestbookUserListText, guestbookMessageText) {
+        guestbookUserListText = it.users
+        guestbookMessageText = it.message
+    }
 
     LaunchedEffect(loginInfo, serviceGuestbookIsSending) {
         if (!serviceGuestbookIsSending) {
@@ -673,6 +694,8 @@ fun DcinsideScreen(
             showGuestbookProgressDialog = true
         }
         if (guestbookTaskWasRunning && !serviceGuestbookIsSending) {
+            // 끝까지 보냈으면 명단만 비운다(저장된 초안은 서비스가 비운다, GuestbookDrafts.afterSend).
+            if (clearsUsersAfterSend(serviceGuestbookProgress)) guestbookUserListText = ""
             requestUserDataRefresh()
             if (serviceGuestbookProgressTotal > 0) {
                 showGuestbookProgressDialog = true
@@ -737,6 +760,7 @@ fun DcinsideScreen(
                 Lifecycle.Event.ON_START -> {
                     serviceManager.setUiObservationEnabled(true)
                     sessionCheckRequest++
+                    versionCheckRequest++
                 }
                 Lifecycle.Event.ON_STOP -> serviceManager.setUiObservationEnabled(false)
                 else -> Unit
@@ -881,6 +905,11 @@ fun DcinsideScreen(
                     "삭제나 방명록 작업이 끝난 뒤에 업데이트해 주세요."
                 } else if (GalleryRankingRunner.state.value is GalleryRankingState.Running) {
                     "갤창랭킹을 다 만든 뒤에 업데이트해 주세요."
+                } else if (myRecapWork() == SubpageWork.RUNNING) {
+                    // PC와 같게: 만드는 중에 새 앱을 설치하면 앱이 꺼져 진행이 사라진다.
+                    "리캡을 다 만든 뒤에 업데이트해 주세요."
+                } else if (userPostSearchWork() == SubpageWork.RUNNING) {
+                    "반고닉 글 찾기가 끝나면 업데이트해 주세요."
                 } else null
             },
             install = { InstallOutcome.Failed("이 기기에서는 앱 안에서 설치하지 않아요.") },
@@ -889,11 +918,14 @@ fun DcinsideScreen(
         )
     }
 
-    // GitHub Releases에서 최신 버전 가져오기
-    LaunchedEffect(Unit) {
+    // GitHub Releases에서 최신 버전 가져오기: 켤 때, 그 뒤엔 앱으로 돌아올 때 1시간이 지났으면 다시.
+    LaunchedEffect(versionCheckRequest) {
+        if (isCheckingVersion || !ReleaseVersionChecker.shouldRecheck(lastVersionCheckAt, System.currentTimeMillis())) return@LaunchedEffect
+        lastVersionCheckAt = System.currentTimeMillis()
         isCheckingVersion = true
         try {
-            latestVersion = ReleaseVersionChecker.fetchLatestVersion()
+            // 다시 확인이 실패하면 앞서 안 값을 그대로 둔다.
+            ReleaseVersionChecker.fetchLatestVersion()?.let { latestVersion = it }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1028,6 +1060,7 @@ fun DcinsideScreen(
         deleteUiActive = deleteUiActive,
         runningLoginId = serviceTaskLoginId,
         stopTraceLoginId = stopTrace?.loginId?.takeIf { isServiceConnected },
+        guestbookStopTraceLoginId = guestbookStopTrace?.loginId?.takeIf { isServiceConnected },
         displayedGallery = displayedGallery,
         displayedProgress = displayedProgress,
         displayedDeletedCount = displayedDeletedCount,
@@ -1280,6 +1313,7 @@ fun DcinsideScreen(
                         clearGalleryRanking()
                         clearUserPostSearch()
                         clearMyRecap()
+                        withContext(Dispatchers.IO) { GuestbookDrafts.clearAll() }
                         CommentCleanerLog.useAccount(null)
                         val activity = context as Activity
                         activity.startActivity(DcCleanerNotifier.launcherIntent(activity))
@@ -1363,6 +1397,10 @@ fun DcinsideScreen(
             onDismissStopTrace = {
                 stopTrace = null
                 stopTraceStore.save(null)
+            },
+            onDismissGuestbookStopTrace = {
+                guestbookStopTrace = null
+                coroutine.launch(Dispatchers.IO) { guestbookStopTraceStore.save(null) }
             },
             onSelectedGallListChange = { selectedGallList = it },
             onMinRecommendToKeepChange = { minRecommendToKeep = it },

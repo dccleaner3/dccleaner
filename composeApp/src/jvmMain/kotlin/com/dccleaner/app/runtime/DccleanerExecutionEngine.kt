@@ -770,7 +770,8 @@ class DccleanerExecutionEngine(
 
     /** 작업을 멈춘다(이유는 [stopReason]·알림으로). */
     private fun stopTask(state: DeleteTaskState, message: String) {
-        pauseCurrentTask(state, message)
+        // 목록(갤로그 GET)을 못 읽은 까닭이 갤로그 막힘이면 언제 다시 시작하면 되는지 알린다.
+        pauseCurrentTask(state, (if (state == DeleteTaskState.NETWORK_ERROR) gallogBlockedStopMessage() else null) ?: message)
         _isDeleting.value = false
     }
 

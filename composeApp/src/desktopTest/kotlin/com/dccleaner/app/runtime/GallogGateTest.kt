@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** 실제 시간으로 돌리되 간격을 줄여(0.9초 → 90ms) 빠르게 본다. 시각 비교는 늦는 쪽으로만 여유를 둔다. */
@@ -80,6 +81,155 @@ class GallogGateTest {
         withTimeout(2_000) { reading.join(); waiter.join() }
         assertTrue(quiet)
         assertFalse(GallogWork.isReading)
+    }
+
+    @Test
+    fun everyRequestStartsTheGapAfterTheLastStartPostsAlsoWaitAfterTheResponse() = runBlocking {
+        val saved = Triple(GallogWork.startGapMillis, GallogWork.gapMillis, GallogWork.blockMillis)
+        val savedSlow = GallogWork.slowStartGapMillis
+        GallogWork.resetForTest()
+        // 1.3초 → 100ms, 2초 → 500ms, 0.9초(POST) → 300ms로 줄여 본다. 응답은 30ms. 느린 기계에서도 규칙이 섞이지 않게 넉넉히 벌렸다.
+        GallogWork.startGapMillis = 100
+        GallogWork.slowStartGapMillis = 500
+        GallogWork.gapMillis = 300
+        GallogWork.blockMillis = 1
+        suspend fun burst(get: Boolean): List<Sent> {
+            val sent = mutableListOf<Sent>()
+            var inFlight = 0
+            var maxInFlight = 0
+            (1..3).map { i ->
+                launch {
+                    GallogWork.send<Unit>(get = get, blank = { false }) {
+                        synchronized(sent) { inFlight++; maxInFlight = maxOf(maxInFlight, inFlight) }
+                        val start = now()
+                        delay(30)
+                        synchronized(sent) { inFlight--; sent += Sent("$i", start, now()) }
+                    }
+                }
+            }.joinAll()
+            assertEquals(1, maxInFlight, "한 번에 하나")
+            return sent
+        }
+        try {
+            burst(get = true).zipWithNext().forEach { (a, b) ->
+                assertTrue(b.start - a.start >= 99, "시작 사이 간격: ${b.start - a.start}ms")
+                assertTrue(b.start - a.end < 250, "GET은 응답 뒤로 재지 않는다: ${b.start - a.end}ms")
+            }
+            // 방명록·삭제 같은 POST는 예전처럼 앞 응답 뒤 0.9초.
+            delay(400)
+            burst(get = false).zipWithNext().forEach { (a, b) -> assertTrue(b.start - a.end >= 299, "POST는 응답 뒤 간격: ${b.start - a.end}ms") }
+            assertFailsWith<GallogBlockedException> { GallogWork.send<Unit>(get = true, blank = { true }) {} }
+            assertTrue(GallogWork.slowed)
+            delay(5)
+            burst(get = true).zipWithNext().forEach { (a, b) -> assertTrue(b.start - a.start >= 499, "막힌 뒤엔 GET이 시작 뒤 느린 간격: ${b.start - a.start}ms") }
+        } finally {
+            GallogWork.resetForTest()
+            GallogWork.startGapMillis = saved.first
+            GallogWork.slowStartGapMillis = savedSlow
+            GallogWork.gapMillis = saved.second
+            GallogWork.blockMillis = saved.third
+        }
+    }
+
+    @Test
+    fun postsAreNeverRefusedOrCountedAsABlockOnlyGetsAre() = runBlocking {
+        val saved = GallogWork.gapMillis to GallogWork.startGapMillis
+        val savedSlow = GallogWork.slowStartGapMillis
+        GallogWork.resetForTest()
+        GallogWork.gapMillis = 0
+        GallogWork.startGapMillis = 0
+        GallogWork.slowStartGapMillis = 0
+        try {
+            // 삭제·방명록(POST)의 빈 응답은 몇 번이 와도 막힘이 아니다(예전 그대로 그 글만 제외).
+            repeat(3) { GallogWork.send<Unit>(get = false, blank = { true }) {} }
+            assertFalse(GallogWork.isBlocked)
+            assertFalse(GallogWork.slowed)
+            // GET 빈 응답은 막힘. 막힌 동안 GET은 보내지 않고, POST는 예전처럼 보낸다.
+            assertFailsWith<GallogBlockedException> { GallogWork.send<Unit>(get = true, blank = { true }) {} }
+            var sent = 0
+            assertFailsWith<GallogBlockedException> { GallogWork.send<Unit>(get = true, blank = { false }) { sent++ } }
+            GallogWork.send<Unit>(get = false, blank = { false }) { sent++ }
+            assertEquals(1, sent)
+            assertTrue(GallogWork.isBlocked, "POST 정상 응답으로 막힘이 풀리지 않는다(확인은 GET만)")
+            // 판단 중 예외가 나도 응답을 닫는다.
+            GallogWork.resetForTest()
+            var closed = false
+            assertFailsWith<java.io.IOException> {
+                GallogWork.send<Unit>(get = true, blank = { throw java.io.IOException("끊김") }, close = { closed = true }) {}
+            }
+            assertTrue(closed)
+        } finally {
+            GallogWork.resetForTest()
+            GallogWork.gapMillis = saved.first
+            GallogWork.startGapMillis = saved.second
+            GallogWork.slowStartGapMillis = savedSlow
+        }
+    }
+
+    @Test
+    fun mixedPostsAndGetsAndTheBlockCheckKeepTheStartGap() = runBlocking {
+        val saved = Triple(GallogWork.startGapMillis, GallogWork.gapMillis, GallogWork.slowStartGapMillis)
+        GallogWork.resetForTest()
+        // 1.3초 → 200ms, 2초 → 400ms, 0.9초 → 100ms. 응답은 20ms라 "응답 뒤 100ms"만 지키면 시작 간격이 200ms보다 짧아진다.
+        GallogWork.startGapMillis = 200
+        GallogWork.slowStartGapMillis = 400
+        GallogWork.gapMillis = 100
+        val starts = mutableListOf<Long>()
+        suspend fun one(get: Boolean) = GallogWork.send<Unit>(get = get, blank = { false }) { synchronized(starts) { starts += now() }; delay(20) }
+        try {
+            // POST → GET → POST → GET: 어느 쪽이 앞이어도 시작 사이 200ms.
+            listOf(false, true, false, true).map { get -> launch { one(get) } }.joinAll()
+            starts.zipWithNext().forEach { (a, b) -> assertTrue(b - a >= 199, "섞여도 시작 사이 간격: ${b - a}ms") }
+            // 한 쪽만 빈 응답이면 첫 화면 확인 요청도 한 요청으로 친다: 원래 요청 시작 뒤 400ms, 다음 요청은 확인 시작 뒤 400ms(이제 느린 기기).
+            delay(450)
+            starts.clear()
+            var confirmAt = 0L
+            val first = launch {
+                assertFailsWith<java.io.IOException> {
+                    GallogWork.send<Unit>(get = true, blank = { true }, confirm = { confirmAt = now(); false }) { synchronized(starts) { starts += now() } }
+                }
+            }
+            delay(5)
+            val next = launch { one(true) }
+            joinAll(first, next)
+            assertTrue(confirmAt - starts[0] >= 399, "확인 요청은 원래 요청 시작 뒤 느린 간격: ${confirmAt - starts[0]}ms")
+            assertTrue(starts[1] - confirmAt >= 399, "다음 요청은 확인 요청 뒤 느린 간격: ${starts[1] - confirmAt}ms")
+        } finally {
+            GallogWork.resetForTest()
+            GallogWork.startGapMillis = saved.first
+            GallogWork.gapMillis = saved.second
+            GallogWork.slowStartGapMillis = saved.third
+        }
+    }
+
+    @Test
+    fun theBlockIsKeptOnTheDeviceAndNeverLastsLongerThanTwentyMinutes() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("gallog-block").toFile()
+        val savedClock = GallogWork.clock
+        GallogWork.resetForTest()
+        try {
+            var now = 1_000_000L
+            GallogWork.clock = { now }
+            GallogWork.blockMillis = GallogWork.BLOCK_MILLIS
+            GallogWork.storeFile = java.io.File(dir, "gallog_block.txt")
+            assertFailsWith<GallogBlockedException> { GallogWork.send<Unit>(get = true, blank = { true }) {} }
+            // 앱을 다시 켠 것처럼 기억을 비우고 파일에서 되살린다.
+            GallogWork.resetForTest()
+            assertFalse(GallogWork.isBlocked)
+            GallogWork.storeFile = java.io.File(dir, "gallog_block.txt")
+            assertTrue(GallogWork.slowed)
+            assertEquals(GallogWork.BLOCK_MILLIS, GallogWork.blockedLeftMillis())
+            // 시계가 1시간 앞서 있을 때 막혔다가 고쳐져도 20분을 넘겨 막지 않는다.
+            now -= 60 * 60_000L
+            assertEquals(GallogWork.BLOCK_MILLIS, GallogWork.blockedLeftMillis())
+            now += 20 * 60_000L
+            assertNull(GallogWork.blockedLeftMillis())
+        } finally {
+            GallogWork.storeFile = null
+            GallogWork.clock = savedClock
+            GallogWork.resetForTest()
+            dir.deleteRecursively()
+        }
     }
 
     @Test

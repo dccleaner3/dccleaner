@@ -57,12 +57,13 @@ class GalleryRankingService : Service() {
             )
         }
         lastStartId = startId
-        // 안드로이드 15부터 dataSync는 하루 시간 한도가 있다. 다 쓰면 시작이 막히는데, 그래도 앱이 켜져 있는 동안은 계속 만든다.
+        // 연간은 몇 시간 걸려 dataSync(안드로이드 15+ 하루 6시간 한도) 대신 한도 없는 specialUse로 띄운다(삭제 서비스와 같음).
+        // 시작이 막혀도 앱이 켜져 있는 동안은 계속 만든다.
         val started = runCatching {
-            ServiceCompat.startForeground(
-                this, PROGRESS_ID, progressNotification(RankingNotice("갤창랭킹 만드는 중", "갤러리를 확인하고 있어요", null, CrawlProgress.Stage.RESOLVING)),
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
-            )
+            val notification = progressNotification(RankingNotice("갤창랭킹 만드는 중", "갤러리를 확인하고 있어요", null, CrawlProgress.Stage.RESOLVING))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+                startForeground(PROGRESS_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(PROGRESS_ID, notification)
         }.isSuccess
         if (!started) {
             stopSelf(startId)
@@ -98,13 +99,6 @@ class GalleryRankingService : Service() {
                 }
         }
         return START_NOT_STICKY
-    }
-
-    /** 안드로이드 15+: dataSync 시간 한도를 다 쓰면 불린다. 몇 초 안에 멈추지 않으면 앱이 죽으니 바로 내려간다. */
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        releaseWakeLock()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
     }
 
     override fun onDestroy() {

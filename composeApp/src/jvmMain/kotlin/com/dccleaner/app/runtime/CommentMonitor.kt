@@ -322,7 +322,8 @@ private suspend fun watchComments(
         val expiresAfter = config.monitorMinutes * 60_000L
         val firstPage = config.cleaner.getRecentWrittenPosts()
         if (firstPage == null) {
-            recordCheck(ok = false, proved = false, onFailing, onRecovered)
+            // 갤로그가 막혀 못 받았으면 실패로 세지 않고 다음 확인까지 기다린다(막힌 동안은 요청도 나가지 않는다).
+            if (!GallogWork.isBlocked) recordCheck(ok = false, proved = false, onFailing, onRecovered)
             expireAndSignal(expiresAfter)
             awaitInterval(latest) { expireAndSignal(latest().monitorMinutes * 60_000L) }
             continue

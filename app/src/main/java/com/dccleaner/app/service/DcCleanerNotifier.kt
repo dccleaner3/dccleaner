@@ -315,7 +315,16 @@ class DcCleanerNotifier(
         )
     }
 
-    /** 확인이 다시 되거나 댓글 자동 정리 화면을 열면 지운다. */
+    /** 앱이 꺼져 댓글 자동 정리가 멈췄을 때(로그인 세션이 메모리라 다시 로그인해야 돈다). 누르면 앱. 같은 번호라 다시 켜지면 같이 지운다. */
+    fun showCommentCleanerStoppedNotification() {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(
+            COMMENT_FAILING_NOTIFICATION_ID,
+            createCompletionNotification(COMMENT_FAILING_NOTIFICATION_ID, "댓글 자동 정리가 멈췄어요",
+                "앱을 열어 로그인해 주세요")
+        )
+    }
+
+    /** 확인이 다시 되거나 댓글 자동 정리 화면을 열거나 감시가 다시 켜지면 지운다. */
     fun cancelCommentCleanerFailingNotification() {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(COMMENT_FAILING_NOTIFICATION_ID)
     }

@@ -5,6 +5,7 @@ import com.dccleaner.app.ui.screen.DccleanerScreenState
 import com.dccleaner.app.ui.screen.GUESTBOOK_TAB
 import com.dccleaner.app.ui.screen.RANKING_TAB
 import com.dccleaner.app.ui.screen.RECAP_TAB
+import com.dccleaner.app.ui.screen.USER_POSTS_TAB
 import com.dccleaner.app.ui.screen.deleteBlocksScreen
 import com.dccleaner.app.ui.screen.shownTab
 import com.dccleaner.app.ui.screen.visibleTab
@@ -14,7 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * 알림을 보내는 일. 그 일을 보여 주는 화면을 보고 있으면 결과가 화면에 이미 나오므로 알림을 보내지 않는다.
  * [CAPTCHA]는 알림을 눌렀을 때 열 곳으로만 쓴다(클리너 탭 + 닫아 둔 캡챠 화면). 보고 있는지는 [CLEANER]로 본다.
  */
-enum class NoticeScreen { CLEANER, GUESTBOOK, RANKING, FAST_DELETE, CHARGE, COMMENT_CLEANER, CAPTCHA, RECAP }
+enum class NoticeScreen { CLEANER, GUESTBOOK, RANKING, FAST_DELETE, CHARGE, COMMENT_CLEANER, CAPTCHA, RECAP, USER_POSTS }
 
 /**
  * 사용자가 지금 보고 있는 화면. 화면(UI)이 바꾸고, 알림을 보내는 쪽(삭제 엔진·서비스, 다른 스레드)이 읽는다.
@@ -82,6 +83,7 @@ fun tabOf(screen: NoticeScreen): Int = when (screen) {
     NoticeScreen.CHARGE -> CHARGE_TAB
     NoticeScreen.COMMENT_CLEANER -> COMMENT_CLEANER_TAB
     NoticeScreen.RECAP -> RECAP_TAB
+    NoticeScreen.USER_POSTS -> USER_POSTS_TAB
 }
 
 /**
@@ -95,6 +97,7 @@ internal fun screensInView(shownTab: Int?, deleteShown: Boolean, guestbookShown:
     if (guestbookShown || onTab(GUESTBOOK_TAB)) add(NoticeScreen.GUESTBOOK)
     if (onTab(RANKING_TAB)) add(NoticeScreen.RANKING)
     if (onTab(RECAP_TAB)) add(NoticeScreen.RECAP)
+    if (onTab(USER_POSTS_TAB)) add(NoticeScreen.USER_POSTS)
     // 초고속 삭제는 클리너 탭에 진행 버튼이 있고, 진행 창은 어느 탭에서든 뜬다.
     if (proxyShown || onTab(0)) add(NoticeScreen.FAST_DELETE)
     if (onTab(CHARGE_TAB)) add(NoticeScreen.CHARGE)

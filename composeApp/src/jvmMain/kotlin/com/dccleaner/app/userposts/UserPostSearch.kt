@@ -3,7 +3,9 @@ package com.dccleaner.app.userposts
 import com.dccleaner.app.ranking.isConceptType
 import com.dccleaner.app.ranking.GalleryKind
 import com.dccleaner.app.ranking.GalleryRankingCrawler
+import com.dccleaner.app.runtime.GallogBlockedException
 import com.dccleaner.app.runtime.GallogWork
+import com.dccleaner.app.runtime.gallogBlockedRetryMessage
 import com.dccleaner.app.ranking.RankingGallery
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -174,10 +176,19 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
 
     private class Fetched(val code: Int, val body: String?, val redirected: Boolean = false)
 
-    /** 갤로그 주소면 앱의 다른 갤로그 요청과 한 줄로 선다([GallogWork.gate]). */
+    /** 갤로그 주소면 앱의 다른 갤로그 요청과 한 줄로 서고, 막혔으면 보내지 않고 그렇게 알린다([GallogWork.send]). */
     private suspend fun fetch(url: String): Fetched {
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        return if (GallogWork.isGallog(request.url.host)) GallogWork.gate.pass { send(request) } else send(request)
+        if (!GallogWork.isGallog(request.url.host)) return send(request)
+        return try {
+            GallogWork.send<Fetched>(get = true, blank = { if (it.code == 200) it.body.isNullOrBlank() else null },
+                confirm = {
+                    send(Request.Builder().url("https://gallog.dcinside.com/").header("User-Agent", USER_AGENT).build())
+                        .let { if (it.code == 200) it.body.isNullOrBlank() else null }
+                }) { send(request) }
+        } catch (e: GallogBlockedException) {
+            throw UserPostSearchException(gallogBlockedRetryMessage(e.leftMillis))
+        }
     }
 
     /** 취소되면 보내 놓은 요청도 바로 끊는다(기다리지 않는다). */
@@ -294,6 +305,17 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
     }
 }
 
+/** [UserPostSearchSession]이 다음에 받을 자리. */
+internal data class SearchCursor(
+    val window: String,
+    val page: Int,
+    val windowLastPage: Int,
+    val totalPositions: Long?,
+    val rowsSeen: Int,
+    val rowsWithWriter: Int,
+    val exhausted: Boolean
+)
+
 /**
  * 한 사람의 글을 범위·페이지 순서로 이어서 찾는다. 성공한 페이지만큼만 앞으로 가서, 실패하면 같은 자리부터 다시 할 수 있다.
  * 빠르게 찾으려고 다음 자리 몇 개를 미리 정해 [CONCURRENCY]개씩 동시에 받는다. 결과는 늘 순서대로 붙이고,
@@ -313,6 +335,22 @@ internal class UserPostSearchSession(private val crawler: UserPostSearchCrawler,
 
     var exhausted = false
         private set
+
+    /** 다음에 받을 자리. 결과 파일에 같이 두어, 앱을 다시 켠 뒤에도 같은 자리부터 이어서 찾는다. */
+    fun cursor() = SearchCursor(window, page, windowLastPage, totalPositions, rowsSeen, rowsWithWriter, exhausted)
+
+    /** 저장해 둔 [cursor]와 이미 찾은 글 번호로 이어서 찾을 준비를 한다. */
+    fun resume(cursor: SearchCursor, foundNos: Collection<Long>) {
+        window = cursor.window
+        page = cursor.page
+        windowLastPage = cursor.windowLastPage
+        totalPositions = cursor.totalPositions
+        rowsSeen = cursor.rowsSeen
+        rowsWithWriter = cursor.rowsWithWriter
+        exhausted = cursor.exhausted
+        requested = true
+        seen.addAll(foundNos)
+    }
 
     /** 최근 글부터 확인한 범위(대략의 글 수). 범위 하나는 글 약 1만 개다. 첫 범위를 다 보기 전에는 0. */
     val checkedPosts: Long

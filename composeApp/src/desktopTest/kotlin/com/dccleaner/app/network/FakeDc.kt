@@ -58,8 +58,12 @@ internal class FakeDc(val maxRequests: Int = 3_000, var route: (Request) -> Repl
         fun attach(cleaner: Cleaner, dc: FakeDc, userId: String) {
             Cleaner::class.java.getDeclaredField("client").apply { isAccessible = true }.set(cleaner, dc.client)
             Cleaner::class.java.getDeclaredField("userId").apply { isAccessible = true }.set(cleaner, userId)
-            // 갤로그 문의 0.9초를 실제로 기다리지 않게(간격은 GallogGateTest가 따로 본다).
+            // 갤로그 문의 1.3·2·0.9초를 실제로 기다리지 않게(간격은 GallogGateTest가 따로 본다). 앞 시험의 막힘도 지운다.
             com.dccleaner.app.runtime.GallogWork.gapMillis = 0
+            com.dccleaner.app.runtime.GallogWork.startGapMillis = 0
+            com.dccleaner.app.runtime.GallogWork.slowStartGapMillis = 0
+            com.dccleaner.app.runtime.GallogWork.blockMillis = com.dccleaner.app.runtime.GallogWork.BLOCK_MILLIS
+            com.dccleaner.app.runtime.GallogWork.resetForTest()
         }
 
         fun close(dc: FakeDc) {
@@ -103,6 +107,8 @@ internal class FakeGallog(val uid: String) {
     var beforeList: (type: String, cno: String?, page: Int) -> FakeDc.Reply? = { _, _, _ -> null }
     /** 삭제 응답을 바꾼다. null이면 기본 동작. */
     var deleteReply: (no: String) -> FakeDc.Reply? = { null }
+    /** 갤로그 첫 화면(/)도 비게(진짜 IP 막힘 흉내). 목록 한 쪽만 비고 첫 화면이 정상이면 앱은 막힘으로 보지 않는다. */
+    @Volatile var homeBlank = false
 
     private var nextNo = 1
 
@@ -119,6 +125,7 @@ internal class FakeGallog(val uid: String) {
         val url = request.url
         if (url.host != "gallog.dcinside.com") return null
         val segments = url.pathSegments.filter(String::isNotEmpty)
+        if (segments.isEmpty() && request.method == "GET") return FakeDc.ok(if (homeBlank) "" else "<html>갤로그</html>")
         if (segments.firstOrNull() != uid) return FakeDc.Reply(404, NOT_FOUND)
         return when {
             request.method == "POST" && segments.drop(1) == listOf("ajax", "log_list_ajax", "delete") -> delete(FakeDc.form(request, "no").orEmpty())

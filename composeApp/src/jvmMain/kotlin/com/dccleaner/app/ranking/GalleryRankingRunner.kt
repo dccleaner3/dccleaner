@@ -1,6 +1,7 @@
 package com.dccleaner.app.ranking
 
 import com.dccleaner.app.runtime.KeepAwake
+import com.dccleaner.app.runtime.ResultFiles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import java.io.File
 import java.time.LocalDate
 
 /** 몇 위까지 보일지는 결과 화면에서 정하니, 요청에는 없고 모든 사람을 집계해 둔다. */
@@ -39,12 +41,15 @@ object GalleryRankingRunner {
     @Volatile private var skipping = false
     private val _state = MutableStateFlow<GalleryRankingState>(GalleryRankingState.Idle)
     val state: StateFlow<GalleryRankingState> = _state.asStateFlow()
+    /** 상태 확인과 결과 파일 쓰기·지우기를 한 번에 한다(닫은 결과가 늦게 쓰여 되살아나지 않게). */
+    private val fileLock = Any()
 
     fun start(request: GalleryRankingRequest): Boolean {
         if (_state.value is GalleryRankingState.Running) return false
         commentsJob = null
         skipping = false
         _state.value = GalleryRankingState.Running(request, null, CrawlProgress(CrawlProgress.Stage.RESOLVING))
+        forgetSaved()
         // 연간처럼 몇 시간 걸리는 수집 중에 PC가 잠들지 않게 한다. 취소·실패에도 use가 닫는다.
         job = scope.launch {
             KeepAwake.hold().use {
@@ -57,8 +62,15 @@ object GalleryRankingRunner {
                 } catch (e: Exception) {
                     GalleryRankingState.Failed(request, "잠시 후 다시 시도해 주세요")
                 }
-                // 취소 뒤 새로 시작했다면 이전 작업의 결과로 덮어쓰지 않는다.
-                replaceIfCurrent(request) { outcome }
+                // 안드로이드는 끝나면 서비스가 내려가 프로세스가 곧 정리될 수 있어, 완성 상태로 바꾸기 전에 파일에 먼저 둔다.
+                // 글자로 바꾸다 실패해도(아주 큰 연간 결과의 메모리 부족 등) 결과 화면은 보여 준다(파일만 건너뜀).
+                val saved = (outcome as? GalleryRankingState.Done)?.let { runCatching { GalleryRankingStore.encode(it) }.getOrNull() }
+                synchronized(fileLock) {
+                    val current = _state.value.let { it is GalleryRankingState.Running && it.request === request }
+                    if (saved != null && current) ResultFiles.write(GalleryRankingStore.FILE, saved)
+                    // 취소 뒤 새로 시작했다면 이전 작업의 결과로 덮어쓰지 않는다.
+                    replaceIfCurrent(request) { outcome }
+                }
             }
         }
         return true
@@ -68,6 +80,7 @@ object GalleryRankingRunner {
         job?.cancel()
         job = null
         _state.value = GalleryRankingState.Idle
+        forgetSaved()
     }
 
     /** 댓글 모으기를 멈추고 글로만 결과를 만든다. 댓글을 모으는 중이 아니면 아무 일도 없다. */
@@ -85,10 +98,33 @@ object GalleryRankingRunner {
         }
     }
 
-    /** 결과를 닫고 새로 만들 수 있게 한다. */
+    /** 결과를 닫고 새로 만들 수 있게 한다. 닫은 결과는 파일에서도 지운다. */
     fun reset() {
-        if (_state.value !is GalleryRankingState.Running) _state.value = GalleryRankingState.Idle
+        if (_state.value is GalleryRankingState.Running) return
+        _state.value = GalleryRankingState.Idle
+        forgetSaved()
     }
+
+    /** 앱이 새로 켜져 비어 있을 때 되살릴 결과 파일이 있는지. */
+    fun hasSaved(): Boolean = ResultFiles.dir?.let { File(it, GalleryRankingStore.FILE).isFile } == true
+
+    /**
+     * 비어 있으면(앱이 새로 켜짐) 저장해 둔 마지막 결과를 완성 상태로 되살린다. 깨졌거나 지금 판이 못 읽는 꼴이면 지운다.
+     * 파일을 읽고 푸느라 느릴 수 있어 화면 스레드 밖에서 부른다.
+     */
+    fun restoreSaved() {
+        if (_state.value != GalleryRankingState.Idle) return
+        val text = ResultFiles.read(GalleryRankingStore.FILE) ?: return
+        // 메모리가 모자라 못 읽은 건 깨진 파일이 아니라 지우지 않는다.
+        val done = try { GalleryRankingStore.decode(text) } catch (e: OutOfMemoryError) { return }
+        synchronized(fileLock) {
+            // 읽는 사이 로그아웃·새로 만들기로 지워졌거나 새로 시작했으면 되살리지 않는다.
+            if (_state.value != GalleryRankingState.Idle || !hasSaved()) return
+            if (done == null) ResultFiles.delete(GalleryRankingStore.FILE) else _state.compareAndSet(GalleryRankingState.Idle, done)
+        }
+    }
+
+    private fun forgetSaved() = synchronized(fileLock) { ResultFiles.delete(GalleryRankingStore.FILE) }
 
     /**
      * 지금 [request]를 만드는 중일 때만 상태를 바꾼다. 같은 내용으로 다시 시작해도 구분되도록 요청 객체 자체로 비교하고,

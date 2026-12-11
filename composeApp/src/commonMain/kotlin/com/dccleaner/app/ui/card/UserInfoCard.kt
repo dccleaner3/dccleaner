@@ -1,6 +1,7 @@
 package com.dccleaner.app.ui.card
 
 import com.dccleaner.app.ui.dialog.formatNumber
+import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.model.*
 
 import androidx.compose.foundation.layout.Arrangement
@@ -44,12 +45,20 @@ fun UserInfoCard(
         }
         Column(Modifier.weight(1f)) {
             Text(loginInfo.nickname, style = MaterialTheme.typography.titleMedium)
-            Text("게시글 ${withCommas(loginInfo.article_num)} · 댓글 ${withCommas(loginInfo.comment_num)}",
+            Text("게시글 ${withCommas(loginInfo.article_num)} · 댓글 ${withCommas(loginInfo.comment_num)}".keepWords(),
                 style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+            // 막힌 동안 위 숫자는 마지막으로 읽은 값(처음 로그인이면 "알 수 없음")이다.
+            gallogBlockedMinutes()?.let { minutes ->
+                Text("갤로그가 잠시 막혔어요(약 ${minutes}분)".keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.warningText)
+            }
         }
     }
 }
 
-/** 디시가 주는 개수 글자("15204")에 쉼표를 넣는다. 숫자가 아니면 그대로. */
+/** 디시가 주는 개수 글자("15204")에 쉼표를 넣는다. 빈 글자(갤로그가 막혀 못 읽음)는 "알 수 없음", 그 밖에 숫자가 아니면 그대로. */
 internal fun withCommas(count: String): String =
-    count.trim().toLongOrNull()?.let { formatNumber(it) } ?: count
+    if (count.isBlank()) "알 수 없음" else count.trim().toLongOrNull()?.let { formatNumber(it) } ?: count
+
+/** 디시가 갤로그를 막아 쉬는 중이면 남은 분(올림), 아니면 null. 시간이 지나면 저절로 바뀐다. */
+@Composable
+expect fun gallogBlockedMinutes(): Int?

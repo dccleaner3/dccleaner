@@ -55,9 +55,15 @@ class MyRecapService : Service() {
         lastStartId = startId
         val first = recapServiceNotice(MyRecapRunner.state.value, LocalDate.now(RECAP_ZONE))
             ?: RecapNotice("내 디시 리캡 만드는 중", "글 읽는 중", null, Unit)
-        // 안드로이드 15부터 dataSync는 하루 시간 한도가 있다. 시작이 막혀도 앱이 켜져 있는 동안은 계속 읽는다.
+        // 한 해치 목록은 몇 시간 걸릴 수 있어, 하루 시간 한도가 있는 dataSync(안드로이드 15+ 6시간) 대신 한도 없는 specialUse로
+        // (삭제 서비스와 같은 방식). 매니페스트가 아직 dataSync면 그것으로 시작한다. 시작이 막혀도 앱이 켜져 있는 동안은 계속 읽는다.
+        val notification = progressNotification(first)
         val started = runCatching {
-            ServiceCompat.startForeground(this, PROGRESS_ID, progressNotification(first),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceCompat.startForeground(this, PROGRESS_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else startForeground(PROGRESS_ID, notification)
+        }.recoverCatching {
+            ServiceCompat.startForeground(this, PROGRESS_ID, notification,
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         }.isSuccess
         if (!started) {
@@ -67,8 +73,10 @@ class MyRecapService : Service() {
         holdWakeLock(MyRecapRunner.state.value)
         // 다른 작업(캡챠를 기다리는 삭제 등)이 끝나길 기다리는 동안은 놓고, 다시 읽기 시작하면 잡는다. 그 작업은 자기 서비스가 깨워 둔다.
         if (wakeWatch == null) wakeWatch = scope.launch {
-            MyRecapRunner.state.map { it is MyRecapState.Loading && it.waiting }.distinctUntilChanged().collect { waiting ->
-                if (waiting) releaseWakeLock() else holdWakeLock(MyRecapRunner.state.value)
+            // 갤로그가 막혀 쉬기 시작할 때도 다시 잡아 쉬는 시간을 더한다.
+            MyRecapRunner.state.map { (it as? MyRecapState.Loading)?.let { l -> l.waiting to (l.gallogBlockedMinutes != null) } }
+                .distinctUntilChanged().collect { key ->
+                if (key?.first == true) releaseWakeLock() else holdWakeLock(MyRecapRunner.state.value)
             }
         }
         if (watch == null) watch = scope.launch {
@@ -93,7 +101,7 @@ class MyRecapService : Service() {
         return START_NOT_STICKY
     }
 
-    /** 안드로이드 15+: dataSync 시간 한도를 다 쓰면 불린다. 바로 내려간다(읽기는 앱이 켜져 있는 동안 계속된다). */
+    /** 안드로이드 15+: dataSync로 시작했을 때(매니페스트가 아직 dataSync) 시간 한도를 다 쓰면 불린다. 바로 내려간다(읽기는 앱이 켜져 있는 동안 계속된다). */
     override fun onTimeout(startId: Int, fgsType: Int) {
         releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -113,7 +121,9 @@ class MyRecapService : Service() {
     private fun holdWakeLock(state: MyRecapState) {
         val loading = state as? MyRecapState.Loading ?: return
         val estimate = loading.expected?.let { recapEstimateSeconds((it - loading.found).coerceAtLeast(0), 0) }
-        val limit = estimate?.let { (it * 2 + 4 * 60 + 10 * 60) * 1_000L }?.coerceIn(WAKE_MIN_MILLIS, WAKE_MAX_MILLIS) ?: WAKE_MAX_MILLIS
+        // 갤로그가 막혀 쉬는 중이면 쉬는 시간만큼 더(내려 둬도 풀릴 때 이어 읽게).
+        val rest = (loading.gallogBlockedMinutes ?: 0) * 60L
+        val limit = estimate?.let { (it * 2 + rest + 4 * 60 + 10 * 60) * 1_000L }?.coerceIn(WAKE_MIN_MILLIS, WAKE_MAX_MILLIS) ?: WAKE_MAX_MILLIS
         runCatching {
             val lock = wakeLock ?: getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DcCleaner::MyRecapWakeLock")

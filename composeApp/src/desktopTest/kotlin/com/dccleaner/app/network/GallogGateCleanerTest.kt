@@ -21,6 +21,7 @@ class GallogGateCleanerTest {
         val cleaner = Cleaner()
         FakeDc.attach(cleaner, dc, "tester")
         GallogWork.gapMillis = 100
+        GallogWork.startGapMillis = 100
         try {
             // 창으로 돌아올 때 새로고침(내 정보·갤러리 목록 둘)이 한꺼번에 나가는 경우.
             listOf(
@@ -30,6 +31,7 @@ class GallogGateCleanerTest {
             ).awaitAll()
         } finally {
             GallogWork.gapMillis = 0
+            GallogWork.startGapMillis = 0
             FakeDc.close(dc)
         }
         assertEquals(3, times.size, "갤로그 요청 수: ${dc.requests}")

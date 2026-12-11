@@ -6,7 +6,10 @@ import com.dccleaner.app.network.Cleaner
 import com.dccleaner.app.network.FakeDc
 import com.dccleaner.app.network.FakeGallog
 import com.dccleaner.app.network.GallogListRead
+import com.dccleaner.app.runtime.GallogWork
 import com.dccleaner.app.runtime.KeepAwake
+import com.dccleaner.app.runtime.ResultFiles
+import com.dccleaner.app.ui.screen.CommentDccons
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -194,7 +197,8 @@ class MyRecapQuickTest {
     fun aPassingRetryKeepsReading() = runBlocking {
         gallog.add("comment", "2", "싱글벙글", "singlebungle", 30, LocalDate.of(2026, 3, 1))
         var failures = 2
-        gallog.beforeList = { _, _, page -> if (page == 2 && failures-- > 0) FakeDc.Reply(200, "") else null }
+        // 서버 오류(200 + 빈 본문은 갤로그 막힘이라 따로 본다, GallogBlockTest).
+        gallog.beforeList = { _, _, page -> if (page == 2 && failures-- > 0) FakeDc.Reply(502, "") else null }
         val waits = mutableListOf<Int?>()
         val entries = readRecapEntries(from, fetch = { cleaner.readGallogList("", "comment", it, cachePostData = false) },
             pageDelayMillis = 0, retryDelays = List(5) { 0L }, onRetry = { attempt, _ -> waits += attempt })
@@ -396,6 +400,33 @@ class MyRecapQuickTest {
     }
 
     @Test
+    fun aGallogBlockRestsWithTheNoticeThenReadsOnByItself() = runBlocking {
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate.of(2026, 3, 6))
+        GallogWork.blockMillis = 300
+        var once = true
+        gallog.beforeList = { _, _, page -> if (page == 2 && once) { once = false; gallog.homeBlank = true; FakeDc.ok("") } else null }
+        try {
+            MyRecapRunner.start(cleaner, today = today)
+            val resting = withTimeout(30_000) {
+                MyRecapRunner.state.first { (it is MyRecapState.Loading && it.gallogBlockedMinutes != null) || it is MyRecapState.Done && it.recap.detailed || it is MyRecapState.Failed }
+            }
+            assertIs<MyRecapState.Loading>(resting)
+            assertEquals(1, resting.gallogBlockedMinutes)
+            assertEquals("디시가 갤로그를 잠시 막았어요 · 약 1분 뒤 이어서 읽어요", recapServiceNotice(resting, today)?.text)
+            assertNull(recapServiceNotice(resting, today)?.percent)
+            assertEquals("디시가 갤로그를 잠시 막았어요 · 약 1분 뒤 이어서 읽어요", com.dccleaner.app.ui.recap.recapFillTitle(resting))
+            assertEquals("읽는 동안 브라우저로 갤로그를 자주 열면 더 막히기 쉬워요", com.dccleaner.app.ui.recap.recapFillNote(resting, 600, ""))
+            // 풀리면 다시 받기 없이 저절로 이어 읽어 끝낸다.
+            val done = withTimeout(30_000) { MyRecapRunner.state.first { it is MyRecapState.Done && it.recap.detailed || it is MyRecapState.Failed } }
+            assertIs<MyRecapState.Done>(done)
+            assertEquals(30, done.recap.posts)
+        } finally {
+            GallogWork.blockMillis = GallogWork.BLOCK_MILLIS
+            GallogWork.resetForTest()
+        }
+    }
+
+    @Test
     fun emptyOrMissingCalendarGoesStraightToTheList() = runBlocking {
         gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 1))
         // 비공개 등으로 달력이 모두 0이면 목록을 읽는다.
@@ -555,5 +586,46 @@ class MyRecapQuickTest {
         // 안드로이드 서비스가 끝난 줄 알고 내려가지 않게 처음 상태를 거치지 않는다.
         assertTrue(seen.none { it is MyRecapState.Idle })
         assertEquals(24, calendarRequests())
+    }
+
+    /** 빠른 리캡은 나오는 즉시, 자세한 리캡은 다 읽은 뒤 파일로(앱이 정리돼도 남게). 앱이 다시 켜지면 되살리고, 이어서 채우기는 목록을 처음부터. */
+    @Test
+    fun savesQuickThenDetailedAndFillsARestoredQuickRecapFromTheStart() = runBlocking {
+        val savedDir = ResultFiles.dir
+        val savedCleaner = CommentDccons.cleaner
+        val dir = java.nio.file.Files.createTempDirectory("recap").toFile()
+        ResultFiles.dir = dir
+        try {
+            gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 1))
+            gallog.add("comment", "2", "싱글벙글", "singlebungle", 4, LocalDate.of(2026, 3, 2))
+            holdLists()
+            MyRecapRunner.start(cleaner, today = today)
+            val quick = filling().quick!!
+            assertEquals(quick, MyRecapStore.load("tester")!!.recap)
+            gate.countDown()
+            val done = assertIs<MyRecapState.Done>(withTimeout(30_000) { MyRecapRunner.state.first { it is MyRecapState.Done } })
+            assertEquals(done.recap, MyRecapStore.load("tester")!!.recap)
+
+            // 자세히 읽다 앱이 정리됐다고 치고(파일엔 빠른 리캡만), 다시 켜서 되살린다.
+            MyRecapRunner.cancel()
+            MyRecapStore.save("tester", quick, emptyMap())
+            MyRecapRunner.restore("tester", today)
+            assertEquals(quick, assertIs<MyRecapState.Done>(MyRecapRunner.state.value).recap)
+            CommentDccons.cleaner = cleaner
+            val calendars = calendarRequests()
+            val lists = listRequests("posting")
+            MyRecapRunner.detail(today)
+            val again = assertIs<MyRecapState.Done>(withTimeout(30_000) { MyRecapRunner.state.first { it is MyRecapState.Done && it.recap.detailed } })
+            assertEquals(done.recap, again.recap)
+            // 달력은 다시 읽지 않고, 글 목록은 1쪽부터 다시 읽는다.
+            assertEquals(calendars, calendarRequests())
+            assertTrue(listRequests("posting") > lists)
+            assertEquals(again.recap, MyRecapStore.load("tester")!!.recap)
+        } finally {
+            CommentDccons.cleaner = savedCleaner
+            MyRecapRunner.clear()
+            ResultFiles.dir = savedDir
+            dir.deleteRecursively()
+        }
     }
 }

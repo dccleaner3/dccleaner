@@ -161,6 +161,10 @@ internal interface RankingPlatform {
     fun onStarted()
     /** 내 디시 리캡을 읽기 시작한 직후. 안드로이드는 앱을 내려도 끝까지 읽도록 포그라운드 서비스를 띄운다. */
     fun onRecapStarted() {}
+    /** 반고닉 글 찾기가 돌기 시작할 때(안드로이드는 앱을 붙잡는 서비스를 띄운다). */
+    fun onUserPostsStarted() {}
+    /** 반고닉 글 찾기 화면을 열 때(안드로이드는 와 있던 결과 알림을 지운다). */
+    fun onUserPostsShown() {}
     val keepsRunningInBackground: String
     /** 리캡 채우기 진행 줄 끝에 붙는 짧은 말(PC는 창을 닫으면 멈춘다). */
     val recapKeepsRunning: String get() = "앱을 닫으면 멈춰요"
@@ -218,6 +222,8 @@ actual fun clearGalleryRanking() = GalleryRankingRunner.cancel()
 actual fun galleryRankingWork(): SubpageWork = when (GalleryRankingRunner.state.value) {
     is GalleryRankingState.Running -> SubpageWork.RUNNING
     is GalleryRankingState.Done -> SubpageWork.RESULT
+    // 앱을 새로 켜 아직 되살리지 않은 결과도 로그아웃하면 지워진다.
+    GalleryRankingState.Idle -> if (GalleryRankingRunner.hasSaved()) SubpageWork.RESULT else SubpageWork.NONE
     else -> SubpageWork.NONE
 }
 
@@ -248,6 +254,15 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: ((List<Str
     val range = period.range(anchor, today)
     // 주소·ID가 틀려 실패했으면 다시 시도할 게 없어 오류 카드 대신 주소 칸 아래에 빨갛게 보인다. 고쳐 쓰면 지운다.
     val failedInput = (state as? GalleryRankingState.Failed)?.takeIf { it.badInput }?.message
+    // 앱이 새로 켜졌으면(완성 알림을 누르고 들어온 때도) 저장해 둔 결과를 되살린다. 읽는 동안은 빈 입력 화면을 잠깐 띄우지 않는다.
+    var restoring by remember { mutableStateOf(state == GalleryRankingState.Idle && GalleryRankingRunner.hasSaved()) }
+    LaunchedEffect(Unit) {
+        if (!restoring) return@LaunchedEffect
+        withContext(Dispatchers.IO) { GalleryRankingRunner.restoreSaved() }
+        // 새로 만들기를 누르면 이 결과의 기간·날짜로 시작하게(앱이 켜져 있던 때와 같게).
+        (GalleryRankingRunner.state.value as? GalleryRankingState.Done)?.request?.let { period = it.period; anchor = it.dates.start }
+        restoring = false
+    }
 
     fun start() {
         if (GalleryRankingCrawler.parseGalleryInput(input) == null) {
@@ -260,6 +275,7 @@ actual fun GalleryRankingContent(uiColors: UiColors, onSendGuestbook: ((List<Str
     }
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (restoring && state == GalleryRankingState.Idle) return@Column
         when (val s = state) {
             is GalleryRankingState.Done -> {
                 // 결과마다 화면 상태를 새로 둔다(앱이 꺼졌다 돌아온 뒤 옛 결과의 보기·옵션이 새 결과로 넘어가지 않게).

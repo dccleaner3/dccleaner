@@ -24,7 +24,7 @@ android {
         applicationId = "com.dccleaner.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2121
+        versionCode = 2122
         versionName = dccleanerVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

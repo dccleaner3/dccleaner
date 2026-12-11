@@ -32,9 +32,15 @@ import com.dccleaner.app.ui.dialog.keepWords
 fun showsStoppedDeleteNotice(traceLoginId: String?, loginId: String?, deleting: Boolean, ranThisSession: Boolean): Boolean =
     !traceLoginId.isNullOrBlank() && traceLoginId.equals(loginId, ignoreCase = true) && !deleting && !ranThisSession
 
-/** 앱이 꺼져 멈춘 일반 삭제를 알리는 한 줄. 누르면 다시 시작(시작 창), ×는 닫기. */
+/** 앱이 꺼져 멈춘 일반 삭제(또는 방명록 보내기: [text]·[actionLabel])를 알리는 한 줄. 누르면 다시 시작(시작 창), ×는 닫기. */
 @Composable
-fun StoppedDeleteNotice(uiColors: UiColors, onRestart: () -> Unit, onDismiss: () -> Unit) {
+fun StoppedDeleteNotice(
+    uiColors: UiColors,
+    onRestart: () -> Unit,
+    onDismiss: () -> Unit,
+    text: String = "지난 삭제가 멈췄어요",
+    actionLabel: String = "다시 시작 ›"
+) {
     Surface(
         onClick = onRestart,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
@@ -47,10 +53,10 @@ fun StoppedDeleteNotice(uiColors: UiColors, onRestart: () -> Unit, onDismiss: ()
             Icon(Icons.Outlined.Info, contentDescription = null, tint = uiColors.warning, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             // 폰 폭에서도 한 줄에 들어가게 짧게('멈췄어요'가 이미 끝나지 않았다는 뜻).
-            Text("지난 삭제가 멈췄어요".keepWords(), Modifier.weight(1f).padding(vertical = 12.dp),
+            Text(text.keepWords(), Modifier.weight(1f).padding(vertical = 12.dp),
                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
             Spacer(Modifier.width(8.dp))
-            Text("다시 시작 ›", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = uiColors.primary)
+            Text(actionLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = uiColors.primary)
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Default.Close, contentDescription = "닫기", tint = uiColors.textSecondary, modifier = Modifier.size(18.dp))
             }

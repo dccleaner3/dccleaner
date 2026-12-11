@@ -302,6 +302,8 @@ data class DccleanerScreenState(
     val conditionsTooLongToSave: Boolean = false,
     /** 앱이 꺼져 멈춘 일반 삭제의 로그인 아이디(멈춤 표시). 없거나 아직 모르면(안드로이드 서비스 연결 전) null. */
     val stopTraceLoginId: String? = null,
+    /** 앱이 꺼져 멈춘 방명록 보내기의 로그인 아이디(안드로이드만). 없으면 null. */
+    val guestbookStopTraceLoginId: String? = null,
     /** 함께 지울 때 댓글을 먼저 지울지(기본은 댓글 먼저). */
     val commentFirst: Boolean = true,
     /** 함께 지울 때, 설정 중이 아닌 다른 종류의 선택 갤러리와 적용 조건. */
@@ -389,6 +391,8 @@ class DccleanerScreenActions(
     val onShowDeleteDialog: () -> Unit,
     /** 클리너 탭 "지난 삭제가 멈췄어요" 줄을 ×로 닫았다(멈춤 표시를 지운다). */
     val onDismissStopTrace: () -> Unit = {},
+    /** 멈춘 방명록 보내기 한 줄을 닫거나 눌렀을 때(표시를 지운다). */
+    val onDismissGuestbookStopTrace: () -> Unit = {},
     val onSelectedGallListChange: (List<String>) -> Unit,
     val onMinRecommendToKeepChange: (String) -> Unit,
     val onMinCommentToKeepChange: (String) -> Unit,
@@ -720,6 +724,8 @@ fun DccleanerScreenContent(
 
     // 충전을 마친 사람을 삭제 시작 창으로 보낸다. 삭제가 도는 중이면 시작할 수 없으니 버튼을 숨긴다.
     val canStartAfterCharge = !state.deleteUiActive && proxyCleaner?.jobBusy != true
+    // 갤로그가 막힌 채 로그인해 글·댓글 수를 모르면(빈 글자) 충전 시트가 "잔고로 계정 전체를 지울 수 있어요"라고 하지 않는다(0개로 보고 다 된다고 하지 않게).
+    val canStartWholeAccount = canStartAfterCharge && state.loginInfo?.article_num?.isEmpty() != true
     fun startDeleteAfterCharge() {
         // "충전 완료" 안내는 실제로 작업을 시작하거나 새 신청을 만들 때 컨트롤러가 비운다.
         // 여기서 비우면 시작 창을 닫거나(돌아가기) 갤러리를 안 골라 못 열었을 때 안내가 사라지고 큰 "충전하기"가 돌아온다.
@@ -1188,6 +1194,16 @@ fun DccleanerScreenContent(
                                         onDismiss = actions.onDismissStopTrace)
                                     Spacer(Modifier.height(20.dp))
                                 }
+                                // 앱이 꺼져 멈춘 방명록 보내기. 누르면 되살린 명단·메시지가 있는 방명록 탭으로(보낸 사람은 보낼 때 건너뛴다).
+                                if (showsStoppedDeleteNotice(state.guestbookStopTraceLoginId, state.loginInfo?.userId,
+                                        deleting = state.guestbookIsSending || state.deleteUiActive, ranThisSession = false)) {
+                                    StoppedDeleteNotice(state.uiColors,
+                                        onRestart = { actions.onDismissGuestbookStopTrace(); actions.onTabChange(GUESTBOOK_TAB) },
+                                        onDismiss = actions.onDismissGuestbookStopTrace,
+                                        // 오른쪽 버튼 글이 길면 좁은 폰·큰 글씨에서 왼쪽 글이 잘려(320dp·1.3배 캡처) 둘 다 짧게.
+                                        text = "방명록이 멈췄어요", actionLabel = "이어서 ›")
+                                    Spacer(Modifier.height(20.dp))
+                                }
                                 Box(if (state.deleteUiActive) Modifier.lockedWhileDeleting() else Modifier) {
                                 // 삭제 중엔 시작 버튼도 잠긴 본문과 같이 흐리게 보이도록 고정하지 않고 제자리에 그린다.
                                 CompositionLocalProvider(LocalPinnedBottomBar provides if (state.deleteUiActive) null else pinnedBottomBar) {
@@ -1595,7 +1611,7 @@ fun DccleanerScreenContent(
                             asDialog = entry == FastChargeEntry.DIALOG,
                             dismissLabel = fastChargeDismissLabel(state.isDeleting, methodShown(true)),
                             // 잔고로 계정 전체를 지울 수 있으면 충전 뒤 "삭제 시작하기"와 같은 길로 보낸다(시트는 닫는다).
-                            onStartDelete = if (canStartAfterCharge) { { fastChargeSheet = null; startDeleteAfterCharge() } } else null
+                            onStartDelete = if (canStartWholeAccount) { { fastChargeSheet = null; startDeleteAfterCharge() } } else null
                         )
                     }
                 }

@@ -10,15 +10,23 @@ data class RecapNotice(val title: String, val text: String, val percent: Int?, v
 fun recapProgressNotice(state: MyRecapState.Loading, today: LocalDate): RecapNotice {
     val list = recapListLine(state, today)
     val text = when {
+        state.gallogBlockedMinutes != null -> recapBlockedLine(state.gallogBlockedMinutes)
         state.waiting -> "삭제·방명록이 끝나면 이어서 읽어요"
         state.retrying -> "디시 응답을 기다리는 중 · 잠시 뒤 다시 받아요"
         else -> listOfNotNull(list, recapEtaText(state.etaSeconds) ?: "남은 시간 계산 중…").joinToString(" · ")
     }
     val (from, to) = recapRange(today)
     val known = state.calendar != null || state.expected != null || state.reached != null
-    val percent = if (state.waiting || state.retrying || !known) null else (recapProgress(state, from, to) * 100).toInt().coerceIn(0, 100)
-    return RecapNotice("내 디시 리캡 만드는 중", text, percent, Triple(state.calendar != null, state.posts, state.waiting || state.retrying))
+    val paused = state.waiting || state.retrying || state.gallogBlockedMinutes != null
+    val percent = if (paused || !known) null else (recapProgress(state, from, to) * 100).toInt().coerceIn(0, 100)
+    return RecapNotice("내 디시 리캡 만드는 중", text, percent, Triple(state.calendar != null, state.posts, paused))
 }
+
+/** 디시가 갤로그를 막아 쉬는 동안의 첫 줄(사용자 2026-12-11). 화면·진행 알림이 같이 쓴다. */
+fun recapBlockedLine(minutes: Int) = "디시가 갤로그를 잠시 막았어요 · 약 ${minutes}분 뒤 이어서 읽어요"
+
+/** 쉬는 동안의 둘째 줄(사용자 2026-12-11). 막혔을 때만 보인다. */
+const val RECAP_BLOCKED_TIP = "읽는 동안 브라우저로 갤로그를 자주 열면 더 막히기 쉬워요"
 
 /**
  * 지금 읽는 것 한 줄: "올해 활동 세는 중"(달력, 진행은 막대로, 사용자 2026-12-10), "글 읽는 중 · 9월 3일까지". 화면 진행 카드와 알림이 같이 쓴다.

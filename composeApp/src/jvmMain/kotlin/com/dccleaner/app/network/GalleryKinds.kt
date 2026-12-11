@@ -146,6 +146,11 @@ object GalleryKinds {
                     GalleryKindLookup.Empty -> Entry(null, "", System.currentTimeMillis())
                     // 막혔으면 이번엔 그만둔다. 다음에 목록을 불러올 때 남은 것부터 다시 한다. 바뀐 계정의 채우기는 지우지 않는다.
                     GalleryKindLookup.Failed -> {
+                        // 갤로그가 막혔으면 그만두지 않고 다시 줄에 넣어 쉰다([waitIdle]이 풀릴 때까지 기다린다).
+                        if (GallogWork.isBlocked && userId == user) {
+                            queue.putIfAbsent(gno, next.postType)
+                            return@synchronized
+                        }
                         if (userId == user) {
                             stoppedLeft = queue.size + 1
                             queue.clear()
@@ -168,11 +173,15 @@ object GalleryKinds {
         }
     }
 
-    /** 삭제·방명록·리캡이 도는 동안은 "이어서 확인" 상태로 보여 주며 기다린다(미뤄도 되는 일이라 그쪽 요청 사이에 끼지 않는다). */
+    /**
+     * 삭제·방명록·리캡이 도는 동안은 "이어서 확인" 상태로 보여 주며 기다린다(미뤄도 되는 일이라 그쪽 요청 사이에 끼지 않는다).
+     * 갤로그가 막혔으면 풀릴 때까지 쉰다(막힌 동안 요청 0).
+     */
     private suspend fun waitIdle() {
-        if (!GallogWork.isBusy && !GallogWork.isReading) return
+        if (!GallogWork.isBusy && !GallogWork.isReading && !GallogWork.isBlocked) return
         synchronized(this) { paused = true; publishProgress() }
         try {
+            GallogWork.awaitOpen()
             GallogWork.awaitQuiet()
         } finally {
             synchronized(this) { paused = false; publishProgress() }

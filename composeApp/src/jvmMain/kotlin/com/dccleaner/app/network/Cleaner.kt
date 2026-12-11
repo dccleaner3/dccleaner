@@ -29,6 +29,7 @@ import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.dccleaner.app.runtime.GallogBlockedException
 import com.dccleaner.app.runtime.GallogWork
 import com.dccleaner.app.runtime.REGEX_SYNTAX
 import com.dccleaner.app.runtime.compileDeletionRegex
@@ -85,13 +86,14 @@ internal fun gallogShowsPrivate(doc: org.jsoup.nodes.Document): Boolean =
     doc.select("div.option_sort.gallog span.greybox").any { it.text().trim() == "비공개" }
 
 /** 갤로그 목록 한 쪽을 읽은 결과. [failure]는 못 받은 까닭(로그용, 개인 정보 없음). */
-/** [loggedOut]면 갤로그가 로그인이 풀린 화면으로 왔다(다시 받아도 같아 바로 멈춘다). */
+/** [loggedOut]면 갤로그가 로그인이 풀린 화면으로 왔다(다시 받아도 같아 바로 멈춘다). [gallogBlocked]면 디시가 갤로그를 막아 쉬는 중([GallogWork]). */
 internal class GallogListRead(
-    val result: PostListResult, val failure: String? = null, val privateGallog: Boolean = false, val loggedOut: Boolean = false
+    val result: PostListResult, val failure: String? = null, val privateGallog: Boolean = false, val loggedOut: Boolean = false,
+    val gallogBlocked: Boolean = false
 )
 
-/** 갤로그 달력 한 달 응답. [html]이 null이면 못 받은 것, [blocked]면 403(다시 두드리지 않는다). */
-internal class GallogCalendarReply(val html: String?, val blocked: Boolean = false, val failure: String? = null)
+/** 갤로그 달력 한 달 응답. [html]이 null이면 못 받은 것, [blocked]면 403(다시 두드리지 않는다), [gallogBlocked]면 막혀 쉬는 중([GallogWork]). */
+internal class GallogCalendarReply(val html: String?, val blocked: Boolean = false, val failure: String? = null, val gallogBlocked: Boolean = false)
 
 // 실제: 끝을 넘은 쪽은 HTTP 200 + `location.replace("?p=N")` 한 줄만 온다(갤로그 목록·방명록 모두).
 private val GALLOG_PAST_END_SCRIPT = Regex("""location\.replace\(\s*["']\?p=\d+["']\s*\)""")
@@ -446,9 +448,19 @@ class Cleaner private constructor(
         return ChronoUnit.DAYS.between(postDate, LocalDate.now(DC_ZONE_ID))
     }
 
-    /** 갤로그 요청은 어느 기능이든 한 줄로 서서 하나씩 나간다([GallogWork.gate]). */
+    /** 갤로그 요청은 어느 기능이든 한 줄로 서서 하나씩 나가고, 막힌 동안 GET은 보내지 않는다([GallogWork.send]: [GallogBlockedException]). POST는 예전 그대로. */
     private suspend fun execute(request: Request, httpClient: OkHttpClient = client): Response =
-        if (GallogWork.isGallog(request.url.host)) GallogWork.gate.pass { send(request, httpClient) } else send(request, httpClient)
+        if (GallogWork.isGallog(request.url.host)) {
+            GallogWork.send(request.method == "GET", ::gallogBlank, Response::close, confirm = { gallogHomeBlank(httpClient) }) { send(request, httpClient) }
+        } else send(request, httpClient)
+
+    /** 갤로그 첫 화면이 200 + 빈 본문인지(막힘 확인용, 문 안에서 바로 보냄). 200이 아니면 모름(null). */
+    private suspend fun gallogHomeBlank(httpClient: OkHttpClient): Boolean? =
+        send(buildRequest("$GALLOG_URL/"), httpClient).use { if (it.code == 200) it.body.string().isBlank() else null }
+
+    /** 200이면 본문이 비었는지(앞 256바이트만 들여다본다, 본문은 그대로 남는다). 200이 아니면 모름(null). */
+    private fun gallogBlank(response: Response): Boolean? =
+        if (response.code != 200) null else response.peekBody(256).string().isBlank()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun send(request: Request, httpClient: OkHttpClient): Response = suspendCancellableCoroutine { continuation ->
@@ -1070,6 +1082,8 @@ class Cleaner private constructor(
             ), privateGallog = privateMark)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GallogBlockedException) {
+            return@withContext GallogListRead(PostListResult.Blocked, "갤로그 막힘", gallogBlocked = true)
         } catch (e: Exception) {
             return@withContext GallogListRead(PostListResult.Failed, "통신 오류 ${e.javaClass.simpleName}")
         }
@@ -1101,6 +1115,8 @@ class Cleaner private constructor(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GallogBlockedException) {
+            GallogCalendarReply(null, failure = "갤로그 막힘", gallogBlocked = true)
         } catch (e: Exception) {
             GallogCalendarReply(null, failure = "통신 오류 ${e.javaClass.simpleName}")
         }
@@ -1776,10 +1792,15 @@ internal fun parseUserInfo(html: String, userId: String): UserInfo? {
 /**
  * 새로 읽은 내 정보, 못 읽었으면 보이던 값(같은 계정일 때). 보이던 값도 없으면(로그인 직후) 잠깐 뒤 한 번 더 읽고, 그래도 안 되면
  * 빈 값. 예전에는 못 읽으면 빈 값으로 덮어써 앱에 돌아올 때 닉네임·글·댓글 수가 가끔 사라졌다(사용자 2026-11-14).
+ * 갤로그가 막혀([blocked]) 못 읽었으면 다시 읽지 않고 글·댓글 수를 빈 글자(알 수 없음)로 둔다: 0으로 두면 초고속 금액·충전 개수가 0개로 계산된다.
  */
-internal suspend fun pickUserInfo(shown: UserInfo?, userId: String, retryDelayMillis: Long = 3_000L, fetch: suspend () -> UserInfo?): UserInfo =
+internal suspend fun pickUserInfo(
+    shown: UserInfo?, userId: String, retryDelayMillis: Long = 3_000L, blocked: () -> Boolean = { GallogWork.isBlocked },
+    fetch: suspend () -> UserInfo?
+): UserInfo =
     // 닉네임이 빈 값(이어받은 직후·못 읽었을 때의 임시값)은 보이던 값으로 치지 않고 한 번 더 읽는다.
     fetch() ?: shown?.takeIf { it.userId == userId && it.nickname.isNotBlank() }
+        ?: (if (blocked()) UserInfo(nickname = "", article_num = "", comment_num = "", userId = userId) else null)
         ?: run { delay(retryDelayMillis); fetch() }
         ?: UserInfo(nickname = "", article_num = "0", comment_num = "0", userId = userId)
 

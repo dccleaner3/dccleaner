@@ -88,6 +88,9 @@ import com.dccleaner.app.ui.recap.clearMyRecap
 import com.dccleaner.app.ui.recap.myRecapWork
 import com.dccleaner.app.runtime.publishScreensInView
 import com.dccleaner.app.runtime.GuestbookExecutionRunner
+import com.dccleaner.app.runtime.GuestbookDrafts
+import com.dccleaner.app.runtime.KeepGuestbookDraft
+import com.dccleaner.app.runtime.clearsUsersAfterSend
 import com.dccleaner.app.runtime.guestbookResultNotice
 import com.dccleaner.app.storage.GuestbookSentUserCache
 import com.dccleaner.app.runtime.validateDeletionRegex
@@ -148,7 +151,11 @@ fun DesktopDccleanerApp(
     val logSink = remember { DesktopFileLogSink() }
     val cleaner = remember {
         GalleryKinds.storeFile = File(DesktopPaths.appDataDir, "gallery_kinds.tsv")
+        // 리캡·갤창랭킹·반고닉 결과와 방명록 초안(PRIVACY.md).
+        com.dccleaner.app.runtime.ResultFiles.dir = File(DesktopPaths.appDataDir, "results")
         KeptPosts.storeFile = File(DesktopPaths.appDataDir, "kept_posts.tsv")
+        // 갤로그 막힘(남은 시각·예전 속도로 돌아감)을 앱을 다시 켜도 지킨다.
+        GallogWork.storeFile = File(DesktopPaths.appDataDir, "gallog_block.txt")
         Cleaner(logSink = CleanerLogSink { tag, message -> logSink.addLog(tag, message) }).also { CommentDccons.cleaner = it }
     }
     // 트레이 아이콘이 하나만 생기도록 삭제 엔진과 초고속 삭제·충전 알림이 같은 알림기를 쓴다.
@@ -400,6 +407,11 @@ fun DesktopDccleanerApp(
     var lastUserDataRefreshAt by remember { mutableStateOf(Long.MIN_VALUE / 2) }
     var deleteTaskWasRunning by remember { mutableStateOf(false) }
     var guestbookTaskWasRunning by remember { mutableStateOf(false) }
+    // 방명록 명단·메시지를 계정별로 저장하고 앱을 새로 켜면 로그인 뒤 되살린다(안드로이드와 같게).
+    KeepGuestbookDraft(loginInfo?.userId, guestbookUserListText, guestbookMessageText) {
+        guestbookUserListText = it.users
+        guestbookMessageText = it.message
+    }
 
     LaunchedEffect(credentialStore) {
         if (credentialStore == null) {
@@ -755,14 +767,19 @@ fun DesktopDccleanerApp(
         if (failure != null) appUpdater?.reportInstallFailure(failure)
     }
 
-    LaunchedEffect(Unit) {
+    // 켤 때 한 번, 그 뒤엔 창으로 돌아올 때 1시간이 지났으면 다시(켜 둔 채 쓰는 PC도 새 버전을 알게).
+    var lastVersionCheckAt by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(windowInfo.isWindowFocused) {
+        if (lastVersionCheckAt != null && !windowInfo.isWindowFocused) return@LaunchedEffect
+        if (isCheckingVersion || !ReleaseVersionChecker.shouldRecheck(lastVersionCheckAt, System.currentTimeMillis())) return@LaunchedEffect
+        lastVersionCheckAt = System.currentTimeMillis()
         isCheckingVersion = true
         try {
-            latestVersion = ReleaseVersionChecker.fetchLatestVersion()
+            // 다시 확인이 실패하면 앞서 안 값을 그대로 둔다(처음 실패는 지금처럼 모름).
+            ReleaseVersionChecker.fetchLatestVersion()?.let { latestVersion = it }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            latestVersion = null
         } finally {
             isCheckingVersion = false
         }
@@ -901,7 +918,7 @@ fun DesktopDccleanerApp(
             guestbookSending = guestbookIsSending,
             ranking = if (GalleryRankingRunner.state.value is GalleryRankingState.Running) SubpageWork.RUNNING else SubpageWork.NONE,
             userPosts = if (userPostSearchWork() == SubpageWork.RUNNING) SubpageWork.RUNNING else SubpageWork.NONE,
-            // 갤창랭킹·반고닉처럼 닫기는 도는 일만 묻는다(결과는 닫으면 지워져도 묻지 않음).
+            // 갤창랭킹·반고닉처럼 닫기는 도는 일만 묻는다(다 만든 결과는 기기에 남아 다시 켜면 그대로라 묻지 않음).
             recap = if (myRecapWork() == SubpageWork.RUNNING) SubpageWork.RUNNING else SubpageWork.NONE
         )
         if (lines.isEmpty()) onExit() else {
@@ -1060,6 +1077,7 @@ fun DesktopDccleanerApp(
                 clearGalleryRanking()
                 clearUserPostSearch()
                 clearMyRecap()
+                GuestbookDrafts.clearAll()
                 CommentCleanerLog.useAccount(null)
                 controller.clearLogs()
                 // 남은 삭제 제한 말머리 글 질문은 이 계정 것이라 건너뛴 것으로 비운다(안드로이드 로그아웃과 같게).
@@ -1400,6 +1418,8 @@ fun DesktopDccleanerApp(
                         }
                         // 로그아웃·계정 변경으로 멈춘 것은 결과 창도 알림도 띄우지 않는다(지난 계정 결과가 로그인 화면 위에 뜨지 않게).
                         val sameAccount = cleaner.getUserId() == senderId
+                        // 끝까지 보냈으면 명단만 비운다(메시지는 남긴다, clearsUsersAfterSend).
+                        if (sameAccount && clearsUsersAfterSend(result)) guestbookUserListText = ""
                         if (sameAccount) showGuestbookProgressDialog = true
                         // 끝나면 진행 창이 어느 탭에서든 떠서 결과를 보여 주므로, 창이 앞에 있으면 알리지 않는다(ScreenInView 규칙과 같다).
                         if (sameAccount && !ScreenInView.foreground) {

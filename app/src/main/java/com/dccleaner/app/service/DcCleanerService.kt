@@ -29,6 +29,12 @@ import com.dccleaner.app.runtime.RESTART_HINT
 import com.dccleaner.app.runtime.pausedNoticeTitle
 import com.dccleaner.app.runtime.notifiesStopOnRestart
 import com.dccleaner.app.storage.deleteStopTraceStore
+import com.dccleaner.app.storage.guestbookStopTraceStore
+import com.dccleaner.app.storage.commentCleanerStopTraceStore
+import com.dccleaner.app.runtime.GuestbookDrafts
+import com.dccleaner.app.runtime.ResultFiles
+import com.dccleaner.app.runtime.StopTrace
+import com.dccleaner.app.runtime.StopTraceStore
 import com.dccleaner.app.runtime.guestbookResultNotice
 import com.dccleaner.app.runtime.ScreenInView
 import com.dccleaner.app.runtime.runCommentMonitor
@@ -83,6 +89,8 @@ class DcCleanerService : Service() {
         const val ACTION_START_GUESTBOOK = "START_GUESTBOOK"
         const val ACTION_START_COMMENT_CLEANER = "START_COMMENT_CLEANER"
         const val ACTION_STOP_COMMENT_CLEANER = "STOP_COMMENT_CLEANER"
+        private const val GUESTBOOK_CUT_OFF_TITLE = "방명록 보내기가 멈췄어요"
+        private const val GUESTBOOK_CUT_OFF_TEXT = "앱에서 이어서 보내 주세요 · 보낸 사람은 건너뛰어요"
         private val START_ACTIONS = setOf(ACTION_START_DELETE, ACTION_START_GUESTBOOK, ACTION_START_COMMENT_CLEANER)
 
         /** 댓글 자동 정리가 쓰는 로그인 세션. 앱 화면을 새로 열 때 이어받는다([sessionToAdopt]). 메모리에만 두고 돌 때만 있다. */
@@ -97,6 +105,8 @@ class DcCleanerService : Service() {
     private lateinit var notifier: DcCleanerNotifier
     private lateinit var wakeLockManager: WakeLockManager
     private lateinit var engine: DccleanerExecutionEngine
+    private lateinit var guestbookTraces: StopTraceStore
+    private lateinit var commentCleanerTraces: StopTraceStore
     private val engineCommandMutex = Mutex()
     private var pendingEngineCommands = 0
     private var foregroundStarted = false
@@ -196,6 +206,10 @@ class DcCleanerService : Service() {
         logManager = LogManager(applicationContext)
         guestbookSentUserCache = GuestbookSentUserCache(applicationContext)
         notifier = DcCleanerNotifier(applicationContext)
+        guestbookTraces = guestbookStopTraceStore(applicationContext)
+        commentCleanerTraces = commentCleanerStopTraceStore(applicationContext)
+        // 화면 없이 서비스만 살아나도 방명록 초안(다 보낸 뒤 명단 비우기)을 쓸 수 있게 화면과 같은 폴더를 정한다.
+        if (ResultFiles.dir == null) ResultFiles.dir = java.io.File(applicationContext.noBackupFilesDir, "results")
         wakeLockManager = WakeLockManager(applicationContext)
         notifier.createNotificationChannel()
         engine = DccleanerExecutionEngine(
@@ -220,6 +234,7 @@ class DcCleanerService : Service() {
             // 앱을 보고 있어 알리지 않았어도 탭 한 줄이 알렸다.
             traces.markStopped()
         }
+        if (intent == null) notifyOtherWorkCutOff()
         // 이미 도는 일이 있으면 그 일이 대표로 남는다(댓글 자동 정리를 켜도 삭제 진행이 덮이지 않게). 아직 시작 전인 일은 시작한 것으로 보고 그린다.
         intent?.action?.takeIf { it in START_ACTIONS }?.let { startingAction.value = it }
         val initialNotice = ongoingNotice(runningWork())
@@ -328,6 +343,8 @@ class DcCleanerService : Service() {
             }
             guestbookJob?.join()
             commentCleanerJob?.join()
+            guestbookTraces.save(null)
+            commentCleanerTraces.save(null)
             notifier.cancelCaptchaNotification()
         } finally {
             pendingEngineCommands--
@@ -472,6 +489,7 @@ class DcCleanerService : Service() {
         guestbookJob = serviceScope.launch(start = CoroutineStart.LAZY) {
             var latestProgress = emptyGuestbookProgress(userIds.size)
             val senderId = cleaner.getUserId()
+            if (senderId.isNotBlank()) guestbookTraces.save(StopTrace(senderId, System.currentTimeMillis()))
             val sentRecorder = GuestbookSentRecorder(guestbookSentUserCache, senderId)
             val progressUpdateLimiter = GuestbookProgressUpdateLimiter(
                 intervalMillis = GUESTBOOK_UI_UPDATE_INTERVAL_MILLIS,
@@ -490,6 +508,12 @@ class DcCleanerService : Service() {
                     if (progressUpdateLimiter.shouldPublish(progress, now)) {
                         publishGuestbookProgress(progress)
                     }
+                }
+                // 끝까지 갔거나 그만뒀다(앱이 꺼져 멈춘 것만 표시를 남긴다). 결과는 아래 알림·진행 창이 알린다.
+                val finished = latestProgress
+                withContext(Dispatchers.IO) {
+                    guestbookTraces.save(null)
+                    GuestbookDrafts.afterSend(senderId, finished)
                 }
                 // 그만두면 마지막 진행이 아직 안 나갔을 수 있어 끝 알림 전에 내보낸다.
                 publishGuestbookProgress(latestProgress)
@@ -555,6 +579,9 @@ class DcCleanerService : Service() {
     private fun startCommentCleaner(config: CommentMonitorConfig) {
         commentCleanerConfig = config
         commentCleanerSession = config.cleaner as? Cleaner
+        commentCleanerSession?.getUserId()?.takeIf(String::isNotBlank)?.let { commentCleanerTraces.save(StopTrace(it, System.currentTimeMillis())) }
+        // 앱이 꺼져 멈췄다는 알림이 남아 있으면 다시 도니 걷는다.
+        notifier.cancelCommentCleanerFailingNotification()
         val previousJob = commentCleanerJob
         previousJob?.cancel()
         // 폰은 방금 쓴 글을 지켜본 지 10분 안일 때만 깨운다(refreshServiceLifetime, COMMENT_WAKE_MILLIS). 그 밖엔 잠들어도 된다.
@@ -573,6 +600,9 @@ class DcCleanerService : Service() {
                     onFailing = { notifier.showCommentCleanerFailingNotification() },
                     onRecovered = { notifier.cancelCommentCleanerFailingNotification() }
                 ) { commentCleanerWatching.value = it }
+                // 감시가 스스로 끝났으면(예상 못 한 오류도 던지지 않고 끝난다) 앱이 꺼져 멈춘 게 아니니 표시를 지운다.
+                // 취소(서비스가 내려가는 중 포함)는 CancellationException으로 여기 오지 않아 표시가 남는다.
+                if (commentCleanerJob === currentCoroutineContext()[Job]) commentCleanerTraces.save(null)
             } finally {
                 if (commentCleanerJob === currentCoroutineContext()[Job]) {
                     commentCleanerJob = null
@@ -611,6 +641,7 @@ class DcCleanerService : Service() {
 
     fun stopCommentCleaner() {
         preparedCommentCleaner = null
+        commentCleanerTraces.save(null)
         commentCleanerJob?.cancel()
         commentCleanerSession = null
         // 끄는 즉시 깨우기를 놓는다(감시 작업의 finally는 조금 늦게 돈다).
@@ -724,6 +755,23 @@ class DcCleanerService : Service() {
                     } else notifier.showRestrictedNotification(gallery.name)
                 }
             }
+        }
+    }
+
+    /**
+     * 시스템이 앱을 끈 뒤 서비스를 다시 살렸을 때 방명록 보내기·댓글 자동 정리가 끊겼으면 한 번씩 알린다(일반 삭제 멈춤과 같은 규칙).
+     * 로그인 세션은 메모리라 둘 다 저절로 이어지지 않는다. 앱을 보고 있으면 화면이 알리므로 알림 없이 표시만 끈다.
+     */
+    private fun notifyOtherWorkCutOff() {
+        guestbookTraces.load()?.let { trace ->
+            if (notifiesStopOnRestart(trace, deleting = isGuestbookSending.value, appInFront = ScreenInView.foreground))
+                notifier.showGuestbookCompletedNotification(GUESTBOOK_CUT_OFF_TITLE, GUESTBOOK_CUT_OFF_TEXT)
+            guestbookTraces.markStopped()
+        }
+        commentCleanerTraces.load()?.let { trace ->
+            if (notifiesStopOnRestart(trace, deleting = isCommentCleanerRunning.value, appInFront = ScreenInView.foreground))
+                notifier.showCommentCleanerStoppedNotification()
+            commentCleanerTraces.markStopped()
         }
     }
 

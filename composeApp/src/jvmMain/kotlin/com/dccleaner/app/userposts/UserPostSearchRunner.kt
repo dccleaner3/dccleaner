@@ -2,6 +2,8 @@ package com.dccleaner.app.userposts
 
 import com.dccleaner.app.ranking.GalleryRankingCrawler
 import com.dccleaner.app.ranking.GalleryRankingException
+import com.dccleaner.app.runtime.KeepAwake
+import com.dccleaner.app.runtime.ResultFiles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +51,8 @@ sealed interface UserPostSearchState {
 
 /**
  * 화면과 상관없이 앱 프로세스 안에서 돈다. 다른 탭에 다녀와도 결과가 남고, 로그아웃하면 [clear]로 지운다.
- * 한 번에 한 사람만 찾는다.
+ * 한 번에 한 사람만 찾는다. 찾은 결과는 한 번 찾을 때마다·멈출 때 [UserPostSearchStore] 파일에 두고, 앱을 다시 켜면 [restoreSaved]로 되살린다.
+ * 찾는 동안 PC는 잠들지 않게([KeepAwake]), 안드로이드는 화면이 서비스(UserPostSearchService)를 띄워 붙잡는다.
  */
 object UserPostSearchRunner {
     /** 더 불러오기 한 번에 보내는 요청 수의 한도. 큰 갤러리에서 오래 붙잡고 있지 않게 끊고, 계속 찾을지 사용자가 정한다. */
@@ -63,6 +66,11 @@ object UserPostSearchRunner {
     // 화면(메인 스레드)과 검색(IO 스레드)이 함께 보므로 바로 보이게 한다.
     @Volatile private var job: Job? = null
     @Volatile private var session: UserPostSearchSession? = null
+    /** 결과 파일 쓰기·지우기와 [session] 바꾸기를 묶는다(멈추거나 닫은 뒤 늦게 끝난 쓰기가 파일을 되살리지 않게). */
+    private val fileLock = Any()
+    @Volatile internal var restored = false
+    @Volatile private var lastSavedAt = 0L
+    private const val SAVE_GAP_MILLIS = 30_000L
     private val _state = MutableStateFlow<UserPostSearchState>(UserPostSearchState.Idle)
     val state: StateFlow<UserPostSearchState> = _state.asStateFlow()
 
@@ -81,8 +89,15 @@ object UserPostSearchRunner {
     fun start(request: UserPostSearchRequest): Boolean {
         if (validate(request) != null) return false
         cancelJob()
-        session = null
+        restored = true
+        // 새로 찾으면 앞 결과 파일은 지우고, 첫 번 찾기가 끝나면 새 결과로 쓴다.
+        synchronized(fileLock) {
+            session = null
+            ResultFiles.delete(UserPostSearchStore.FILE)
+        }
         _state.value = UserPostSearchState.Starting(request)
+        // 찾는 동안 PC가 잠들지 않게 한다(끝·중지·실패 모두 놓는다).
+        val awake = KeepAwake.hold()
         job = scope.launch {
             try {
                 val gallery = crawler.resolveGallery(request.galleryInput)
@@ -110,7 +125,7 @@ object UserPostSearchRunner {
                 ensureActive()
                 if (session == null) _state.value = UserPostSearchState.Failed(request, e.userMessage())
             }
-        }
+        }.also { it.invokeOnCompletion { awake.close() } }
         return true
     }
 
@@ -123,9 +138,10 @@ object UserPostSearchRunner {
         val activeSession = session ?: return
         if (current.loading || current.exhausted) return
         _state.value = current.copy(loading = true, error = null, lastRoundEmpty = false, untilEnd = untilEnd)
+        val awake = KeepAwake.hold()
         job = scope.launch {
             while (runRound(activeSession, keepGoing = untilEnd)) delay(UNTIL_END_ROUND_PAUSE_MILLIS)
-        }
+        }.also { it.invokeOnCompletion { awake.close() } }
     }
 
     /** 실패한 채 멈춰 있으면 같은 자리부터 한 번 다시 시도한다(예: 백그라운드에서 앱이 멈췄다가 돌아왔을 때). */
@@ -136,6 +152,7 @@ object UserPostSearchRunner {
 
     /** 찾던 것을 멈춘다. 찾은 글은 남는다. 시작 확인 중이었다면 처음으로 돌아간다. */
     fun stop() {
+        val stopped = job
         cancelJob()
         _state.update { state ->
             when (state) {
@@ -144,13 +161,62 @@ object UserPostSearchRunner {
                 else -> state
             }
         }
+        // 멈춘 자리까지 남긴다. 받던 요청이 마저 끝난 뒤에 써야 찾은 글과 다음 자리가 어긋나지 않는다.
+        val activeSession = session ?: return
+        if (_state.value is UserPostSearchState.Active) scope.launch {
+            stopped?.join()
+            save(activeSession)
+        }
     }
 
     /** 결과를 닫고 새로 찾을 수 있게 한다. 로그아웃할 때도 부른다. */
     fun clear() {
         cancelJob()
-        session = null
+        restored = true
+        synchronized(fileLock) {
+            session = null
+            ResultFiles.delete(UserPostSearchStore.FILE)
+        }
         _state.value = UserPostSearchState.Idle
+    }
+
+    /**
+     * 앱을 새로 켜 아직 아무것도 없으면 저장해 둔 결과를 멈춘 상태로 되살린다(이어서 찾기는 같은 자리부터). 처음 한 번만 본다.
+     * 결과 폴더가 정해지기 전이면 다음 부름을 기다린다. 깨진 파일은 지운다.
+     */
+    /** 아직 되살리지 않은 저장 결과가 있는지(파일을 읽지 않고 본다 — 로그아웃·업데이트 확인처럼 화면 스레드에서 부르는 곳용). */
+    fun hasUnrestoredSaved(): Boolean =
+        !restored && _state.value == UserPostSearchState.Idle && ResultFiles.exists(UserPostSearchStore.FILE)
+
+    fun restoreSaved() {
+        if (restored || ResultFiles.dir == null) return
+        synchronized(fileLock) {
+            if (restored) return
+            restored = true
+            if (_state.value != UserPostSearchState.Idle) return
+            try {
+                // 파일은 있는데 못 읽었으면(메모리 부족 등) 다음에 다시 읽는다(지우지 않는다).
+                val text = ResultFiles.read(UserPostSearchStore.FILE)
+                    ?: return run { if (ResultFiles.exists(UserPostSearchStore.FILE)) restored = false }
+                val (state, cursor) = UserPostSearchStore.decode(text) ?: return ResultFiles.delete(UserPostSearchStore.FILE)
+                session = UserPostSearchSession(crawler, state.target).apply { resume(cursor, state.posts.map(FoundPost::no)) }
+                _state.value = state
+            } catch (e: OutOfMemoryError) {
+                // 메모리가 모자라 못 푼 건 깨진 파일이 아니다: 지우지 않고, 다음에 다시 읽는다.
+                restored = false
+            }
+        }
+    }
+
+    /** 지금 결과를 파일에 쓴다. 그사이 새로 찾거나 닫았다면 쓰지 않는다. */
+    private fun save(activeSession: UserPostSearchSession) {
+        synchronized(fileLock) {
+            val state = _state.value as? UserPostSearchState.Active ?: return
+            if (session !== activeSession) return
+            // 글자로 바꾸다 실패해도(메모리 부족 등) 찾기는 계속한다(파일만 건너뜀).
+            runCatching { ResultFiles.write(UserPostSearchStore.FILE, UserPostSearchStore.encode(state, activeSession.cursor())) }
+            lastSavedAt = System.currentTimeMillis()
+        }
     }
 
     /**
@@ -176,6 +242,10 @@ object UserPostSearchRunner {
                 it.copy(loading = more, untilEnd = more, exhausted = activeSession.exhausted, progress = activeSession.progress,
                     checkedPosts = activeSession.checkedPosts, lastRoundEmpty = !more && found == 0 && !activeSession.exhausted)
             }
+            // '처음 글까지'는 글을 찾을 때마다 한 번이 끝나므로, 이어서 찾는 동안은 30초에 한 번만 쓴다.
+            // 찾은 글이 많을수록 한 번 쓰는 데 드는 메모리가 커서(5만 개면 수백 MB 할당) 5천 개마다 간격을 30초씩 늘린다.
+            val gap = SAVE_GAP_MILLIS * (1 + ((_state.value as? UserPostSearchState.Active)?.posts?.size ?: 0) / 5_000)
+            if (!more || System.currentTimeMillis() - lastSavedAt >= gap) save(activeSession)
             more
         } catch (e: CancellationException) {
             throw e
@@ -185,6 +255,7 @@ object UserPostSearchRunner {
                 it.copy(loading = false, exhausted = activeSession.exhausted, progress = activeSession.progress,
                     checkedPosts = activeSession.checkedPosts, error = e.userMessage())
             }
+            save(activeSession)
             false
         }
     }

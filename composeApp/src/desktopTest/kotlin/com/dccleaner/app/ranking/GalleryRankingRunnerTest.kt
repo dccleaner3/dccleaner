@@ -1,6 +1,7 @@
 package com.dccleaner.app.ranking
 
 import com.dccleaner.app.runtime.KeepAwake
+import com.dccleaner.app.runtime.ResultFiles
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -9,6 +10,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.File
+import java.nio.file.Files
 import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -90,6 +93,49 @@ class GalleryRankingRunnerTest {
 
     private fun awaitCommentStage() = awaitState {
         it is GalleryRankingState.Running && it.progress.stage == CrawlProgress.Stage.COMMENTS
+    }
+
+    /** 다 만들면 파일에 두고, 비어 있을 때 되살리고, 새로 만들기·취소(로그아웃)·새 시작이면 지운다. 깨진 파일은 되살리지 않고 지운다. */
+    @Test fun keepsFinishedResultInAFile() {
+        val savedDir = ResultFiles.dir
+        val dir = Files.createTempDirectory("ranking").toFile()
+        ResultFiles.dir = dir
+        try {
+            val file = File(dir, GalleryRankingStore.FILE)
+            assertTrue(GalleryRankingRunner.start(request))
+            val done = assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running })
+            assertTrue(file.isFile)
+            assertEquals(done.result.toText(extras = RankingExtra.entries),
+                GalleryRankingStore.decode(file.readText())!!.result.toText(extras = RankingExtra.entries))
+
+            // 앱이 새로 켜진 것처럼: 상태만 비우고 파일은 그대로 둔 뒤 되살린다.
+            val text = file.readText()
+            GalleryRankingRunner.reset()
+            assertFalse(file.exists(), "새로 만들기는 파일도 지운다")
+            file.writeText(text)
+            assertTrue(GalleryRankingRunner.hasSaved())
+            GalleryRankingRunner.restoreSaved()
+            val back = assertIs<GalleryRankingState.Done>(GalleryRankingRunner.state.value)
+            assertEquals(done.request, back.request)
+            assertEquals(done.result.copy(icons = emptyMap(), cover = null), back.result.copy(icons = emptyMap(), cover = null))
+
+            GalleryRankingRunner.cancel()
+            assertFalse(file.exists(), "로그아웃(취소)은 파일도 지운다")
+
+            file.writeText(text)
+            assertTrue(GalleryRankingRunner.start(request))
+            assertFalse(file.exists(), "새로 시작하면 지난 결과를 지운다")
+            awaitState { it !is GalleryRankingState.Running }
+            GalleryRankingRunner.cancel()
+
+            file.writeText(text.substring(0, text.length / 2))
+            GalleryRankingRunner.restoreSaved()
+            assertEquals(GalleryRankingState.Idle, GalleryRankingRunner.state.value)
+            assertFalse(file.exists(), "깨진 파일은 지운다")
+        } finally {
+            GalleryRankingRunner.cancel()
+            ResultFiles.dir = savedDir
+        }
     }
 
     @Test fun collectsPostsAndComments() {

@@ -27,7 +27,11 @@ class DccleanerSession(application: Application) : AndroidViewModel(application)
     private val adopted = sessionToAdopt(DcCleanerService.commentCleanerSession, Cleaner::getUserId)
     val cleaner = (adopted ?: Cleaner(CleanerLogSink { tag, message -> logManager.addLog(tag, message) })).also {
         GalleryKinds.storeFile = File(application.filesDir, "gallery_kinds.tsv")
+        // 리캡·갤창랭킹·반고닉 결과와 방명록 초안(백업 제외 폴더, PRIVACY.md).
+        com.dccleaner.app.runtime.ResultFiles.dir = File(application.noBackupFilesDir, "results")
         com.dccleaner.app.runtime.KeptPosts.storeFile = File(application.filesDir, "kept_posts.tsv")
+        // 갤로그 막힘(남은 시각·예전 속도로 돌아감)을 앱을 다시 켜도 지킨다.
+        com.dccleaner.app.runtime.GallogWork.storeFile = File(application.filesDir, "gallog_block.txt")
         CommentDccons.cleaner = it
     }
     init {

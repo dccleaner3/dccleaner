@@ -13,6 +13,12 @@ import java.net.HttpURLConnection
 import java.net.URI
 
 object ReleaseVersionChecker {
+    /** 켜 둔 앱도 창·앱으로 돌아올 때 이만큼 지났으면 다시 확인한다(GitHub 로그인 없는 한도 1시간 60번 안, 사용자 2026-12-11). */
+    const val RECHECK_MILLIS = 60 * 60 * 1000L
+
+    /** 마지막 확인([lastAt], 아직 없으면 null)에서 [RECHECK_MILLIS]가 지났는지. */
+    fun shouldRecheck(lastAt: Long?, now: Long): Boolean = lastAt == null || now - lastAt >= RECHECK_MILLIS
+
     private const val LATEST_RELEASE_URL = "https://api.github.com/repos/dccleaner3/dccleaner/releases/latest"
 
     suspend fun fetchLatestVersion(): String? = fetchLatestRelease()?.version

@@ -64,8 +64,8 @@ class MyRecapLinesTest {
     fun detailEstimate() {
         assertEquals(null, recapDurationText(recapEstimateSeconds(0, 0)))
         assertEquals("1분 안", recapDurationText(recapEstimateSeconds(10, 20)))
-        // 3,812글 + 15,204댓글 → 191 + 761 + 2쪽 × 1.3초 ≈ 1,238초 → 21분.
-        assertEquals("약 21분", recapDurationText(recapEstimateSeconds(3_812, 15_204)))
+        // 3,812글 + 15,204댓글 → 191 + 761 + 2쪽 × 1.35초(갤로그 1.3초마다 하나) ≈ 1,288초 → 22분.
+        assertEquals("약 22분", recapDurationText(recapEstimateSeconds(3_812, 15_204)))
     }
 
     @Test
@@ -284,8 +284,8 @@ class MyRecapLinesTest {
     @Test
     fun remakeAsksOnlyWhenThereIsSomethingToLose() {
         val q = quick(1, 1)
-        assertEquals("지금 결과는 사라지고 처음부터 다시 읽어요", recapRemakeWarning(MyRecapState.Done("u", q)))
-        assertEquals("지금 결과와 읽은 것까지 사라지고 처음부터 다시 읽어요",
+        assertEquals("지금 결과는 사라지고 처음 화면으로 돌아가요", recapRemakeWarning(MyRecapState.Done("u", q)))
+        assertEquals("지금 결과와 읽은 것까지 사라지고 처음 화면으로 돌아가요",
             recapRemakeWarning(MyRecapState.Loading("u", posts = true, reached = null, found = 0, quick = q)))
         // 남은 글이 없는 결과·실패·처음부터 읽는 중·처음 화면은 묻지 않는다.
         assertNull(recapRemakeWarning(MyRecapState.Done("u", buildMyRecap(emptyList(), emptyList(), from, to))))

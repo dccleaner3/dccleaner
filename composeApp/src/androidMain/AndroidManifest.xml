@@ -1,15 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
-        <!-- 갤창랭킹을 만드는 동안 앱을 내려도 멈추지 않게 붙잡는다. 권한은 앱 매니페스트에 있다. -->
+        <!-- 갤창랭킹을 만드는 동안 앱을 내려도 멈추지 않게 붙잡는다. 권한은 앱 매니페스트에 있다.
+             dataSync는 안드로이드 15+에서 하루 6시간 한도라 연간 랭킹이 끊길 수 있어 한도 없는 specialUse(일반 삭제와 같음, 사용자 2026-12-11). -->
         <service
             android:name="com.dccleaner.app.ranking.GalleryRankingService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="DC Cleaner 갤창랭킹 만들기(갤러리 글·댓글 수집)" />
+        </service>
         <!-- 내 디시 리캡을 읽는 동안 앱을 내리거나 화면이 꺼져도 멈추지 않게 붙잡는다. 갤창랭킹과 같은 종류. -->
         <service
             android:name="com.dccleaner.app.recap.MyRecapService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="DC Cleaner 내 디시 리캡(갤로그 목록 읽기)" />
+        </service>
+        <!-- 반고닉 글 찾기('처음 글까지'는 몇십 분)를 하는 동안 앱을 내려도 멈추지 않게 붙잡는다. 시간 한도 없는 specialUse. -->
+        <service
+            android:name="com.dccleaner.app.userposts.UserPostSearchService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="DC Cleaner 반고닉 글 찾기(사용자가 시작한 긴 검색)" />
+        </service>
     </application>
 </manifest>

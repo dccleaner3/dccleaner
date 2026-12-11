@@ -43,6 +43,9 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +74,7 @@ import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.ranking.GalleryRankingCrawler
 import com.dccleaner.app.ranking.KST
 import com.dccleaner.app.ranking.RankingGallery
+import com.dccleaner.app.ui.ranking.rememberRankingPlatform
 import com.dccleaner.app.ui.theme.BusyBar
 import com.dccleaner.app.ui.theme.BusyIndicator
 import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
@@ -101,7 +105,8 @@ private const val POSTS_PER_SCREEN = 200
 
 actual fun clearUserPostSearch() = UserPostSearchRunner.clear()
 
-actual fun userPostSearchWork(): SubpageWork = when (val s = UserPostSearchRunner.state.value) {
+// 앱을 다시 켠 뒤 화면을 열기 전이어도(로그아웃·업데이트 확인) 저장해 둔 결과를 센다. 화면 스레드에서 불려 파일은 읽지 않고 있는지만 본다.
+actual fun userPostSearchWork(): SubpageWork = if (UserPostSearchRunner.hasUnrestoredSaved()) SubpageWork.RESULT else when (val s = UserPostSearchRunner.state.value) {
     is UserPostSearchState.Starting -> SubpageWork.RUNNING
     is UserPostSearchState.Active -> when {
         s.loading -> SubpageWork.RUNNING
@@ -126,7 +131,18 @@ private enum class InputField { GALLERY, VALUE, NICKNAME }
 
 @Composable
 actual fun UserPostSearchContent(uiColors: UiColors, modifier: Modifier) {
+    // 큰 결과(글 수만 개)는 읽고 푸는 데 오래 걸릴 수 있어 화면 스레드 밖에서 되살린다(갤창랭킹과 같게).
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { UserPostSearchRunner.restoreSaved() } }
     val state by UserPostSearchRunner.state.collectAsState()
+    val platform = rememberRankingPlatform()
+    val searching = when (val s = state) {
+        is UserPostSearchState.Starting -> true
+        is UserPostSearchState.Active -> s.loading
+        else -> false
+    }
+    LaunchedEffect(Unit) { platform.onUserPostsShown() }
+    // 찾기가 시작될 때마다(새로 찾기·더 불러오기·다시 시도) 안드로이드는 앱을 붙잡는 서비스를 띄운다. 서비스는 멈추면 스스로 내려간다.
+    LaunchedEffect(searching) { if (searching) platform.onUserPostsStarted() }
     val lastRequest = when (val s = state) {
         is UserPostSearchState.Starting -> s.request
         is UserPostSearchState.Failed -> s.request
