@@ -3,6 +3,7 @@ package com.dccleaner.app.userposts
 import com.dccleaner.app.ranking.isConceptType
 import com.dccleaner.app.ranking.GalleryKind
 import com.dccleaner.app.ranking.GalleryRankingCrawler
+import com.dccleaner.app.runtime.GallogWork
 import com.dccleaner.app.ranking.RankingGallery
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -173,9 +174,14 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
 
     private class Fetched(val code: Int, val body: String?, val redirected: Boolean = false)
 
-    /** 취소되면 보내 놓은 요청도 바로 끊는다(기다리지 않는다). */
-    private suspend fun fetch(url: String): Fetched = suspendCancellableCoroutine { continuation ->
+    /** 갤로그 주소면 앱의 다른 갤로그 요청과 한 줄로 선다([GallogWork.gate]). */
+    private suspend fun fetch(url: String): Fetched {
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        return if (GallogWork.isGallog(request.url.host)) GallogWork.gate.pass { send(request) } else send(request)
+    }
+
+    /** 취소되면 보내 놓은 요청도 바로 끊는다(기다리지 않는다). */
+    private suspend fun send(request: Request): Fetched = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {

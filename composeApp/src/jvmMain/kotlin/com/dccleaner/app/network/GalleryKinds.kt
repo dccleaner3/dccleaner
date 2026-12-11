@@ -168,12 +168,12 @@ object GalleryKinds {
         }
     }
 
-    /** 삭제·방명록이 도는 동안은 "이어서 확인" 상태로 보여 주며 기다린다. */
+    /** 삭제·방명록·리캡이 도는 동안은 "이어서 확인" 상태로 보여 주며 기다린다(미뤄도 되는 일이라 그쪽 요청 사이에 끼지 않는다). */
     private suspend fun waitIdle() {
-        if (!GallogWork.isBusy) return
+        if (!GallogWork.isBusy && !GallogWork.isReading) return
         synchronized(this) { paused = true; publishProgress() }
         try {
-            GallogWork.awaitIdle()
+            GallogWork.awaitQuiet()
         } finally {
             synchronized(this) { paused = false; publishProgress() }
         }

@@ -29,6 +29,7 @@ import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.dccleaner.app.runtime.GallogWork
 import com.dccleaner.app.runtime.REGEX_SYNTAX
 import com.dccleaner.app.runtime.compileDeletionRegex
 import com.dccleaner.app.runtime.containsMatchWithin
@@ -445,8 +446,12 @@ class Cleaner private constructor(
         return ChronoUnit.DAYS.between(postDate, LocalDate.now(DC_ZONE_ID))
     }
 
+    /** 갤로그 요청은 어느 기능이든 한 줄로 서서 하나씩 나간다([GallogWork.gate]). */
+    private suspend fun execute(request: Request, httpClient: OkHttpClient = client): Response =
+        if (GallogWork.isGallog(request.url.host)) GallogWork.gate.pass { send(request, httpClient) } else send(request, httpClient)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun execute(request: Request, httpClient: OkHttpClient = client): Response = suspendCancellableCoroutine { continuation ->
+    private suspend fun send(request: Request, httpClient: OkHttpClient): Response = suspendCancellableCoroutine { continuation ->
         val call = httpClient.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {

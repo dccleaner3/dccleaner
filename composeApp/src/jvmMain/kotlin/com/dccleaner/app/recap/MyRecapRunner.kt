@@ -353,7 +353,8 @@ object MyRecapRunner {
             previous?.cancelAndJoin()
             val awake = AwakeHold().also { s.awake = it }
             try {
-                flow(runId, s)
+                // 읽는 동안 갤러리 종류 채우기·창으로 돌아올 때 새로고침은 쉰다(리캡 요청 사이에 끼어 느려지지 않게).
+                GallogWork.reading { flow(runId, s) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -434,7 +435,8 @@ object MyRecapRunner {
         onWait()
         s.awake?.pause()
         try {
-            busy.first { !it }
+            // 기다리는 동안은 읽지 않으니 갤러리 종류 채우기·새로고침을 막지 않는다(초고속은 몇 시간일 수 있다).
+            GallogWork.notReading { busy.first { !it } }
         } finally {
             s.awake?.resume()
         }

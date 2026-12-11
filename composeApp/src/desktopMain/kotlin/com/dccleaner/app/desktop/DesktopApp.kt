@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import com.dccleaner.app.ui.cleaner.GalleryListReload
 import com.dccleaner.app.runtime.CommentCleanerLog
+import com.dccleaner.app.runtime.GallogWork
 import com.dccleaner.app.runtime.StopTraceStore
 import com.dccleaner.app.runtime.stopTraceSupersededByFast
 import com.dccleaner.app.ui.cleaner.LocalGalleryListReload
@@ -607,10 +608,22 @@ fun DesktopDccleanerApp(
 
     // 창 밖에서 글·댓글을 썼을 수 있어 돌아오면 다시 불러온다. 요청이 셋이라 1분에 한 번만,
     // 삭제 중(끝나면 어차피 불러온다)·시작 확인 중에는 숫자와 선택을 흔들지 않게 건너뛴다.
+    // 리캡이 읽는 중이면 그 요청 사이에 끼지 않게 미뤘다가 리캡이 끝나면 한 번 불러온다.
+    var refreshAfterReading by remember { mutableStateOf(false) }
     LaunchedEffect(windowInfo.isWindowFocused) {
         if (windowInfo.isWindowFocused && loginInfo != null && !isDeleting && !showDeleteConfirmDialog &&
             System.nanoTime() - lastUserDataRefreshAt >= 60_000_000_000L
-        ) requestUserDataRefresh()
+        ) {
+            if (GallogWork.isReading) refreshAfterReading = true else requestUserDataRefresh()
+        }
+    }
+    val gallogReaders by GallogWork.readingCount.collectAsState()
+    // 미룬 새로고침은 리캡이 끝나고 삭제·시작 확인 창도 없을 때 한 번(확인 창이 떠 있는 동안 선택이 바뀌지 않게).
+    LaunchedEffect(gallogReaders == 0, isDeleting, showDeleteConfirmDialog) {
+        if (gallogReaders == 0 && refreshAfterReading && !isDeleting && !showDeleteConfirmDialog) {
+            refreshAfterReading = false
+            if (loginInfo != null) requestUserDataRefresh()
+        }
     }
 
     LaunchedEffect(userDataRefreshRequest) {

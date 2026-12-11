@@ -58,6 +58,8 @@ internal class FakeDc(val maxRequests: Int = 3_000, var route: (Request) -> Repl
         fun attach(cleaner: Cleaner, dc: FakeDc, userId: String) {
             Cleaner::class.java.getDeclaredField("client").apply { isAccessible = true }.set(cleaner, dc.client)
             Cleaner::class.java.getDeclaredField("userId").apply { isAccessible = true }.set(cleaner, userId)
+            // 갤로그 문의 0.9초를 실제로 기다리지 않게(간격은 GallogGateTest가 따로 본다).
+            com.dccleaner.app.runtime.GallogWork.gapMillis = 0
         }
 
         fun close(dc: FakeDc) {
