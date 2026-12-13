@@ -131,7 +131,9 @@ data class MyRecap(
     /** 가장 많이 쓴 날 그날 가장 많이 쓴 갤러리와 그 갤 개수(목록을 읽었을 때만). */
     val busiestDayGallery: GalleryCount? = null,
     /** 날짜별 글·댓글 수(쓴 날만, 기간 안). 잔디 카드가 쓴다. */
-    val daily: Map<LocalDate, Int> = emptyMap()
+    val daily: Map<LocalDate, Int> = emptyMap(),
+    /** 로그인 없이 넣은 갤로그로 만든 리캡이면 그 갤로그 닉네임(제목을 "나" 대신 이 이름으로). 로그인 리캡은 null. */
+    val owner: String? = null
 ) {
     /** 가장 오래 쉰 날 수. */
     val longestBreakDays: Int get() = longestBreak?.let { (a, b) -> ChronoUnit.DAYS.between(a, b).toInt() + 1 } ?: 0
@@ -168,9 +170,9 @@ fun recapBreakText(r: MyRecap): String? {
 fun recapNumberRows(r: MyRecap): List<Pair<String, String>> = if (!r.detailed) emptyList() else listOfNotNull(
     r.ratioText?.let { "글댓비" to it },
     r.mostCommentsOnOnePost.takeIf { it >= 2 }?.let { "한 글에 가장 많이 단 댓글" to "${n(it)}개" },
-    r.ownPostCommentPercent?.takeIf { r.posts > 0 }?.let { "내 글에 단 댓글" to "$it%" },
+    r.ownPostCommentPercent?.takeIf { r.posts > 0 }?.let { "${recapMyPost(r)}에 단 댓글" to "$it%" },
     recapMarksLine(r.marks)?.let { "말버릇" to it },
-    r.receivedReplies.takeIf { r.posts > 0 && it > 0 }?.let { "내 글에 달린 댓글" to "${n(it)}개" }
+    r.receivedReplies.takeIf { r.posts > 0 && it > 0 }?.let { "${recapMyPost(r)}에 달린 댓글" to "${n(it)}개" }
 ).sortedBy { recapLabelWidth(it.first) }
 
 /** 글자 폭: 한글 2, 영문·숫자·기호 1(표 이름을 좁은 순으로 세운다, 사용자 2026-12-10). */
@@ -493,7 +495,13 @@ internal fun recapType(r: MyRecap): RecapType {
 /** 유형 이름. 한 갤 유형은 갤 이름이 들어가고, 갤 이름을 가리면 "한 갤". */
 /** 유형 위 머리말 "2026년의 나는"(1월에 보는 지난해 리캡은 그해). 이미지와 같은 말. */
 @Suppress("UNUSED_PARAMETER")
-fun recapTypeHead(r: MyRecap, hideGalleries: Boolean = false): String = "${r.from.year}년의 나는"
+fun recapTypeHead(r: MyRecap, hideGalleries: Boolean = false): String = "${r.from.year}년의 ${recapWho(r)}"
+
+/** 유형 머리말의 사람: 로그인 리캡은 "나는", 로그인 없이 넣은 갤로그면 "○○님은"(사용자 2026-12-13). */
+fun recapWho(r: MyRecap): String = r.owner?.let { "${it}님은" } ?: "나는"
+
+/** 표 이름의 "내 글": 로그인 없이 넣은 갤로그면 "자기 글". */
+private fun recapMyPost(r: MyRecap) = if (r.owner != null) "자기 글" else "내 글"
 
 fun recapTypeTitle(r: MyRecap, hideGalleries: Boolean = false): String =
     if (r.type != RecapType.LOYAL) r.type.title

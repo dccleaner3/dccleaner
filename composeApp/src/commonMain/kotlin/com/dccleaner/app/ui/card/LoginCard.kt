@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.dccleaner.app.ui.dialog.keepWords
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
@@ -122,7 +123,7 @@ fun LoginCard(
             )
             Spacer(Modifier.height(8.dp))
 
-            // 한 묶음 카드 안에 줄로 나눈다(아래 "로그인 없이 쓰기"·더보기 탭 목록과 같은 모양).
+            // 한 묶음 카드 안에 줄로 나눈다(더보기 탭 목록과 같은 모양).
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = uiColors.card),
@@ -314,7 +315,7 @@ fun LoginCard(
 
         // 비밀번호를 넣는 순간의 불안을 줄인다. 초고속 삭제는 따로 동의를 받는다.
         Text(
-            "로그인할 때 아이디·비밀번호는 디시인사이드로만 보내요",
+            "아이디·비밀번호는 디시인사이드로만 보내요".keepWords(),
             modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

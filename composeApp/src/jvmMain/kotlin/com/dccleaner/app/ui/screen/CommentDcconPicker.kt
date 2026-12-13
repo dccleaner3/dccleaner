@@ -100,7 +100,7 @@ class DcconSource internal constructor(
     private val lock = Mutex()
     private val downloads = Semaphore(3)
 
-    /** 최근 내 글 [posts]개의 댓글에서 디시콘을 모은다. 글 사이는 0.1초 띄우고(사용자 2026-11-12: 직접 열 때 한 번 10개뿐이라), 삭제·방명록이 도는 동안은 기다린다. 못 받으면 null. */
+    /** 최근 내 글 [posts]개의 댓글에서 디시콘을 모은다. 간격은 댓글 목록 요청이 앱 전체에서 같이 지키고(CommentListPace), 삭제·방명록이 도는 동안은 기다린다. 못 받으면 null. */
     suspend fun recent(posts: Int, onProgress: (done: Int, total: Int) -> Unit): List<ReceivedDccon>? {
         val cleaner = CommentDccons.cleaner ?: return null
         GallogWork.awaitIdle()
@@ -124,7 +124,6 @@ class DcconSource internal constructor(
         onProgress(0, mine.size)
         var read = 0
         val comments = mine.flatMapIndexed { i, post ->
-            delay(100)
             GallogWork.awaitIdle()
             cleaner.getMonitoredPostComments(post)?.also { read++ }.orEmpty().also { onProgress(i + 1, mine.size) }
         }

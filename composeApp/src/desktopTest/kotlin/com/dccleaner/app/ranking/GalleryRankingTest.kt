@@ -11,6 +11,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 
 class GalleryRankingTest {
+    init { com.dccleaner.app.network.FakeDc.noCommentListPace() }
+
     private val gallery = RankingGallery("test", GalleryKind.MINOR, "테스트 마이너 갤러리")
     private val day = LocalDate.of(2026, 10, 17)
     private fun at(h: Int, m: Int, date: LocalDate = day) = date.atTime(h, m)

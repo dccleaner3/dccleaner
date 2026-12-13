@@ -92,15 +92,21 @@ internal class GallogListRead(
     val gallogBlocked: Boolean = false
 )
 
+/** 갤로그 첫 화면 응답(로그인 없이 만드는 리캡). [html]이 null이면 못 받은 것, [notFound]면 없는 식별코드(404). */
+internal class GallogHomeReply(val html: String?, val notFound: Boolean = false, val blocked: Boolean = false, val failure: String? = null, val gallogBlocked: Boolean = false)
+
 /** 갤로그 달력 한 달 응답. [html]이 null이면 못 받은 것, [blocked]면 403(다시 두드리지 않는다), [gallogBlocked]면 막혀 쉬는 중([GallogWork]). */
 internal class GallogCalendarReply(val html: String?, val blocked: Boolean = false, val failure: String? = null, val gallogBlocked: Boolean = false)
 
 // 실제: 끝을 넘은 쪽은 HTTP 200 + `location.replace("?p=N")` 한 줄만 온다(갤로그 목록·방명록 모두).
 private val GALLOG_PAST_END_SCRIPT = Regex("""location\.replace\(\s*["']\?p=\d+["']\s*\)""")
 
-/** 갤로그 목록 응답의 종류. 로그인 풀림·목록 구조 없는 알 수 없는 페이지(알림 스크립트 등)는 [GallogListPage.UNREADABLE]. */
-internal fun gallogListPage(doc: org.jsoup.nodes.Document, html: String): GallogListPage = when {
-    gallogLoggedOut(doc) -> GallogListPage.UNREADABLE
+/**
+ * 갤로그 목록 응답의 종류. 로그인 풀림·목록 구조 없는 알 수 없는 페이지(알림 스크립트 등)는 [GallogListPage.UNREADABLE].
+ * [guest](로그인 없이 남의 공개 갤로그를 읽을 때)면 로그인 안 된 화면도 목록으로 읽는다(비공개 표시는 부르는 쪽이 본다).
+ */
+internal fun gallogListPage(doc: org.jsoup.nodes.Document, html: String, guest: Boolean = false): GallogListPage = when {
+    !guest && gallogLoggedOut(doc) -> GallogListPage.UNREADABLE
     doc.selectFirst(".cont_listbox, .gallog_empty, div.option_sort.gallog") != null -> GallogListPage.LIST
     GALLOG_PAST_END_SCRIPT.containsMatchIn(html) -> GallogListPage.PAST_END
     else -> GallogListPage.UNREADABLE
@@ -313,6 +319,8 @@ class Cleaner private constructor(
     private val loginMutex = Mutex()
 
     private var userId: String = ""
+    /** 로그인 없이 [userId]의 갤로그를 읽는 Cleaner([asGuestOf]). 로그인 안 된 화면도 목록으로 읽는다. */
+    private var guest = false
     private val postList = ArrayDeque<String>()
     private val postUrlMap = mutableMapOf<String, String>() // postNo -> URL 매핑
     private val postDcconMap = mutableMapOf<String, Boolean>() // postNo -> DCcon 여부
@@ -442,6 +450,18 @@ class Cleaner private constructor(
     fun getPostDate(postNo: String): LocalDate? = postDateMap[postNo]
 
     override fun getUserId(): String = userId
+
+    /**
+     * 로그인 없이 [uid]의 갤로그를 읽게 한다(로그인 없이 만드는 리캡). 로그인한 적 없는 새 Cleaner에만 쓴다:
+     * 리캡이 따로 들고 있고 삭제·방명록에는 쓰지 않는다.
+     */
+    internal fun asGuestOf(uid: String): Cleaner = apply {
+        userId = uid
+        guest = true
+    }
+
+    /** 이 Cleaner와 같은 앱 로그로 쓰는, 로그인 없이 [uid]의 갤로그를 읽는 새 Cleaner(쿠키·로그인은 나누지 않는다). */
+    internal fun newGuest(uid: String): Cleaner = Cleaner(logSink, debugLogger).asGuestOf(uid)
 
     override fun getPostAgeDays(postNo: String): Long? {
         val postDate = getPostDate(postNo) ?: return null
@@ -1012,10 +1032,13 @@ class Cleaner private constructor(
             }
             val doc = Jsoup.parse(html)
             val privateMark = gallogShowsPrivate(doc)
+            // 로그인 없이 보면 비공개 갤로그는 "게시물이 없습니다."로 온다: 빈 목록이 아니라 읽을 수 없는 것으로(다시 받아도 같다).
+            if (guest && privateMark) return@withContext GallogListRead(PostListResult.Failed, "비공개", privateGallog = true, loggedOut = true)
 
-            when (gallogListPage(doc, html)) {
+            when (gallogListPage(doc, html, guest)) {
                 // 로그인 풀림·알 수 없는 페이지를 빈 목록으로 보면 "0개 지움, 완료"가 된다.
-                GallogListPage.UNREADABLE -> return@withContext if (gallogLoggedOut(doc)) {
+                // 손님은 늘 로그인 안 된 화면이라 이상한 페이지를 "로그인 풀림"으로 보지 않는다(다시 받기로).
+                GallogListPage.UNREADABLE -> return@withContext if (!guest && gallogLoggedOut(doc)) {
                     GallogListRead(PostListResult.Failed, "로그인 풀림", privateMark, loggedOut = true)
                 } else GallogListRead(PostListResult.Failed, if (html.isBlank()) "빈 응답" else "읽을 수 없는 페이지", privateMark)
                 // 끝을 넘은 쪽 = 그 갤러리의 끝. 스크립트에 갤러리 번호가 없어도 다른 갤러리 응답이 아니다.
@@ -1122,6 +1145,26 @@ class Cleaner private constructor(
         }
     }
 
+    /** 갤로그 첫 화면(로그인 없이 만드는 리캡: 닉네임·비공개 칸 확인). 받으면 달력에 쓰는 ci_c 쿠키도 생긴다. */
+    internal suspend fun gallogHome(): GallogHomeReply = withContext(Dispatchers.IO) {
+        try {
+            execute(buildRequest("$GALLOG_URL/$userId")).use { response ->
+                when {
+                    response.code == 404 -> GallogHomeReply(null, notFound = true, failure = "404")
+                    response.code == 403 -> GallogHomeReply(null, blocked = true, failure = "403")
+                    !response.isSuccessful -> GallogHomeReply(null, failure = "HTTP ${response.code}")
+                    else -> GallogHomeReply(response.body.string())
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GallogBlockedException) {
+            GallogHomeReply(null, failure = "갤로그 막힘", gallogBlocked = true)
+        } catch (e: Exception) {
+            GallogHomeReply(null, failure = "통신 오류 ${e.javaClass.simpleName}")
+        }
+    }
+
     /** 앱 로그에 한 줄(개인 정보 없이 쓸 것). 리캡처럼 Cleaner 밖에서 도는 일이 쓴다. */
     internal suspend fun appLog(tag: String, message: String) {
         logSink?.addLog(tag, message)
@@ -1182,8 +1225,8 @@ class Cleaner private constructor(
                 var pageCount = 1
                 while (page <= pageCount) {
                     currentCoroutineContext().ensureActive()
-                    // 댓글이 많은 글(디시콘 고르기가 보는 지난 글 등)은 쪽마다 간격을 둔다.
-                    if (page > 1) delay(PAGE_REQUEST_DELAY)
+                    // 간격은 앱 전체가 같이 지키는 속도로(갤창랭킹과 겹쳐도 합쳐서 센다).
+                    CommentListPace.shared.await()
                     val body = FormBody.Builder()
                         .add("id", post.galleryId)
                         .add("no", post.postNo)
@@ -1203,8 +1246,12 @@ class Cleaner private constructor(
                         .build()
                     execute(buildRequest("$GALL_BASE_URL/board/comment/", headers, body)).use { response ->
                         if (!response.isSuccessful) return@withContext null
-                        val parsed = parseMonitoredCommentPage(response.body.string())
+                        val text = response.body.string()
+                        // 200·빈 본문 = 디시가 막음: 앱 전체가 잠시 쉰다(이번 확인은 실패로).
+                        if (text.isBlank()) CommentListPace.shared.blocked()
+                        val parsed = parseMonitoredCommentPage(text)
                             ?: return@withContext null
+                        CommentListPace.shared.cleared()
                         if (page == 1) {
                             pageCount = maxOf(1, (parsed.totalCount + 99) / 100)
                         }

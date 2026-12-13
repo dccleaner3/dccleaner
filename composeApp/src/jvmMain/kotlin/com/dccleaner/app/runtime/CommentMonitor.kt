@@ -1,5 +1,6 @@
 package com.dccleaner.app.runtime
 
+import com.dccleaner.app.network.CommentListPace
 import com.dccleaner.app.network.COMMENT_CLEANER_DCCON_PREFIX
 import com.dccleaner.app.network.COMMENT_CLEANER_IP_PREFIX
 import com.dccleaner.app.network.COMMENT_CLEANER_NICK_PREFIX
@@ -370,21 +371,24 @@ private suspend fun watchComments(
         }
         val tally = CheckTally()
         val listed = firstPage.mapTo(HashSet()) { it.key }
-        // 새 글을 몰아 썼을 때 디시에 요청이 몰리지 않게 글 사이를 띄운다.
-        watchedPosts.values.forEachIndexed { index, watched ->
-            if (index > 0) delay(Cleaner.POST_REQUEST_DELAY)
+        // 글 사이 간격은 댓글 목록 요청이 앱 전체에서 같이 지킨다(CommentListPace).
+        var lastDeleteAt: Long? = null
+        for (watched in watchedPosts.values.toList()) {
             val comments = config.cleaner.getMonitoredPostComments(watched.post)
             if (comments == null) {
+                // 디시가 댓글 목록을 막았으면(앱 전체가 쉬는 중) 이번 회차는 여기서 멈춘다: 글마다 1분씩 기다리지 않고, 실패로도 세지 않는다.
+                if (CommentListPace.shared.paused()) break
                 if (watched.post.key in listed) tally.fetches++
-                return@forEachIndexed
+                continue
             }
             tally.fetches++
             tally.fetchesOk++
             comments.filter { it.id !in watched.deletedCommentIds }
                 .mapNotNull { comment -> rules.match(comment, config.myUserId)?.let { comment to it } }
-                .forEachIndexed { i, (comment, match) ->
-                    // 한 글에서 여러 개를 지울 때 삭제 요청 사이를 띄운다(사용자 2026-11-12: 1초).
-                    if (i > 0) delay(1_000L)
+                .forEach { (comment, match) ->
+                    // 삭제 요청 사이는 다른 글끼리도 1초 띄운다(사용자 2026-11-12: 1초).
+                    lastDeleteAt?.let { (it + 1_000L - System.nanoTime() / 1_000_000).takeIf { w -> w > 0 }?.let { w -> delay(w) } }
+                    lastDeleteAt = System.nanoTime() / 1_000_000
                     if (config.cleaner.deleteMonitoredPostComment(watched.post, comment.id)) {
                         watched.deletedCommentIds += comment.id
                         tally.deletes++

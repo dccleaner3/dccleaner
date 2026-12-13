@@ -25,6 +25,8 @@ import kotlin.test.assertTrue
 
 /** 디시 서버만 가짜로 두고 갤창랭킹을 처음부터 끝까지 만든다. 글 2개(각 댓글 3개), 댓글은 [commentGate]가 열릴 때까지 답하지 않는다. */
 class GalleryRankingRunnerTest {
+    init { com.dccleaner.app.network.FakeDc.noCommentListPace() }
+
     private val day = LocalDate.of(2026, 10, 17)
     private val request = GalleryRankingRequest("https://gall.dcinside.com/mgallery/board/lists/?id=test", RankingPeriod.DAY, day..day)
     private var commentGate = CountDownLatch(0)
@@ -303,7 +305,8 @@ class GalleryRankingRunnerTest {
                 }
             }
         }.build()
-        GalleryRankingRunner.crawler = GalleryRankingCrawler(failing)
+        // 실제로는 몇 분 기다린다. 시험은 5초만에 그만두게 한다.
+        GalleryRankingRunner.crawler = GalleryRankingCrawler(failing, listGiveUpMillis = 5_000)
         try {
             val begun = System.currentTimeMillis()
             assertTrue(GalleryRankingRunner.start(request))

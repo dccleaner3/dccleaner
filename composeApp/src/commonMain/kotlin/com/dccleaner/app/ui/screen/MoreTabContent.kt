@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -211,24 +216,67 @@ private fun MoreRow(
     }
 }
 
-/** 로그인 화면 아래 "로그인 없이 쓰기" 묶음. 로그인·쿠키를 쓰지 않는 더보기 화면([NO_LOGIN_SUBPAGES])을 연다. */
+/**
+ * 로그인 화면 아래 "로그인 없이 쓰기" 묶음. 로그인·쿠키를 쓰지 않는 더보기 화면([NO_LOGIN_SUBPAGES])을 연다.
+ * 로그인 폼이 주인공이라 설명 없는 짧은 타일로 두고, 리캡 기간엔 리캡만 한 줄 전체로 파랗게 세운다(시안 6개 채점 1등을 다듬음, 2026-12-13).
+ */
 @Composable
 internal fun NoLoginToolsSection(
     uiColors: UiColors,
     rankingStatus: String?,
     onOpenRanking: () -> Unit,
     userPostsStatus: String?,
-    onOpenUserPosts: () -> Unit
+    onOpenUserPosts: () -> Unit,
+    recapStatus: String? = null,
+    /** 리캡 기간(12월 1일~1월 10일)이나 만드는 중일 때만. null이면 타일을 숨긴다. */
+    onOpenRecap: (() -> Unit)? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionLabel("로그인 없이 쓰기", uiColors)
-        MoreCard(uiColors) {
-            // 로그인 버튼이 주인공이라 아이콘은 회색으로 낮춘다(더보기 탭은 색 그대로).
-            MoreRow(uiColors, Icons.Outlined.Leaderboard, uiColors.textSecondary, "갤창랭킹",
-                "갤러리 활동 순위를 만들어요", badge = rankingStatus, onClick = onOpenRanking)
-            RowDivider(uiColors)
-            MoreRow(uiColors, Icons.Outlined.PersonSearch, uiColors.textSecondary, "반고닉 글 찾기",
-                "한 사람이 갤러리에 쓴 글을 모아요", badge = userPostsStatus, onClick = onOpenUserPosts)
+        if (onOpenRecap != null) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) { NoLoginTile(uiColors, Icons.Outlined.AutoAwesome, "내 디시 리캡", recapStatus, strong = true, onOpenRecap) }
+        val ranking: @Composable RowScope.() -> Unit =
+            { NoLoginTile(uiColors, Icons.Outlined.Leaderboard, "갤창랭킹", rankingStatus, strong = false, onOpenRanking) }
+        val userPosts: @Composable RowScope.() -> Unit =
+            { NoLoginTile(uiColors, Icons.Outlined.PersonSearch, "반고닉 글 찾기", userPostsStatus, strong = false, onOpenUserPosts) }
+        if (LocalDensity.current.fontScale > 1.15f) {
+            // 큰 글씨에선 반 칸에 "반고닉 글 / 찾기"가 두 줄로 꺾여 한 줄씩 쌓는다.
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) { ranking() }
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) { userPosts() }
+        } else {
+            // 두 타일 높이를 맞춘다(한쪽에만 "만드는 중"이 붙어도 가지런하게).
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ranking()
+                userPosts()
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.NoLoginTile(uiColors: UiColors, icon: ImageVector, title: String, badge: String?, strong: Boolean, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = if (strong) uiColors.primary.copy(alpha = 0.1f) else uiColors.card),
+        shape = RoundedCornerShape(16.dp),
+        // 어두운 테마에서 연한 파랑 바탕이 다른 타일과 잘 구분되지 않아 테두리를 더한다.
+        border = if (strong) androidx.compose.foundation.BorderStroke(1.dp, uiColors.primary.copy(alpha = 0.35f)) else null,
+        modifier = Modifier.weight(1f).fillMaxHeight()
+    ) {
+        Row(Modifier.fillMaxSize().heightIn(min = 56.dp).padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            // 로그인 버튼이 주인공이라 리캡(기간 한정) 말고는 회색 작은 아이콘으로 낮춘다(반 칸에서 이름이 한 줄에 들게).
+            if (strong) IconBadge(icon, uiColors.primary)
+            else Icon(icon, contentDescription = null, tint = uiColors.textSecondary, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(if (strong) 10.dp else 8.dp))
+            Column(Modifier.weight(1f)) {
+                // 단어 중간에서 끊기지 않게(큰 글씨면 "반고닉 글 / 찾기"처럼 띄어쓰기에서 꺾인다).
+                Text(title.keepWords(), style = if (strong) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (strong) uiColors.primary else Color.Unspecified)
+                if (badge != null) Text(badge, style = MaterialTheme.typography.labelSmall, color = uiColors.primary,
+                    fontWeight = FontWeight.SemiBold)
+            }
+            if (strong) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = uiColors.primary)
         }
     }
 }

@@ -27,10 +27,28 @@ private const val RECAP_FILE_VERSION = 1
  * 숫자·갤 이름·자주 쓴 말·디시콘 그림만 쓰고, 읽어 온 글·댓글 목록과 읽던 위치는 쓰지 않는다.
  */
 internal object MyRecapStore {
+    /**
+     * 로그인 없이 만든 리캡은 이 파일 하나에만(사용자 2026-12-13). 식별코드에 없는 글자(-)를 넣어 계정 파일과 겹치지 않고,
+     * "recap_"로 시작해 로그아웃 때 [deleteAll]에 같이 지워진다.
+     */
+    private val GUEST = ResultFiles.forAccount("recap", "-guest")
+
+    /** [recap]의 [MyRecap.owner]가 있으면(로그인 없이 만든 것) 손님 파일로, 아니면 계정 파일로. */
     fun save(userId: String, recap: MyRecap, images: Map<String, ByteArray>) {
         // 글자로 바꾸다 실패해도(메모리 부족 등) 다 만든 리캡은 화면에 그대로 둔다(파일만 건너뜀).
-        if (userId.isNotBlank()) runCatching { ResultFiles.write(ResultFiles.forAccount("recap", userId), encodeRecap(userId, recap, images)) }
+        if (userId.isNotBlank()) runCatching {
+            ResultFiles.write(if (recap.owner != null) GUEST else ResultFiles.forAccount("recap", userId), encodeRecap(userId, recap, images))
+        }
     }
+
+    /** 로그인 없이 만든 리캡. 없거나 깨졌으면 null(깨졌으면 지운다). */
+    fun loadGuest(): SavedRecap? {
+        val text = ResultFiles.read(GUEST) ?: return null
+        val decoded = try { decodeRecap(text) } catch (e: OutOfMemoryError) { return null }
+        return decoded?.takeIf { it.recap.owner != null } ?: run { ResultFiles.delete(GUEST); null }
+    }
+
+    fun deleteGuest() = ResultFiles.delete(GUEST)
 
     /** 이 계정의 저장된 리캡. 없으면 null, 깨졌거나 남의 것이면 지우고 null. */
     fun load(userId: String): SavedRecap? {
@@ -73,7 +91,8 @@ internal fun encodeRecap(userId: String, r: MyRecap, images: Map<String, ByteArr
     "repeatedComment" to (r.repeatedComment?.let { counted(listOf(it)).first() } ?: JsonNull),
     "marks" to ints(listOf(r.marks.cries, r.marks.questions, r.marks.exclaims)),
     "busiestDayGallery" to (r.busiestDayGallery?.let(::galleryJson) ?: JsonNull),
-    "daily" to JsonObject(r.daily.entries.associate { it.key.toString() to num(it.value) })
+    "daily" to JsonObject(r.daily.entries.associate { it.key.toString() to num(it.value) }),
+    "owner" to str(r.owner)
 )).toString()
 
 /** 파일 글자 → 리캡. 판이 다르거나 하나라도 못 읽으면 null(깨진 파일). */
@@ -104,7 +123,8 @@ internal fun decodeRecap(text: String): SavedRecap? = runCatching {
         repeatedComment = o.obj("repeatedComment")?.jsonArray?.let { it[0].jsonPrimitive.content to it[1].jsonPrimitive.int },
         marks = RecapMarks(marks[0], marks[1], marks[2]),
         busiestDayGallery = o.obj("busiestDayGallery")?.jsonObject?.let(::gallery),
-        daily = o.getValue("daily").jsonObject.entries.associate { LocalDate.parse(it.key) to it.value.jsonPrimitive.int }
+        daily = o.getValue("daily").jsonObject.entries.associate { LocalDate.parse(it.key) to it.value.jsonPrimitive.int },
+        owner = o.str("owner")
     )
     SavedRecap(o.str("user")!!, recap, images)
 }.onFailure { if (it is OutOfMemoryError) throw it }.getOrNull()

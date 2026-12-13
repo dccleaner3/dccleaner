@@ -64,6 +64,12 @@ internal class FakeDc(val maxRequests: Int = 3_000, var route: (Request) -> Repl
             com.dccleaner.app.runtime.GallogWork.slowStartGapMillis = 0
             com.dccleaner.app.runtime.GallogWork.blockMillis = com.dccleaner.app.runtime.GallogWork.BLOCK_MILLIS
             com.dccleaner.app.runtime.GallogWork.resetForTest()
+            noCommentListPace()
+        }
+
+        /** 댓글 목록 1초 7개를 실제로 기다리지 않게(간격은 CommentListPaceTest가 따로 본다). */
+        fun noCommentListPace() {
+            CommentListPace.shared = CommentListPace(gapMillis = 0, pauseMillis = 0)
         }
 
         fun close(dc: FakeDc) {

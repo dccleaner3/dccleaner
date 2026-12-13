@@ -18,7 +18,11 @@ expect fun MyRecapContent(
     accountCounts: Pair<Int, Int>,
     onLogout: () -> Unit,
     fitHeight: Dp = Dp.Unspecified,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** 로그인 전: 갤로그 주소·식별코드를 넣어 그 공개 갤로그로 만든다. */
+    guest: Boolean = false,
+    /** 로그인 전 "로그인하고 만들기": 로그인 화면으로 가고, 그 길로 로그인하면 리캡으로 돌아온다. */
+    onLogin: () -> Unit = {}
 )
 
 /** 로그아웃하면 만들던 것과 결과를 지운다. */

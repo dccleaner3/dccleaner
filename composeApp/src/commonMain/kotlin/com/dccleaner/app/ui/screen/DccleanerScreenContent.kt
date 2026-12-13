@@ -507,8 +507,14 @@ fun DccleanerScreenContent(
     // 리캡은 직접 로그아웃할 때만 지운다(각 플랫폼의 로그아웃 처리). 로그인이 저절로 풀렸을 때는 남겨 두고,
     // 다시 들어온 계정이 다를 때만 지운다(2026-12-09: 세션 만료에 다 만든 리캡이 사라지던 것).
     // 아이디가 바뀔 때마다 본다(로그인 정보가 비지 않고 계정이 바뀌는 경우까지).
+    // 로그인했다가 풀린 순간(로그아웃·세션 만료)을 알려고 앞 아이디를 기억한다.
+    val lastUserId = remember { arrayOfNulls<String>(1) }
     LaunchedEffect(state.loginInfo?.userId) {
+        val wasLoggedIn = lastUserId[0] != null
+        lastUserId[0] = state.loginInfo?.userId
         if (state.loginInfo == null) {
+            // 리캡을 보다가 로그인이 풀리면 로그인 없이 만드는 입력 화면이 아니라 로그인 화면으로(자기 리캡은 다시 로그인하면 이어진다).
+            if (wasLoggedIn && state.selectedTab == RECAP_TAB) actions.onTabChange(0)
             subpageStateHolder.removeState(RANKING_TAB)
             subpageStateHolder.removeState(USER_POSTS_TAB)
             subpageStateHolder.removeState(RECAP_TAB)
@@ -517,6 +523,12 @@ fun DccleanerScreenContent(
             // 로그인 화면의 펼친 입력 칸은 로그인 전 갤창랭킹·반고닉을 다녀와도 남기고, 로그인하면 버린다(다음 로그아웃은 처음 모습).
             subpageStateHolder.removeState(LOGIN_SCREEN_KEY)
         }
+    }
+    // 리캡 "로그인하고 만들기"로 로그인 화면에 왔으면 그 길로 로그인했을 때 리캡을 연다. 로그인 화면을 떠나면(뒤로·다른 타일) 지운다.
+    LaunchedEffect(state.loginInfo != null, state.selectedTab) {
+        val (keep, open) = recapLoginReturnStep(RecapLoginReturn.pending, state.loginInfo != null, state.selectedTab)
+        RecapLoginReturn.pending = keep
+        open?.let(actions.onTabChange)
     }
     val uriHandler = LocalUriHandler.current
     var remoteBanner by remember { mutableStateOf<RemoteBannerConfig?>(null) }
@@ -1096,7 +1108,10 @@ fun DccleanerScreenContent(
                         rankingStatus = galleryRankingBadge(),
                         onOpenRanking = { actions.onTabChange(RANKING_TAB) },
                         userPostsStatus = userPostSearchBadge(),
-                        onOpenUserPosts = { actions.onTabChange(USER_POSTS_TAB) }
+                        onOpenUserPosts = { actions.onTabChange(USER_POSTS_TAB) },
+                        recapStatus = myRecapBadge(),
+                        // 리캡에서 로그인하러 왔으면 리캡 타일은 위 뒤로 가기와 같은 곳이라 뺀다.
+                        onOpenRecap = if (myRecapVisible() && !RecapLoginReturn.pending) ({ actions.onTabChange(RECAP_TAB) }) else null
                     )
                     Spacer(Modifier.height(8.dp))
                     // 로그인 전에는 더보기 탭이 없으므로 사용법·처리방침은 여기서만 열 수 있다.
@@ -1398,7 +1413,13 @@ fun DccleanerScreenContent(
                                     uiColors = state.uiColors,
                                     nickname = state.loginInfo?.nickname.orEmpty(),
                                     accountCounts = accountCounts,
-                                    onLogout = requestLogout
+                                    onLogout = requestLogout,
+                                    // 로그인 전이면 갤로그 주소를 넣어 만든다(사용자 2026-12-13).
+                                    guest = state.loginInfo == null,
+                                    onLogin = {
+                                        RecapLoginReturn.pending = true
+                                        actions.onTabChange(0)
+                                    }
                                 )
                             }
                         }
@@ -1759,13 +1780,17 @@ private fun HeaderCard(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (back != null) IconButton(onClick = { actions.onTabChange(back) }) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = if (back == MORE_TAB) "더보기로 돌아가기" else "로그인 화면으로 돌아가기")
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = when (back) {
+                MORE_TAB -> "더보기로 돌아가기"
+                RECAP_TAB -> "리캡으로 돌아가기"
+                else -> "로그인 화면으로 돌아가기"
+            })
         }
         Text(
             when {
                 state.deleteBlocksScreen -> "삭제 작업"
-                shown == null -> "디시클리너"
+                // 리캡에서 로그인하러 왔으면 그 길 안에 있다는 걸 제목으로(로그인하면 리캡으로 간다).
+                shown == null -> if (RecapLoginReturn.pending) "내 디시 리캡" else "디시클리너"
                 else -> listOf("클리너", "방명록", "댓글 자동 정리", "충전", "더보기", "갤창랭킹", "반고닉 글 찾기", "내 디시 리캡")[shown]
             },
             modifier = Modifier.weight(1f),
@@ -1801,7 +1826,7 @@ private const val LOGIN_SCREEN_KEY = "login"
 /** 더보기 안의 화면. 뒤로 가면 더보기로 돌아간다. */
 val MORE_SUBPAGES = setOf(GUESTBOOK_TAB, COMMENT_CLEANER_TAB, RANKING_TAB, USER_POSTS_TAB, RECAP_TAB)
 /** 로그인·쿠키를 쓰지 않아 로그인 전에도 여는 화면. 로그인 화면의 "로그인 없이 쓰기"에서 연다. */
-val NO_LOGIN_SUBPAGES = setOf(RANKING_TAB, USER_POSTS_TAB)
+val NO_LOGIN_SUBPAGES = setOf(RANKING_TAB, USER_POSTS_TAB, RECAP_TAB)
 
 /**
  * 지금 보이는 탭 화면. null이면 탭 대신 로그인 화면이나 "삭제 작업" 화면([deleteBlocksScreen])이 보인다.
@@ -1813,15 +1838,37 @@ fun visibleTab(loggedIn: Boolean, deleteBlocksScreen: Boolean, tab: Int): Int? =
     else -> null
 }
 
-/** 뒤로 가기(화살표·안드로이드 뒤로·Esc)가 갈 탭. 더보기 안 화면은 더보기로, 로그인 전 화면은 로그인 화면(클리너 탭 값)으로. null이면 뒤로 갈 곳이 없다. */
-fun backTab(loggedIn: Boolean, deleteBlocksScreen: Boolean, tab: Int): Int? = when {
+/**
+ * 뒤로 가기(화살표·안드로이드 뒤로·Esc)가 갈 탭. 더보기 안 화면은 더보기로, 로그인 전 화면은 로그인 화면(클리너 탭 값)으로. null이면 뒤로 갈 곳이 없다.
+ * [recapReturn]([RecapLoginReturn])이면 리캡에서 로그인하러 온 로그인 화면이라 리캡으로 돌아간다.
+ */
+fun backTab(loggedIn: Boolean, deleteBlocksScreen: Boolean, tab: Int, recapReturn: Boolean = false): Int? = when {
+    recapReturn && !loggedIn && !deleteBlocksScreen && tab == 0 -> RECAP_TAB
     visibleTab(loggedIn, deleteBlocksScreen, tab) !in MORE_SUBPAGES -> null
     loggedIn -> MORE_TAB
     else -> 0
 }
 
 val DccleanerScreenState.shownTab: Int? get() = visibleTab(loginInfo != null, deleteBlocksScreen, selectedTab)
-val DccleanerScreenState.backTab: Int? get() = backTab(loginInfo != null, deleteBlocksScreen, selectedTab)
+val DccleanerScreenState.backTab: Int? get() = backTab(loginInfo != null, deleteBlocksScreen, selectedTab, RecapLoginReturn.pending)
+
+/**
+ * 리캡 "로그인하고 만들기"로 로그인 화면에 왔다(사용자 2026-12-13). 그 길로 로그인하면 클리너 대신 리캡을 연다.
+ * 화면 상태가 아니라 여기 두는 건 안드로이드·PC의 뒤로 가기([backTab])도 같이 읽어서다.
+ */
+object RecapLoginReturn {
+    var pending by mutableStateOf(false)
+}
+
+/**
+ * [RecapLoginReturn] 다음 값과 지금 열 탭(null이면 그대로). 로그인하면 리캡을 열고 지운다.
+ * 로그인 화면(탭 값 0)을 떠나면(뒤로·다른 타일·알림) 지워, 다음에 평범하게 로그인했을 때 리캡으로 가지 않는다.
+ */
+fun recapLoginReturnStep(pending: Boolean, loggedIn: Boolean, tab: Int): Pair<Boolean, Int?> = when {
+    !pending -> false to null
+    loggedIn -> false to RECAP_TAB
+    else -> (tab == 0) to null
+}
 private val MORE_TABS = MORE_SUBPAGES + MORE_TAB
 
 @Composable

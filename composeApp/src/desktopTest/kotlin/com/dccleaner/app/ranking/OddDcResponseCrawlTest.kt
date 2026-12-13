@@ -1,11 +1,15 @@
 package com.dccleaner.app.ranking
 
+import com.dccleaner.app.network.CommentListPace
 import com.dccleaner.app.network.FakeDc
 import com.dccleaner.app.userposts.UserPostSearchCrawler
 import com.dccleaner.app.userposts.UserPostSearchException
 import com.dccleaner.app.userposts.UserPostSearchSession
 import com.dccleaner.app.userposts.UserPostTarget
 import com.dccleaner.app.userposts.UserPostTargetKind
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.time.LocalDate
@@ -24,6 +28,8 @@ import kotlin.test.assertTrue
  * 댓글 API(POST)와 알림 스크립트 페이지는 실제로 받아 보지 않았다(모양은 코드·기존 시험에서).
  */
 class OddDcResponseCrawlTest {
+    init { com.dccleaner.app.network.FakeDc.noCommentListPace() }
+
     private val time = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
     private class Row(val no: Long, val nick: String, val uid: String, val ip: String, val at: LocalDateTime, val comments: Int = 0)
@@ -71,7 +77,8 @@ class OddDcResponseCrawlTest {
     }
 
     private fun collect(dc: FakeDc): Int = runBlocking {
-        val crawler = GalleryRankingCrawler(dc.client)
+        // 막힘에서 1분씩 쉬지 않게(쉬는 시간은 blockedListWaitsLongerAndShowsTheBlock이 따로 본다).
+        val crawler = GalleryRankingCrawler(dc.client, listBlockRetryMillis = 100)
         val today = LocalDate.now(KST)
         var posts = 0
         try {
@@ -80,6 +87,70 @@ class OddDcResponseCrawlTest {
             }
         } finally { FakeDc.close(dc) }
         posts
+    }
+
+    /** 디시가 글 목록을 막아 빈 본문(200·0바이트)을 주면 갤 끝으로 보고 조용히 끝내지 않고, 풀릴 때까지 기다렸다 이어 읽는다. */
+    @Test fun blankListPageIsABlockNotTheEnd() {
+        var blanks = 2
+        val dc = rankingDc { page -> if (page == 2 && blanks > 0) { blanks--; FakeDc.ok("") } else null }
+        assertEquals(250, collect(dc), "막힌 쪽을 끝으로 봄")
+        assertEquals(0, blanks)
+    }
+
+    /** 막혔으면 더 긴 한도까지 기다리고 그동안 막힘을 알리며, 그만둔 뒤엔 알림이 꺼진다. */
+    @Test fun blockedListWaitsLongerAndShowsTheBlock(): Unit = runBlocking {
+        val dc = rankingDc { page -> if (page == 2) FakeDc.ok("") else null }
+        val crawler = GalleryRankingCrawler(dc.client, listGiveUpMillis = 500, listBlockGiveUpMillis = 2_500, listBlockRetryMillis = 300)
+        val today = LocalDate.now(KST)
+        var seenBlocked = false
+        val started = System.nanoTime()
+        try {
+            coroutineScope {
+                val watch = launch { while (true) { if (GalleryRankingCrawler.listBlockedMillis() != null) seenBlocked = true; delay(50) } }
+                assertFailsWith<GalleryRankingException> {
+                    withTimeout(30_000) {
+                        crawler.collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"), today.minusDays(3)..today, CommentTargets(), {}, {})
+                    }
+                }
+                watch.cancel()
+            }
+        } finally { FakeDc.close(dc) }
+        assertTrue((System.nanoTime() - started) / 1_000_000 >= 2_500, "막혔는데 짧은 한도로 그만둠")
+        assertTrue(seenBlocked, "막힌 동안 안내 신호가 없음")
+        assertEquals(null, GalleryRankingCrawler.listBlockedMillis())
+    }
+
+    /** 기간 시작에 닿으면 같이 보낸 뒷쪽이 막혀 있어도 기다리지 않고 끝낸다. */
+    @Test fun reachingTheStartDoesNotWaitForBlockedLaterPages(): Unit = runBlocking {
+        // 글은 10분 간격이라 오늘 0시는 늘 1~2쪽 안이다. 3쪽은 계속 막혀 있다.
+        val dc = rankingDc { page -> if (page == 3) FakeDc.ok("") else null }
+        val today = LocalDate.now(KST)
+        var posts = 0
+        val started = System.nanoTime()
+        try {
+            withTimeout(20_000) {
+                GalleryRankingCrawler(dc.client).collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"), today..today, CommentTargets(), { posts++ }, {})
+            }
+        } finally { FakeDc.close(dc) }
+        assertTrue(posts > 0)
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000, "막힌 뒷쪽을 기다림")
+        assertEquals(null, GalleryRankingCrawler.listBlockedMillis())
+    }
+
+    /** 글 목록을 계속 못 받으면 몇 초가 아니라 정한 시간만큼 기다린 뒤 그만둔다. */
+    @Test fun listFailureWaitsBeforeGivingUp(): Unit = runBlocking {
+        val dc = rankingDc { page -> if (page == 2) FakeDc.Reply(503, "") else null }
+        val crawler = GalleryRankingCrawler(dc.client, listGiveUpMillis = 4_000)
+        val today = LocalDate.now(KST)
+        val started = System.nanoTime()
+        try {
+            assertFailsWith<GalleryRankingException> {
+                withTimeout(30_000) {
+                    crawler.collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"), today.minusDays(3)..today, CommentTargets(), {}, {})
+                }
+            }
+        } finally { FakeDc.close(dc) }
+        assertTrue((System.nanoTime() - started) / 1_000_000 >= 4_000, "정한 시간 전에 그만둠")
     }
 
     /**
@@ -222,6 +293,102 @@ class OddDcResponseCrawlTest {
             }
         } finally { FakeDc.close(dc); FakeDc.close(base) }
         assertEquals(1, comments, "JSON이 아닌 200 응답을 '댓글 0개'로 받아들임(다시 받지 않음)")
+    }
+
+    /** 디시가 막으면(200·빈 본문) 3번 만에 그 댓글 쪽을 버리지 않고, 다 같이 쉰 뒤 다시 받는다(사용자 2026-12-13). */
+    @Test fun blockedCommentPageIsWaitedOutNotDropped(): Unit = runBlocking {
+        var blanks = 5
+        val base = rankingDc()
+        val dc = FakeDc { request ->
+            if (request.url.encodedPath == "/board/comment/" && blanks > 0) { blanks--; FakeDc.ok("") }
+            else base.route(request)
+        }
+        val crawler = GalleryRankingCrawler(dc.client, CommentListPace(gapMillis = 0, pauseMillis = 40))
+        val targets = CommentTargets().apply { add(1250, 1); close(1) }
+        var comments = 0
+        val started = System.nanoTime()
+        try {
+            withTimeout(20_000) {
+                crawler.collectComments(RankingGallery("g", GalleryKind.MAJOR, "테스트"), targets, { _, _ -> comments++ }, {})
+            }
+        } finally { FakeDc.close(dc); FakeDc.close(base) }
+        assertEquals(0, blanks)
+        assertEquals(1, comments, "막힌 댓글 쪽을 버림")
+        assertTrue((System.nanoTime() - started) / 1_000_000 >= 5 * 40, "막힐 때마다 쉬지 않고 바로 다시 보냄")
+    }
+
+    /** 와이파이가 끊기거나(통신 실패) 디시가 503을 주면 그 댓글 쪽을 버리지 않고 풀릴 때까지 쉬며 다시 받는다(예전엔 3번 만에 버렸다). */
+    @Test fun commentPageSurvivesShortOutages(): Unit = runBlocking {
+        var offline = 2
+        var failures = 2
+        val base = rankingDc()
+        val dc = FakeDc { request ->
+            when {
+                request.url.encodedPath != "/board/comment/" -> base.route(request)
+                offline > 0 -> { offline--; throw java.io.IOException("끊김") }
+                failures > 0 -> { failures--; FakeDc.Reply(503, "") }
+                else -> base.route(request)
+            }
+        }
+        var comments = 0
+        try {
+            withTimeout(60_000) {
+                GalleryRankingCrawler(dc.client, CommentListPace(gapMillis = 0, pauseMillis = 0))
+                    .collectComments(RankingGallery("g", GalleryKind.MAJOR, "테스트"), CommentTargets().apply { add(1250, 1); close(1) }, { _, _ -> comments++ }, {})
+            }
+        } finally { FakeDc.close(dc); FakeDc.close(base) }
+        assertEquals(0, offline)
+        assertEquals(0, failures)
+        assertEquals(1, comments, "통신 실패·서버 오류 4번 뒤 댓글 쪽을 버림")
+    }
+
+    /** 통신 실패가 정한 시간보다 오래 이어지면 그 쪽만 빼고(다른 쪽은 받음), 그 전에는 버리지 않는다. */
+    @Test fun longOutageDropsOnlyThatPage(): Unit = runBlocking {
+        val base = rankingDc()
+        val dc = FakeDc { request ->
+            if (request.url.encodedPath == "/board/comment/" && FakeDc.form(request, "no") == "1250") FakeDc.Reply(503, "")
+            else base.route(request)
+        }
+        var comments = 0
+        val started = System.nanoTime()
+        try {
+            withTimeout(60_000) {
+                GalleryRankingCrawler(dc.client, CommentListPace(gapMillis = 0, pauseMillis = 0), commentOutageGiveUpMillis = 6_000)
+                    .collectComments(RankingGallery("g", GalleryKind.MAJOR, "테스트"), CommentTargets().apply { add(1250, 1); add(1249, 1); close(2) }, { _, _ -> comments++ }, {})
+            }
+        } finally { FakeDc.close(dc); FakeDc.close(base) }
+        assertEquals(1, comments, "끊긴 쪽만 빠져야 함")
+        // 예전 방식은 3번(약 4.5초) 만에 버렸다.
+        assertTrue((System.nanoTime() - started) / 1_000_000 >= 6_000, "정한 시간 전에 그 쪽을 버림")
+    }
+
+    /** 막힘이 오래(20분 넘게) 이어지면 남은 댓글 쪽은 보내지 않고 빼서 끝낸다. 새 랭킹은 지난 기록으로 바로 그만두지 않는다. */
+    @Test fun longBlockGivesUpTheRestAndNextRankingStartsFresh(): Unit = runBlocking {
+        val clock = java.util.concurrent.atomic.AtomicLong()
+        val pace = CommentListPace(gapMillis = 0, pauseMillis = 60_000, now = { clock.get() }, sleep = { clock.addAndGet(it) })
+        var sent = 0
+        var blank = true
+        val base = rankingDc()
+        val dc = FakeDc { request ->
+            if (request.url.encodedPath == "/board/comment/") { sent++; if (blank) FakeDc.ok("") else base.route(request) }
+            else base.route(request)
+        }
+        val crawler = GalleryRankingCrawler(dc.client, pace)
+        val gallery = RankingGallery("g", GalleryKind.MAJOR, "테스트")
+        try {
+            var comments = 0
+            withTimeout(20_000) {
+                crawler.collectComments(gallery, CommentTargets().apply { add(1250, 1); add(1249, 1); add(1248, 1); close(3) }, { _, _ -> comments++ }, {})
+            }
+            assertEquals(0, comments)
+            assertTrue(sent in 1..60, "막힌 동안 1분에 몇 번꼴로만 물어야 함: $sent")
+            assertTrue(clock.get() >= GalleryRankingCrawler.MAX_BLOCK_MILLIS)
+            blank = false
+            withTimeout(20_000) {
+                crawler.collectComments(gallery, CommentTargets().apply { add(1250, 1); close(1) }, { _, _ -> comments++ }, {})
+            }
+            assertEquals(1, comments, "지난 막힘 기록으로 새 랭킹 댓글을 바로 버림")
+        } finally { FakeDc.close(dc); FakeDc.close(base) }
     }
 
     /**

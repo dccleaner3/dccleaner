@@ -88,6 +88,8 @@ import com.dccleaner.app.model.calculateQuote
 import com.dccleaner.app.recap.recapEtaText
 import com.dccleaner.app.recap.recapBlockedLine
 import com.dccleaner.app.recap.RECAP_BLOCKED_TIP
+import com.dccleaner.app.recap.RECAP_LOGIN_PATH
+import com.dccleaner.app.recap.RECAP_GUEST_HINT
 import com.dccleaner.app.ranking.formatMinutes
 import com.dccleaner.app.recap.MyRecap
 import com.dccleaner.app.recap.cleanRecapText
@@ -116,6 +118,16 @@ import com.dccleaner.app.recap.recapProgress
 import com.dccleaner.app.recap.recapRange
 import com.dccleaner.app.recap.recapTypeReason
 import com.dccleaner.app.recap.recapTypeTitle
+import com.dccleaner.app.recap.recapWho
+import com.dccleaner.app.recap.recapGuestInputError
+import com.dccleaner.app.recap.recapGuestUid
+import com.dccleaner.app.recap.guest
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
 import com.dccleaner.app.recap.renderRecapImage
 import com.dccleaner.app.recap.writeRecapPng
 import com.dccleaner.app.ui.ranking.ResultNote
@@ -328,11 +340,13 @@ actual fun MyRecapContent(
     accountCounts: Pair<Int, Int>,
     onLogout: () -> Unit,
     fitHeight: Dp,
-    modifier: Modifier
+    modifier: Modifier,
+    guest: Boolean,
+    onLogin: () -> Unit
 ) {
-    val me = CommentDccons.cleaner?.getUserId().orEmpty()
-    // 앱이 정리됐다 다시 켜졌으면 이 계정의 저장된 리캡을 되살린다(처음 상태일 때만, 그리기 전에 읽어 처음 화면이 깜박이지 않게).
-    remember(me) { MyRecapRunner.restore(me) }
+    val me = if (guest) "" else CommentDccons.cleaner?.getUserId().orEmpty()
+    // 앱이 정리됐다 다시 켜졌으면 이 계정의(로그인 전이면 로그인 없이 만든) 저장된 리캡을 되살린다(처음 상태일 때만, 그리기 전에 읽어 처음 화면이 깜박이지 않게).
+    remember(me, guest) { if (guest) MyRecapRunner.restoreGuest() else MyRecapRunner.restore(me) }
     val state by MyRecapRunner.state.collectAsState()
     val today = LocalDate.now(RECAP_ZONE)
     // 다른 계정으로 바뀌었으면 지난 계정의 리캡을 보이지 않는다.
@@ -342,9 +356,22 @@ actual fun MyRecapContent(
         is MyRecapState.Failed -> s.userId
         MyRecapState.Idle -> me
     }
-    val shown = if (owner.equals(me, ignoreCase = true)) state else MyRecapState.Idle
+    // 로그인 전에는 로그인 없이 만든 것만, 로그인하면 그 계정 것만 보인다.
+    val shown = when {
+        guest -> if (state.guest) state else MyRecapState.Idle
+        !state.guest && owner.equals(me, ignoreCase = true) -> state
+        else -> MyRecapState.Idle
+    }
     val begin = rememberRecapBegin()
-    val start = { begin { MyRecapRunner.start(accountCounts = accountCounts) } }
+    // 로그인 없이: 입력 칸의 글자(탭을 다녀와도 남는다)와 칸 아래 형식 오류.
+    var guestInput by rememberSaveable { mutableStateOf("") }
+    var guestInputError by remember { mutableStateOf<String?>(null) }
+    val startGuest = {
+        guestInputError = recapGuestInputError(guestInput)
+        recapGuestUid(guestInput)?.let { uid -> begin { MyRecapRunner.startGuest(uid) } }
+        Unit
+    }
+    val start = if (guest) ({ begin { MyRecapRunner.startGuest(owner) } }) else ({ begin { MyRecapRunner.start(accountCounts = accountCounts) } })
     val detail = { begin(MyRecapRunner::detail) }
     // 빠른 리캡 뒤 목록을 읽는 중이면 빠른 리캡 결과를 보이고 진행은 그 아래에(사용자 2026-12-10).
     // 읽는 중·그만 읽음·이어서 채우기가 한 자리(같은 열쇠)라 넘기던 카드·요약 스위치가 처음으로 돌아가지 않는다.
@@ -372,16 +399,28 @@ actual fun MyRecapContent(
                 Text("${recapYearLabel(result.recap.from, today)} 남아 있는 글·댓글이 없어요", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("지운 글·댓글은 리캡에 들어가지 않아요".keepWords(), style = MaterialTheme.typography.bodyMedium,
                     color = uiColors.textSecondary, modifier = Modifier.padding(top = 4.dp))
-                PinnedBottomBar { PrimaryButton("다시 만들기", uiColors, onClick = start) }
+                // 로그인 없이 넣은 갤로그면 다른 주소를 넣을 수 있게 입력 화면으로.
+                PinnedBottomBar {
+                    if (guest) PrimaryButton("다른 갤로그로 만들기", uiColors) { MyRecapRunner.discard(owner) }
+                    else PrimaryButton("다시 만들기", uiColors, onClick = start)
+                }
             } else {
                 val remake = { recapRemakeWarning(shown)?.let { confirmRemake = it } ?: MyRecapRunner.discard(owner) }
                 val toggles = RecapToggles(showNick, { showNick = it }, hideGalleries, { hideGalleries = it })
                 DoneContent(uiColors, result, filling, timer, nickname, fitHeight, today, toggles, share, remake, detail)
             }
         } else when (val s = shown) {
-            MyRecapState.Idle -> IntroCard(uiColors, today, fitHeight, start)
+            MyRecapState.Idle -> if (guest) GuestIntro(uiColors, today, fitHeight, guestInput, guestInputError, false, onLogin, startGuest) { guestInput = it; guestInputError = null }
+                else IntroCard(uiColors, today, fitHeight, start)
             is MyRecapState.Loading -> LoadingCard(uiColors, s, today)
-            is MyRecapState.Failed -> RecapCard(uiColors) {
+            // 없는 갤로그·비공개 칸은 입력 칸 아래에 알리고 고쳐 넣게 한다(고치기 시작하면 안내를 지운다).
+            // 비공개로 막혔으면 로그인 길을 보조 버튼으로(형식 오류를 고치는 중이면 그 말만).
+            is MyRecapState.Failed -> if (s.atInput) GuestIntro(uiColors, today, fitHeight, guestInput, guestInputError ?: s.message,
+                s.privateGallog && guestInputError == null, onLogin, startGuest) {
+                guestInput = it
+                guestInputError = null
+                MyRecapRunner.cancel()
+            } else RecapCard(uiColors) {
                 // 빠른 리캡이 있으면 멈춘 건 자세히 보기뿐이라 제목에서 그렇게 말한다(빠른 리캡까지 잃은 줄 알지 않게).
                 Text(if (s.quick != null) "자세한 리캡을 만들지 못했어요" else "리캡을 만들지 못했어요",
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = uiColors.danger)
@@ -397,6 +436,9 @@ actual fun MyRecapContent(
                         }
                         if (s.quick != null && !s.loginExpired) TextButton(onClick = MyRecapRunner::backToQuick,
                             modifier = Modifier.padding(top = 4.dp).fillMaxWidth().heightIn(min = 48.dp)) { Text("빠른 리캡 보기") }
+                        // 로그인 없이: 다시 시도 말고 다른 주소를 넣을 길(입력 화면으로).
+                        else if (guest) TextButton(onClick = { MyRecapRunner.discard(owner) },
+                            modifier = Modifier.padding(top = 4.dp).fillMaxWidth().heightIn(min = 48.dp)) { Text("다른 갤로그로 만들기") }
                     }
                 }
             }
@@ -455,6 +497,74 @@ private fun IntroCard(uiColors: UiColors, today: LocalDate, fitHeight: Dp, start
     PinnedBottomBar { PrimaryButton("리캡 만들기", uiColors, onClick = start) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(estimate, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center)
+    }
+}
+
+/**
+ * 로그인 전 리캡 처음 화면: 소개 카드 + 갤로그 주소·식별코드 한 칸 + 아래 고정 "리캡 만들기". [error]는 칸 아래 빨간 말.
+ * [privateBlock]이면(비공개 칸에 막힘) 칸 아래에 "로그인하고 만들기" 보조 버튼, 아니면 주 버튼 아래 글자 버튼([RECAP_LOGIN_PATH]가 끄면 둘 다 없다).
+ */
+@Composable
+private fun GuestIntro(
+    uiColors: UiColors, today: LocalDate, fitHeight: Dp, input: String, error: String?, privateBlock: Boolean, onLogin: () -> Unit,
+    start: () -> Unit, onInput: (String) -> Unit
+) {
+    val from = recapRange(today).first
+    val scale = LocalDensity.current.fontScale
+    val loginPath = RECAP_LOGIN_PATH
+    // 입력 칸 카드(칸 + 아래 두 줄 + 여백, 막혔으면 보조 버튼·한 줄 더)를 뺀 만큼 소개 카드가 채운다.
+    val below = 12.dp + (96.dp + 40.dp * scale) + (if (loginPath && privateBlock) 72.dp + 20.dp * scale else 0.dp)
+    // 키보드가 올라와도 칸이 가려지지 않게 소개 카드는 280dp까지만(칸이 화면 위쪽 절반 안에 온다).
+    val height = if (fitHeight.isSpecified) (fitHeight - below).coerceIn(160.dp, 280.dp) else 200.dp
+    StoryFrame(Modifier.heightIn(min = height), STORY_COLORS[0]) {
+        Text("${from.year}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+        // 낮은 카드(큰 글씨)에서도 해와 제목이 붙지 않게.
+        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.weight(1f))
+        // 남의 갤로그일 수도 있어 "나는"을 쓰지 않는다.
+        Text("${recapYearLabel(from, today)} 디시에서\n뭘 했을까?".keepWords(), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, color = Color.White)
+        Spacer(Modifier.height(12.dp))
+        Text("남아 있는 글·댓글로 돌아봐요".keepWords(), style = MaterialTheme.typography.bodyMedium, color = Color.White)
+        Text("기기 안에서만 세고 어디에도 보내지 않아요".keepWords(), style = MaterialTheme.typography.bodyMedium, color = Color.White,
+            modifier = Modifier.padding(top = 8.dp))
+    }
+    RecapCard(uiColors) {
+        OutlinedTextField(
+            value = input, onValueChange = onInput,
+            label = { Text("갤로그 주소 또는 식별코드") },
+            placeholder = { Text("gallog.dcinside.com/…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            // 공개 갤로그만 로그인 없이 읽힌다(로그인 리캡은 주인 눈으로 읽는다).
+            isError = error != null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { start() }),
+            colors = dccleanerOutlinedTextFieldColors(uiColors),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        // 칸 아래 한 줄(supportingText 자리는 크기를 미리 재서 DotText를 못 쓴다). 넘치면 " · " 앞뒤로 두 줄(낱말 하나만 떨어지지 않게).
+        DotText((error ?: RECAP_GUEST_HINT).keepWords(), MaterialTheme.typography.bodySmall,
+            Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp), if (error != null) uiColors.danger else uiColors.textSecondary,
+            textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        if (loginPath && privateBlock) {
+            OutlinedButton(onClick = onLogin, modifier = Modifier.padding(top = 16.dp).fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, uiColors.primary)) {
+                Text("로그인하고 만들기", color = uiColors.primary, fontWeight = FontWeight.SemiBold)
+            }
+            // 칸 아래 말과 같은 왼쪽 줄에 맞춘다.
+            Text("갤로그를 공개로 바꾸지 않아도 돼요".keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
+                modifier = Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp))
+        }
+    }
+    // 주 버튼 바로 아래 글자 버튼("1분 안에 먼저 보여 드려요" 줄은 뺐다: 채점 8.6 > 내용 끝에 둠 7.4 > 줄 남김 7.8).
+    // 비공개로 막혔을 때는 위 보조 버튼이 같은 길이라 두지 않는다.
+    PinnedBottomBar {
+        Column {
+            PrimaryButton("리캡 만들기", uiColors, onClick = start)
+            if (loginPath && !privateBlock) TextButton(onClick = onLogin, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("비공개 갤로그는 로그인하고 만들기 ›".keepWords(), color = uiColors.primary, textAlign = TextAlign.Center)
+            }
+        }
     }
 }
 
@@ -778,7 +888,7 @@ private fun storyCards(
         Spacer(Modifier.weight(1f))
     }
     cards[StoryKind.TYPE] = {
-        StoryHead("${year}의 나는")
+        StoryHead("${year}의 ${recapWho(r)}")
         Spacer(Modifier.weight(1f))
         StoryBig(recapTypeTitle(r), small = true, compact = compact)
         // 넘치면 " · " 조각마다 한 줄("1위 갤도 43%"가 한 줄). 숫자는 앞말과 떨어져 혼자 다음 줄로 가지 않게.
@@ -972,10 +1082,12 @@ private fun Summary(
                     Text("카드 다시 보기")
                 }
                 Spacer(Modifier.height(12.dp))
-                ToggleRow("닉네임 보이기", toggles.showNick, uiColors, toggles.setShowNick)
+                // 로그인 없이 넣은 갤로그는 제목에 늘 그 닉네임이라 스위치가 없다.
+                val nickToggle = recap.owner == null
+                if (nickToggle) ToggleRow("닉네임 보이기", toggles.showNick, uiColors, toggles.setShowNick)
                 // 2.11.0 자리. 빠른 리캡(읽는 중·그만 읽음)은 이미지에 갤러리가 없어 다 읽은 뒤에 나온다.
                 if (hasGalleries) {
-                    HorizontalDivider(color = uiColors.outline)
+                    if (nickToggle) HorizontalDivider(color = uiColors.outline)
                     ToggleRow("갤러리 이름 가리기", toggles.hideGalleries, uiColors, toggles.setHideGalleries)
                 }
             }

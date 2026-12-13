@@ -803,12 +803,15 @@ fun DcinsideScreen(
     LaunchedEffect(openCleaner) {
         if (openCleaner) {
             selectedTab = 0
+            // 알림으로 클리너를 열었으면 리캡에서 로그인하러 온 표시를 지운다(로그인 화면도 탭 값이 0이라 탭 변화로는 안 지워진다).
+            RecapLoginReturn.pending = false
             onOpenCleanerConsumed()
         }
     }
     LaunchedEffect(resumeLatest) {
         if (!resumeLatest) return@LaunchedEffect
         selectedTab = 0
+        RecapLoginReturn.pending = false
         if (isServiceDeleting) showDeleteProgressDialog = true
         onResumeLatestConsumed()
     }
@@ -828,6 +831,7 @@ fun DcinsideScreen(
     LaunchedEffect(openCaptcha) {
         if (openCaptcha) {
             selectedTab = 0
+            RecapLoginReturn.pending = false
             captchaOpenRequest++
             onOpenCaptchaConsumed()
         }
@@ -853,6 +857,7 @@ fun DcinsideScreen(
     LaunchedEffect(openFastResult) {
         openFastResult?.let {
             selectedTab = 0
+            RecapLoginReturn.pending = false
             proxyCleaner.requestJobResult(it)
             onOpenFastResultConsumed()
         }
@@ -872,6 +877,7 @@ fun DcinsideScreen(
         // 멈춘 삭제 알림으로 들어오면 클리너 탭을 열어 같은 설정으로 다시 시작하게 한다.
         val taskLoginId = stoppedLoginId ?: return@LaunchedEffect
         selectedTab = 0
+        RecapLoginReturn.pending = false
         // 저장된 계정은 앱을 새로 켠 직후 아직 안 읽었을 수 있어 여기서 다시 읽는다.
         val accounts = withContext(session.storageDispatcher) { getSavedAccounts(appContext) } ?: savedAccounts
         when (val open = resumeTaskOpen(taskLoginId, cleaner.getUserId().takeIf { loginInfo != null }, accounts, id, pw, isLoggingIn)) {
@@ -1171,7 +1177,7 @@ fun DcinsideScreen(
     // 다른 계정의 삭제가 돌아 "삭제 작업" 화면만 보일 때는 뒤의 탭을 바꾸지 않는다(PC와 같다).
     val deleteBlocksScreen = deleteUiActive && (loginInfo == null ||
         (serviceTaskLoginId.isNotBlank() && !serviceTaskLoginId.equals(loginInfo?.userId, ignoreCase = true)))
-    val backTarget = backTab(loginInfo != null, deleteBlocksScreen, selectedTab)
+    val backTarget = backTab(loginInfo != null, deleteBlocksScreen, selectedTab, RecapLoginReturn.pending)
     BackHandler(enabled = backTarget != null) {
         backTarget?.let { selectedTab = it }
     }

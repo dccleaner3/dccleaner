@@ -11,6 +11,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.dccleaner.app.ui.screen.backTab
+import com.dccleaner.app.ui.screen.RecapLoginReturn
 import com.dccleaner.app.ui.screen.PublishShownDeleteProgress
 import com.dccleaner.app.model.AppUpdateState
 import com.dccleaner.app.update.AppUpdateController
@@ -373,6 +374,8 @@ fun DesktopDccleanerApp(
         trayNotifier.onOpen = { screen ->
             onBringToFront()
             screen?.let { selectedTab = tabOf(it) }
+            // 알림으로 다른 곳을 열었으면 리캡에서 로그인하러 온 표시를 지운다(클리너 알림은 로그인 화면과 탭 값이 같아 탭 변화로는 안 지워진다).
+            if (screen != null && screen != NoticeScreen.RECAP) RecapLoginReturn.pending = false
             if (screen == NoticeScreen.CAPTCHA) captchaOpenRequest++
             // 초고속 삭제 결과 알림은 그 작업의 진행 창(결과)까지 연다(계정을 바꿨거나 새 작업이면 열지 않는다).
             if (screen == NoticeScreen.FAST_DELETE) fastNoticeJobId?.let(proxyCleaner::requestJobResult)

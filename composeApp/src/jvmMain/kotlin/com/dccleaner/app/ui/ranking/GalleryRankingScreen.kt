@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.ranking
 
+import com.dccleaner.app.network.CommentListPace
 import com.dccleaner.app.ui.dialog.SubpageWork
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -433,8 +434,23 @@ private fun <T> ChoiceRow(options: List<T>, selected: T, label: (T) -> String, u
     }
 }
 
+/** 디시가 목록을 막아 기다리는 중이면 몇 분째인지(1부터), 아니면 null. 5초마다 다시 본다. */
 @Composable
-private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running, background: String) {
+private fun blockedMinutes(millis: () -> Long?): Int? {
+    var minutes by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            minutes = millis()?.let { (it / 60_000).toInt() + 1 }
+            delay(5_000)
+        }
+    }
+    return minutes
+}
+
+@Composable
+internal fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running, background: String,
+                          blockedMinutes: Int? = blockedMinutes { CommentListPace.shared.blockedMillis() },
+                          listBlockedMinutes: Int? = blockedMinutes { GalleryRankingCrawler.listBlockedMillis() }) {
     val progress = state.progress
     // 건너뛰기를 누른 뒤 결과가 나올 때까지(닉 아이콘 받기) 같은 '댓글 모으는 중'이 남아 눌린 건지 헷갈리지 않게 바로 바꿔 보여 준다.
     val skipping = progress.skipping && progress.stage == CrawlProgress.Stage.COMMENTS
@@ -476,10 +492,17 @@ private fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running,
         val measuring = !skipping && !commentsDone && (progress.stage == CrawlProgress.Stage.COMMENTS ||
             progress.stage == CrawlProgress.Stage.POSTS && !progress.seeking)
         val eta = formatTotalEta(progress.etaSeconds)
-        Text(if (!measuring) "" else eta ?: "남은 시간 계산 중…", style = MaterialTheme.typography.bodySmall.tabularNums,
-            color = if (eta != null) uiColors.primary else uiColors.textSecondary,
-            fontWeight = if (eta != null) FontWeight.Bold else null,
-            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+        // 디시가 댓글을 막아 쉬는 동안엔 막대·남은 시간이 멈춰 보이니 그 까닭을 남은 시간 자리에 알린다(막힘은 보통 10분 안팎, 20분 넘으면 남은 댓글을 빼고 끝낸다).
+        // 글 목록 막힘은 시작 페이지를 찾는 중에도 알린다(그때는 남은 시간을 안 보여 다른 단서가 없다).
+        val blocked = listOfNotNull(listBlockedMinutes, blockedMinutes?.takeIf { measuring }).maxOrNull()
+        Text(when {
+            blocked != null -> "디시가 잠시 막았어요(${blocked}분째), 풀리면 이어서 해요".keepWords()
+            !measuring -> ""
+            else -> eta ?: "남은 시간 계산 중…"
+        }, style = MaterialTheme.typography.bodySmall.tabularNums,
+            color = if (blocked != null) uiColors.warningText else if (eta != null) uiColors.primary else uiColors.textSecondary,
+            fontWeight = if (blocked == null && eta != null) FontWeight.Bold else null,
+            maxLines = if (blocked != null) 2 else 1, softWrap = blocked != null, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Spacer(Modifier.size(10.dp))
         val stepLabel = when (progress.stage) {

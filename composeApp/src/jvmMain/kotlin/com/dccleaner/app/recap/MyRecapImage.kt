@@ -120,7 +120,9 @@ internal fun renderRecapImage(
         drawRect(Brush.linearGradient(listOf(Top, Bottom), Offset.Zero, Offset(W * 0.4f, size.height)))
         val pen = RecapPen(this, measurer, font)
         val year = recap.from.year
-        pen.text(if (nickname.isNullOrBlank()) "나의 ${year}년 디시" else "${nickname}님의 ${year}년 디시", PAD, 84f, 68f, Strong,
+        // 로그인 없이 넣은 갤로그면 늘 그 닉네임(남의 갤로그일 수 있어 "나의"라고 하지 않는다, 사용자 2026-12-13).
+        val name = recap.owner ?: nickname
+        pen.text(if (name.isNullOrBlank()) "나의 ${year}년 디시" else "${name}님의 ${year}년 디시", PAD, 84f, 68f, Strong,
             bold = true, maxWidth = INNER, shrink = true)
         // 날짜 범위만(사용자 2026-12-10: 기준 문구는 뺌).
         pen.text("${recap.from.monthValue}월 ${recap.from.dayOfMonth}일 – ${recap.to.monthValue}월 ${recap.to.dayOfMonth}일",

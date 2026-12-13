@@ -83,7 +83,9 @@ internal val CALENDAR_RETRY_DELAYS = listOf(3_000L, 10_000L)
  * 모은 줄과 멈춘 쪽은 [RecapCursor]에 남아 이어서 읽을 수 있다.
  */
 internal class RecapStop(
-    val reason: String, val blocked: Boolean = false, val privateGallog: Boolean = false, val loggedOut: Boolean = false
+    val reason: String, val blocked: Boolean = false, val privateGallog: Boolean = false, val loggedOut: Boolean = false,
+    /** 로그인 없이 만들 때 입력 칸 아래에 그대로 보일 말(없는 갤로그·비공개 칸). 있으면 이어서 다시 시도하지 않는다. */
+    val notice: String? = null
 ) : Exception(reason)
 
 /**

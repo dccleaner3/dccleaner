@@ -1,12 +1,12 @@
 package com.dccleaner.app.ranking
 
+import com.dccleaner.app.network.CommentListPace
 import androidx.collection.MutableIntList
 import androidx.collection.MutableLongList
 import androidx.collection.MutableLongSet
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -154,10 +154,21 @@ private fun minutesBetween(older: LocalDateTime, newer: LocalDateTime) =
  * 갤러리 목록(PC, 100개씩)과 댓글 API로 기간 안의 글·댓글을 모은다. 로그인은 필요 없다.
  * 오래전 기간이면 기간 끝이 있는 페이지를 먼저 찾아 그 사이 글을 건너뛴다.
  * 디시가 막지 않도록 동시 요청은 합쳐 [REQUEST_LIMIT]개까지다: 목록을 읽는 동안 목록 3장 + 댓글 47개, 다 읽으면 댓글 50개.
+ * 댓글 요청은 거기에 더해 앱 전체 속도 [CommentListPace]를 지킨다.
  */
 internal class GalleryRankingCrawler(
-    private val client: OkHttpClient = defaultClient
+    private val client: OkHttpClient = defaultClient,
+    private val ownPace: CommentListPace? = null,
+    /** 글 목록 한 쪽을 계속 못 받을 때 랭킹 전체를 그만두기까지 기다리는 시간. 디시가 막았으면(200·빈 본문) [listBlockGiveUpMillis]. */
+    private val listGiveUpMillis: Long = 3 * 60_000L,
+    private val listBlockGiveUpMillis: Long = 12 * 60_000L,
+    /** 막혔을 때 다시 받기까지 쉬는 시간: 막힌 동안 자주 보내면 막힘이 길어진다. */
+    private val listBlockRetryMillis: Long = CommentListPace.BLOCK_PAUSE_MILLIS,
+    /** 댓글 한 쪽이 통신 실패·서버 오류로 이만큼 계속 못 받으면 그 쪽만 빼고 간다. */
+    private val commentOutageGiveUpMillis: Long = MAX_BLOCK_MILLIS
 ) {
+    private val pace get() = ownPace ?: CommentListPace.shared
+
     suspend fun resolve(input: String): RankingGallery = withContext(Dispatchers.IO) {
         val (id, kind) = parseGalleryInput(input)
             ?: throw GalleryRankingException("갤러리 주소나 ID를 확인해 주세요", badInput = true)
@@ -232,16 +243,18 @@ internal class GalleryRankingCrawler(
         while (true) {
             val batch = (page until page + LIST_BATCH).map { p ->
                 async(Dispatchers.IO) { requireHtml(listUrl(gallery.id, gallery.kind, p, LIST_NUM)) }
-            }.awaitAll()
+            }
+            // 끝에 닿으면 같이 보낸 뒷쪽은 필요 없다: 기다리지 않고 끊는다(그 쪽이 막혀 다 모은 랭킹이 늦어지거나 실패하지 않게).
+            fun done(): Int { batch.forEach { it.cancel() }; return posts }
             page += LIST_BATCH
-            for (html in batch) {
-                val parsed = removeBumpedPosts(parseListPage(html))
-                if (parsed.isEmpty()) return@coroutineScope posts
+            for (pending in batch) {
+                val parsed = removeBumpedPosts(parseListPage(pending.await()))
+                if (parsed.isEmpty()) return@coroutineScope done()
                 val kept = MutableLongList()
                 recentPages.addLast(kept)
                 if (recentPages.size > RECENT_PAGES) recentPages.removeFirst().forEach { recent.remove(it) }
                 for (post in parsed) {
-                    if (post.time.isBefore(start)) return@coroutineScope posts
+                    if (post.time.isBefore(start)) return@coroutineScope done()
                     if (post.time.isBefore(end) && recent.add(post.no)) {
                         kept.add(post.no)
                         posts++
@@ -275,6 +288,7 @@ internal class GalleryRankingCrawler(
         limit: Semaphore = Semaphore(REQUEST_LIMIT)
     ) = coroutineScope {
         val now = LocalDateTime.now(KST)
+        pace.cleared()
         repeat(REQUEST_LIMIT) {
             launch(Dispatchers.IO) {
                 // 잘 받아지는 페이지에는 멈출 틈(delay 등)이 없어, 취소·다른 일꾼의 실패를 매번 직접 확인하지 않으면 끝까지 받는다.
@@ -300,14 +314,41 @@ internal class GalleryRankingCrawler(
         return RankingGallery(id, GalleryKind.MINOR, html?.let(::titleName) ?: id, html?.let(::coverUrl).orEmpty())
     }
 
-    /** 막히거나 실패하면 잠깐 쉬었다가 다시 시도하고, 그래도 안 되면 멈춘다. */
+    /**
+     * 막히거나 실패하면 쉬었다가 다시 받는다(1.5초씩 늘려 최대 1분). 몇 분 동안 못 받으면 랭킹을 멈춘다 — 모은 것을 버리니 몇 초 만에 그만두지 않는다.
+     * 디시가 막으면(200·빈 본문, 댓글 목록은 보통 10분 안팎) [listBlockRetryMillis]씩 쉬며 [listBlockGiveUpMillis]까지 기다리고, 그동안 진행 카드에 막힘을 알린다([listBlockedMillis]).
+     */
     private suspend fun requireHtml(url: String): String {
-        repeat(RETRIES) { attempt ->
-            // 빈 글자 = 끝을 넘어 돌려보내짐. 목록 없는 200(알림 페이지 등)은 실패로 보고 다시 받는다.
-            get(url)?.takeIf { it.isEmpty() || "gall_list" in it }?.let { return it }
-            delay(1_500L * (attempt + 1))
+        val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        val started = System.nanoTime()
+        var blockedSeen = false
+        var attempt = 0
+        try {
+            while (true) {
+                val text = send(request) { response ->
+                    when {
+                        !response.isSuccessful -> null
+                        // 끝을 넘은 쪽은 마지막 쪽으로 돌려보내진다: 빈 글자로 끝을 알린다.
+                        response.request.url.queryParameter("page") != request.url.queryParameter("page") -> ""
+                        // 빈 본문은 끝이 아니라 막힘이다(예전엔 끝으로 보고 조용히 글이 적은 결과를 냈다).
+                        else -> response.body.string().ifBlank { BLOCKED_PAGE }
+                    }
+                }
+                // 목록 없는 200(알림 페이지 등)은 실패로 보고 다시 받는다.
+                if (text != null && text != BLOCKED_PAGE && (text.isEmpty() || "gall_list" in text)) return text
+                if (text == BLOCKED_PAGE && !blockedSeen) {
+                    blockedSeen = true
+                    listBlockStarted()
+                }
+                val waited = (System.nanoTime() - started) / 1_000_000
+                if (waited >= if (blockedSeen) listBlockGiveUpMillis else listGiveUpMillis)
+                    throw GalleryRankingException("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요")
+                attempt++
+                delay(if (text == BLOCKED_PAGE) listBlockRetryMillis else minOf(1_500L * attempt, 60_000L))
+            }
+        } finally {
+            if (blockedSeen) listBlockEnded()
         }
-        throw GalleryRankingException("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요")
     }
 
     /** 아이콘은 종류가 몇 개 안 돼서 순서대로 받는다. 못 받은 아이콘은 빼고 그린다. */
@@ -361,14 +402,47 @@ internal class GalleryRankingCrawler(
             .header("Origin", "https://gall.dcinside.com")
             .header("Referer", "https://gall.dcinside.com/${gallery.kind.listPath}/view/?id=${gallery.id}&no=$no")
             .build()
-        repeat(RETRIES) { attempt ->
-            val text = send(request) { if (it.isSuccessful) it.body.string() else null }
-            // JSON이 아닌 200(안내 페이지 등)은 실패처럼 다시 받는다.
-            if (text != null && text.trimStart().startsWith("{")) return text
-            delay(1_500L * (attempt + 1))
+        var failures = 0
+        var outageSince: Long? = null
+        var outageWaits = 0
+        while (true) {
+            // 막힘이 [MAX_BLOCK_MILLIS] 넘게 이어지면 남은 쪽은 보내지 않고 뺀다(예전처럼 그 쪽 댓글만 빠진 채 끝난다).
+            if (pace.blockedLongerThan(MAX_BLOCK_MILLIS)) return ""
+            // 줄은 1초치까지만 잡는다: 자동 정리·디시콘 고르기가 랭킹 뒤에 몇 초씩 밀리지 않게.
+            pace.await(maxAheadMillis = 1_000)
+            var answered = false
+            var serverTrouble = false
+            val text = send(request) { response ->
+                // 본문까지 다 받은 뒤에야 '응답을 받았다'로 친다(본문을 읽다 끊기면 통신 실패다).
+                (if (response.isSuccessful) response.body.string() else null.also { serverTrouble = response.code == 429 || response.code >= 500 })
+                    .also { answered = true }
+            }
+            // 통신 실패(와이파이 끊김 등)·디시 서버 오류는 풀릴 때까지 쉬며 다시 받는다(1.5초씩 늘려 최대 1분, [commentOutageGiveUpMillis]까지).
+            // 예전엔 4.5초 안에 3번 실패하면 그 쪽 댓글을 조용히 버려, 몇 분 끊기면 수천 쪽이 빠진 결과가 나왔다.
+            if (text == null && (serverTrouble || !answered)) {
+                val now = System.nanoTime()
+                val since = outageSince ?: now.also { outageSince = it }
+                if ((now - since) / 1_000_000 >= commentOutageGiveUpMillis) return ""
+                outageWaits++
+                delay(minOf(1_500L * outageWaits, 60_000L))
+                continue
+            }
+            if (text != null && text.trimStart().startsWith("{")) {
+                pace.cleared()
+                return text
+            }
+            // 200·빈 본문 = 디시가 막음(약 10분): 다 같이 쉬고 이 쪽을 다시 받는다(예전엔 3번 뒤 조용히 버려 댓글이 빠졌다).
+            // 통신 실패·서버 오류가 아닌 응답을 받으면 끊김 시간은 다시 센다(20분은 '이어진' 실패 기준).
+            outageSince = null
+            outageWaits = 0
+            if (text != null && text.isBlank()) {
+                pace.blocked()
+                continue
+            }
+            // JSON이 아닌 200(안내 페이지 등)·실패는 잠깐 쉬고 다시 받는다. 댓글 한 페이지를 못 받아도 전체를 버리지 않는다.
+            if (++failures >= RETRIES) return ""
+            delay(1_500L * failures)
         }
-        // 댓글 한 페이지를 못 받아도 전체를 버리지 않는다.
-        return ""
     }
 
     companion object {
@@ -379,6 +453,16 @@ internal class GalleryRankingCrawler(
         /** 겹친 글을 거르려고 번호를 기억하는 최근 쪽 수. 번호 1만 개(약 160KB)라 가볍다. */
         private const val RECENT_PAGES = 100
         private const val RETRIES = 3
+        private const val BLOCKED_PAGE = "\u0000blocked"
+        /** 글 목록이 막혀 기다리기 시작한 때(nanoTime)와 지금 막혀 기다리는 쪽 수(3쪽을 함께 받는다). 화면 안내용. */
+        @Volatile private var listBlockedSince: Long? = null
+        private var listBlockedPages = 0
+        @Synchronized private fun listBlockStarted() { if (listBlockedPages++ == 0) listBlockedSince = System.nanoTime() }
+        @Synchronized private fun listBlockEnded() { if (--listBlockedPages == 0) listBlockedSince = null }
+        /** 글 목록이 막혀 기다린 시간. 막혀 있지 않으면 null. */
+        fun listBlockedMillis(): Long? = listBlockedSince?.let { (System.nanoTime() - it) / 1_000_000 }
+        /** 댓글 목록 막힘을 기다리는 최대 시간(막힘은 보통 8~11분). 넘으면 남은 댓글 쪽은 빼고 끝낸다. */
+        internal const val MAX_BLOCK_MILLIS = 20 * 60_000L
         /** 위쪽 경계를 모를 때 한 번에 건너뛰는 최대 페이지 수. */
         private const val MAX_SEEK_STEP = 1 shl 16
         private const val USER_AGENT =

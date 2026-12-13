@@ -208,7 +208,7 @@ private const val ETA_MIN_LIST_FRACTION = 0.01f
  * 글·댓글을 다 모을 때까지 남은 시간(초). 목록을 읽는 동안 댓글도 함께 받으니 둘 중 늦게 끝나는 쪽이 다 끝나는 시간이다.
  * - 목록: [start]부터 지금까지의 목록 진행 속도로 남은 진행률을 나눈다.
  * - 댓글: 지금까지 읽은 목록 쪽당 생긴 댓글 쪽 × 남은 목록 쪽(같은 속도로 어림) + 생겼지만 아직 안 받은 댓글 쪽을 댓글 받는 속도로 나눈다.
- * 댓글 속도는 [start]부터 잰다. 목록을 다 읽은 뒤([listDone])엔 일꾼이 늘어 빨라지니, 그 뒤로 10초가 지나면 [commentsFrom]부터 잰다.
+ * 댓글 속도는 [start]부터 잰다. 목록을 다 읽은 뒤([listDone])엔 받을 쪽이 쌓여 있어 빨라질 수 있으니(상한은 앱 전체 1초 7개), 그 뒤로 10초가 지나면 [commentsFrom]부터 잰다.
  * 너무 이르거나 속도를 아직 모르면 null.
  */
 internal fun totalEtaSeconds(start: EtaSample, now: EtaSample, listDone: Boolean, commentsFrom: EtaSample? = null): Long? {

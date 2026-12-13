@@ -192,6 +192,34 @@ class CommentCleanerActivityTest {
     /** 첫 확인은 기준 글만(지켜볼 새 글 없음), 그다음부터 새 글이 하나 있다. */
     private fun listing(round: Int) = if (round == 1) listOf(base) else listOf(watched, base)
 
+    private val watched2 = MonitoredWrittenPost(3, "g", "3", "minor", "https://example.invalid/3")
+
+    /** 댓글 목록 간격은 앱 전체 제한이 맡지만, 삭제 요청 사이 1초는 다른 글끼리도 지킨다(사용자 2026-11-12). */
+    @Test fun deletesOnDifferentPostsStayOneSecondApart() {
+        val deletedAt = mutableListOf<Long>()
+        runChecks(2, { round -> if (round == 1) listOf(base) else listOf(watched, watched2, base) },
+            { listOf(MonitoredPostComment("c1", "광고")) }, { deletedAt += System.nanoTime() / 1_000_000; true })
+        assertEquals(2, deletedAt.size)
+        assertTrue(deletedAt[1] - deletedAt[0] >= 1_000, "글이 달라도 삭제 사이 1초: ${deletedAt[1] - deletedAt[0]}ms")
+    }
+
+    /** 디시가 댓글 목록을 막아 앱 전체가 쉬는 중이면 그 회차는 첫 글에서 멈추고, 실패(로그인 풀림 안내)로 세지 않는다. */
+    @Test fun blockedCommentListEndsTheRoundWithoutCountingFailures() {
+        val saved = com.dccleaner.app.network.CommentListPace.shared
+        val blocked = com.dccleaner.app.network.CommentListPace(gapMillis = 0, pauseMillis = 600_000)
+        runBlocking { blocked.blocked() }
+        com.dccleaner.app.network.CommentListPace.shared = blocked
+        var asked = 0
+        try {
+            val log = runChecks(5, { round -> if (round == 1) listOf(base) else listOf(watched, watched2, base) },
+                { asked++; null }, { true })
+            assertEquals(0, log.failStreak)
+            assertEquals(4, asked, "막힌 동안 회차마다 글 하나만 물어야 함")
+        } finally {
+            com.dccleaner.app.network.CommentListPace.shared = saved
+        }
+    }
+
     @Test fun deletedWatchedPostIsNotAFailure() {
         // 지켜보던 글을 내가 지웠다: 3번째 확인부터 목록에서 사라지고 댓글도 못 받는다. 로그인 문제가 아니다.
         val log = runChecks(6, { round -> if (round == 2) listOf(watched, base) else listOf(base) },
