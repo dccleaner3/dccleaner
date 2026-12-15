@@ -15,9 +15,6 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
 
-const val SERVER_PUBLIC_KEY =
-    "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAqh4tUDPO5bLSaUI5PM1UWova8rJzPQv8qsD9WAIZhQdxLEV/CP8QVWB87ziojghhvPtqVbDswKtmSP2WGixqZsJ5GVlO2rfi1GL9O0ZpqT+nqonNL1dx1C6c7sbETR9R/BDzHbtJvEzXcCDecpJm8herM78CNXqGDTBcyW6KJErV2x90JymNk8v3SUX3camfo5Xsose/4vjmC3ZU6G2EEGetrmhcSL2I9qZJNXFbkntMeGN5yfX5e1fM4FW8+SqZWDnu27rffHsVEdXELaX3LlOdhf9Dzf+bj1/FxOJ6wLP9cXUKKi3FBpXWeOQ95DISSovAdRl5vU9QnIpEwcKIvhyMAiS7b6UnoovMrblIAZatp66pJDK5pnL2ZvZkzKEQlwT/qsfLPuQRN0476TGML01egJsY07OytvjhMAld9YbZKXrZT0zxN8aI2AdftjNT7oz9GCjO/IGoVflfrijiaVwgAKdEq/DKtR0aAAIFkx8lx56ftIVhcl8dWlQzJja1AgMBAAE="
-
 // Without an explicit spec, JDK and Android default MGF1 to SHA-1 and the server can't decrypt.
 internal val OAEP_SHA256 = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT)
 

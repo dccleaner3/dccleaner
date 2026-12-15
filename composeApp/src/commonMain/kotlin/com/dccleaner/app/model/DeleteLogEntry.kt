@@ -8,12 +8,23 @@ fun String.isDeleteProgressLog(): Boolean =
 // 줄 앞 이모지(✅·⚠️·🗑️ 등)는 줄 종류 표시로만 남기고 화면엔 그리지 않는다(사용자 2026-12-05: 기기마다 모양이 다름).
 // 판단 코드는 원문을 보므로 그대로 동작하고, 예전에 저장된 로그도 같이 깨끗해진다. ℹ️는 글자 분류가 달라서,
 // 🧹(유니코드 11)는 안드로이드 9 이하가 기호로 모를 수 있어서 따로 둔다.
-private val LEADING_EMOJI = Regex("""^(?:\p{So}|\u2139|\x{1F9F9})\uFE0F?\s+""")
+// 정규식(\p{So})은 웹(Wasm)에서 큰 번호 이모지(🚀·🗑·🧹)를 못 잡아서, 맨 앞 글자를 직접 본다: 자바·웹이 같은 결과.
+private fun String.dropLeadingEmoji(): String {
+    val first = firstOrNull() ?: return this
+    var i = when {
+        first.isHighSurrogate() && getOrNull(1)?.isLowSurrogate() == true -> 2
+        first.category == CharCategory.OTHER_SYMBOL || first == '\u2139' -> 1
+        else -> return this
+    }
+    if (getOrNull(i) == '\uFE0F') i++
+    val spaces = drop(i).takeWhile { it in " \t\n\u000B\u000C\r" }.length
+    return if (spaces == 0) this else drop(i + spaces)
+}
 
 fun String.deleteLogDisplayText(): String {
     val text = replace(DELETE_PROGRESS_LOG_MARKER, "").trimStart()
     val head = if (text.startsWith("[") && "] " in text) text.substringBefore("] ") + "] " else ""
-    return head + text.removePrefix(head).replaceFirst(LEADING_EMOJI, "")
+    return head + text.removePrefix(head).dropLeadingEmoji()
 }
 
 /** 경고·오류 줄(⚠️·❌로 시작). 화면은 이모지 대신 오류 색으로 구분한다. */

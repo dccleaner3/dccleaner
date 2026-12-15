@@ -1,6 +1,7 @@
 package com.dccleaner.app.model
 
 import androidx.compose.runtime.Immutable
+import com.dccleaner.app.platform.currentPlatform
 
 const val PROXY_BALANCE_EXHAUSTED_MESSAGE = "충전된 삭제 개수를 모두 사용해 작업을 멈췄습니다"
 /** 러너가 글·댓글을 함께(동시에) 지울 때 current_gallery에 보내는 세부 상태. 화면은 이 문구로 합친 진행인지 안다. */
@@ -287,7 +288,7 @@ private fun knownProxyCleanerErrorMessage(code: String): String? = when (code) {
     "anonymous_provider_disabled" -> "초고속 삭제 서버가 아직 준비 중이에요(익명 로그인 꺼짐). 잠시 후 다시 시도해 주세요."
     "signup_failed" -> "문의용 내 번호를 만들지 못했어요. 잠시 후 다시 시도해 주세요."
     "token_read_failed" ->
-        "기기에 저장된 문의용 내 번호를 읽지 못했어요. 남은 삭제 개수를 지키려고 진행을 멈췄어요. 앱을 다시 시작해 주세요."
+        "기기에 저장된 문의용 내 번호를 읽지 못했어요. 남은 삭제 개수를 지키려고 진행을 멈췄어요. ${currentPlatform.restartHint}"
     "token_storage_failed" ->
         "문의용 내 번호를 기기에 저장하지 못했어요. 남은 삭제 개수가 사라질 수 있어 진행을 멈췄어요."
     "network" -> "서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."

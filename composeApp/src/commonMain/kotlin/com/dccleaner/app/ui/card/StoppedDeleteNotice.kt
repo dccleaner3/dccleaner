@@ -56,7 +56,7 @@ fun StoppedDeleteNotice(
             Text(text.keepWords(), Modifier.weight(1f).padding(vertical = 12.dp),
                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
             Spacer(Modifier.width(8.dp))
-            Text(actionLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = uiColors.primary)
+            if (actionLabel.isNotEmpty()) Text(actionLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = uiColors.primary)
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Default.Close, contentDescription = "닫기", tint = uiColors.textSecondary, modifier = Modifier.size(18.dp))
             }

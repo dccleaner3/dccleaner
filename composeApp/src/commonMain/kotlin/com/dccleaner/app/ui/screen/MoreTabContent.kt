@@ -80,49 +80,68 @@ internal fun MoreTabContent(
     onOpenPrivacy: () -> Unit,
     onLogout: () -> Unit
 ) {
+    val features = LocalScreenFeatures.current
+    val all = features.moreTools
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionLabel("기능", uiColors)
-        MoreCard(uiColors) {
-            MoreRow(uiColors, Icons.Outlined.AutoDelete, uiColors.primary, "댓글 자동 정리",
-                "새로 쓴 내 글에 달린 차단할 댓글을 지워요", badge = commentCleanerStatus, onClick = onOpenCommentCleaner,
-                badgeColor = if (commentCleanerStatus == COMMENT_CLEANER_STOPPED_BADGE) uiColors.warningText else uiColors.primary)
+        // 아이폰 사파리판은 댓글 자동 정리가 없고 갤창랭킹은 Userscripts 권한이 있을 때만(features). 줄 사이 선은 보이는 줄 사이에만.
+        val rows = buildList<@Composable () -> Unit> {
+            if (features.commentCleaner) add {
+                MoreRow(uiColors, Icons.Outlined.AutoDelete, uiColors.primary, "댓글 자동 정리",
+                    "새로 쓴 내 글에 달린 차단할 댓글을 지워요", badge = commentCleanerStatus, onClick = onOpenCommentCleaner,
+                    badgeColor = if (commentCleanerStatus == COMMENT_CLEANER_STOPPED_BADGE) uiColors.warningText else uiColors.primary)
+            }
             // 아이콘 색끼리 모이게(파랑 셋, 초록 둘) 갤창랭킹·리캡을 방명록 앞에 둔다.
-            RowDivider(uiColors)
-            MoreRow(uiColors, Icons.Outlined.Leaderboard, uiColors.primary, "갤창랭킹",
-                "갤러리 활동 순위를 만들어요", badge = rankingStatus, onClick = onOpenRanking)
-            if (onOpenRecap != null) {
-                RowDivider(uiColors)
+            if (features.galleryRanking) add {
+                MoreRow(uiColors, Icons.Outlined.Leaderboard, uiColors.primary, "갤창랭킹",
+                    "갤러리 활동 순위를 만들어요", badge = rankingStatus, onClick = onOpenRanking)
+            }
+            if (onOpenRecap != null) add {
                 MoreRow(uiColors, Icons.Outlined.AutoAwesome, uiColors.primary, "내 디시 리캡",
                     "한 해 동안 쓴 글·댓글을 카드로 돌아봐요", badge = recapStatus, onClick = onOpenRecap)
             }
-            RowDivider(uiColors)
-            MoreRow(uiColors, Icons.Outlined.Forum, uiColors.success, "방명록",
-                "여러 사람의 방명록에 한 번에 글을 남겨요", badge = guestbookStatus, onClick = onOpenGuestbook)
-            RowDivider(uiColors)
-            MoreRow(uiColors, Icons.Outlined.PersonSearch, uiColors.success, "반고닉 글 찾기",
-                "한 사람이 갤러리에 쓴 글을 모아요", badge = userPostsStatus, onClick = onOpenUserPosts)
+            if (all) add {
+                MoreRow(uiColors, Icons.Outlined.Forum, uiColors.success, "방명록",
+                    "여러 사람의 방명록에 한 번에 글을 남겨요", badge = guestbookStatus, onClick = onOpenGuestbook)
+            }
+            if (all) add {
+                MoreRow(uiColors, Icons.Outlined.PersonSearch, uiColors.success, "반고닉 글 찾기",
+                    "한 사람이 갤러리에 쓴 글을 모아요", badge = userPostsStatus, onClick = onOpenUserPosts)
+            }
+        }
+        if (rows.isNotEmpty()) {
+            SectionLabel("기능", uiColors)
+            MoreCard(uiColors) {
+                rows.forEachIndexed { index, row ->
+                    if (index > 0) RowDivider(uiColors)
+                    row()
+                }
+            }
         }
 
         Spacer(Modifier.height(12.dp))
-        SectionLabel("앱 설정", uiColors)
+        SectionLabel(if (all) "앱 설정" else "안내", uiColors)
         MoreCard(uiColors) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .toggleable(value = isDarkTheme, role = Role.Switch, onValueChange = onDarkThemeChange)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconBadge(Icons.Outlined.DarkMode, uiColors.textSecondary)
-                Spacer(Modifier.width(14.dp))
-                Text("다크 모드", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                Switch(checked = isDarkTheme, onCheckedChange = null, colors = dccleanerSwitchColors(uiColors))
+            if (all) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .toggleable(value = isDarkTheme, role = Role.Switch, onValueChange = onDarkThemeChange)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconBadge(Icons.Outlined.DarkMode, uiColors.textSecondary)
+                    Spacer(Modifier.width(14.dp))
+                    Text("다크 모드", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    Switch(checked = isDarkTheme, onCheckedChange = null, colors = dccleanerSwitchColors(uiColors))
+                }
+                RowDivider(uiColors)
             }
-            RowDivider(uiColors)
             MoreRow(uiColors, Icons.AutoMirrored.Outlined.HelpOutline, uiColors.textSecondary, "도움말", onClick = onOpenManual)
-            RowDivider(uiColors)
-            MoreRow(uiColors, Icons.Outlined.SupportAgent, uiColors.textSecondary, "문의하기", onClick = onContact)
-            RowDivider(uiColors)
-            MoreRow(uiColors, Icons.Outlined.Info, uiColors.textSecondary, "앱 정보", trailing = currentVersion, onClick = onAppInfo)
+            if (all) {
+                RowDivider(uiColors)
+                MoreRow(uiColors, Icons.Outlined.SupportAgent, uiColors.textSecondary, "문의하기", onClick = onContact)
+                RowDivider(uiColors)
+                MoreRow(uiColors, Icons.Outlined.Info, uiColors.textSecondary, "앱 정보", trailing = currentVersion, onClick = onAppInfo)
+            }
             RowDivider(uiColors)
             MoreRow(uiColors, Icons.Outlined.Shield, uiColors.textSecondary, "개인정보처리방침", onClick = onOpenPrivacy)
         }
@@ -177,11 +196,11 @@ private fun MoreRow(
     description: String? = null,
     badge: String? = null,
     trailing: String? = null,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     badgeColor: Color = uiColors.primary
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 56.dp)
+        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).heightIn(min = 56.dp)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -212,7 +231,7 @@ private fun MoreRow(
             Text(trailing, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
             Spacer(Modifier.width(4.dp))
         }
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = uiColors.textSecondary)
+        if (onClick != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = uiColors.textSecondary)
     }
 }
 
@@ -231,6 +250,10 @@ internal fun NoLoginToolsSection(
     /** 리캡 기간(12월 1일~1월 10일)이나 만드는 중일 때만. null이면 타일을 숨긴다. */
     onOpenRecap: (() -> Unit)? = null
 ) {
+    val features = LocalScreenFeatures.current
+    val showRanking = features.galleryRanking
+    val showUserPosts = features.moreTools
+    if (!showRanking && !showUserPosts && onOpenRecap == null) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionLabel("로그인 없이 쓰기", uiColors)
         if (onOpenRecap != null) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) { NoLoginTile(uiColors, Icons.Outlined.AutoAwesome, "내 디시 리캡", recapStatus, strong = true, onOpenRecap) }
@@ -238,15 +261,14 @@ internal fun NoLoginToolsSection(
             { NoLoginTile(uiColors, Icons.Outlined.Leaderboard, "갤창랭킹", rankingStatus, strong = false, onOpenRanking) }
         val userPosts: @Composable RowScope.() -> Unit =
             { NoLoginTile(uiColors, Icons.Outlined.PersonSearch, "반고닉 글 찾기", userPostsStatus, strong = false, onOpenUserPosts) }
-        if (LocalDensity.current.fontScale > 1.15f) {
-            // 큰 글씨에선 반 칸에 "반고닉 글 / 찾기"가 두 줄로 꺾여 한 줄씩 쌓는다.
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) { ranking() }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) { userPosts() }
-        } else {
+        val tiles = listOfNotNull(ranking.takeIf { showRanking }, userPosts.takeIf { showUserPosts })
+        if (tiles.size == 1 || LocalDensity.current.fontScale > 1.15f) {
+            // 큰 글씨에선 반 칸에 "반고닉 글 / 찾기"가 두 줄로 꺾여 한 줄씩 쌓는다(타일이 하나뿐이어도 한 줄 전체).
+            tiles.forEach { tile -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) { tile() } }
+        } else if (tiles.isNotEmpty()) {
             // 두 타일 높이를 맞춘다(한쪽에만 "만드는 중"이 붙어도 가지런하게).
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ranking()
-                userPosts()
+                tiles.forEach { tile -> tile() }
             }
         }
     }

@@ -1,6 +1,10 @@
 package com.dccleaner.app.recap
 
-import java.time.LocalDate
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
+import kotlinx.datetime.number
+import kotlinx.datetime.plus
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -8,8 +12,8 @@ import kotlin.test.assertIs
 
 /** 다시 로그인했을 때 리캡을 남길지(같은 계정) 지울지(다른 계정·로그인 풀림 실패). */
 class MyRecapKeepTest {
-    private val year = LocalDate.of(2026, 1, 1)
-    private val done = MyRecapState.Done("alice", buildMyRecap(emptyList(), emptyList(), year, year.plusDays(364)), run = 1)
+    private val year = LocalDate(2026, 1, 1)
+    private val done = MyRecapState.Done("alice", buildMyRecap(emptyList(), emptyList(), year, year.plus(364, DateTimeUnit.DAY)), run = 1)
 
     @AfterTest fun reset() = MyRecapRunner.cancel()
 

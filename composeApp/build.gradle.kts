@@ -27,6 +27,20 @@ kotlin {
 
     jvm("desktop")
 
+    // 아이폰 사파리(유저스크립트)에서 같은 화면을 그린다(Wasm). 사파리 27.2 흰 화면 우회는 맨 아래 unpackSkikoWasmRuntime.
+    @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
+    wasmJs {
+        browser {
+            commonWebpackConfig { outputFileName = "dccleaner-web.js" }
+            // 브라우저 DOM으로 갤로그를 푸는 시험은 진짜 브라우저(크롬 헤드리스)에서 돈다. CHROME_BIN이 없으면 건너뛴다.
+            testTask {
+                enabled = System.getenv("CHROME_BIN") != null
+                useKarma { useChromeHeadless() }
+            }
+        }
+        binaries.executable()
+    }
+
     sourceSets {
         val commonMain by getting {
             dependencies {
@@ -36,6 +50,8 @@ kotlin {
                 implementation(libs.compose.ui)
                 implementation(libs.compose.material.icons.extended)
                 implementation(libs.kotlinx.coroutines.core)
+                api(project(":shared"))
+                implementation(libs.kotlin.serialization.json)
             }
         }
         val jvmMain by creating {
@@ -46,7 +62,6 @@ kotlin {
                 implementation(libs.okhttp.urlconnection)
                 implementation(libs.jsoup)
                 implementation(project(":re2j"))
-                implementation(libs.kotlin.serialization.json)
                 implementation(libs.twocaptcha)
                 implementation(libs.gson)
             }
@@ -60,6 +75,24 @@ kotlin {
         val commonTest by getting {
             dependencies {
                 implementation(kotlin("test"))
+            }
+        }
+        // 정규식 삭제 조건: 앱 re2j를 코틀린으로 옮긴 판(앱과 같은 판정).
+        val wasmJsMain by getting {
+            dependencies {
+                implementation(project(":re2kt"))
+            }
+        }
+        // 웹 삭제 요청·엔진 시험이 기다림(10초 재시도·2Captcha 확인)을 가상 시간으로 돈다.
+        val wasmJsTest by getting {
+            dependencies {
+                implementation(libs.kotlinx.coroutines.test)
+            }
+        }
+        // 앱 정규식 규칙과 웹 판(re2kt)이 같은 답을 내는지 대조한다(앱 실행 파일에는 안 들어간다).
+        val desktopTest by getting {
+            dependencies {
+                implementation(project(":re2kt"))
             }
         }
         val desktopMain by getting {
@@ -162,5 +195,25 @@ tasks.register("verifyDesktopRuntimeRestore", Exec::class) {
         }
         check(launcher.isFile) { "Packaged desktop launcher was not found: $launcher" }
         commandLine(launcher.absolutePath, "--verify-storage-runtime")
+    }
+}
+
+// shortcut: iOS·macOS 사파리 27.2의 WebKit 버그(329421, JS에서 Wasm으로 꼬리 호출하면 소수 인자가 0이 됨) 때문에
+// 웹 Compose가 흰 화면이 된다(CMP-10986). skiko.mjs의 전달 함수를 try 안에서 부르게 바꿔 꼬리 호출을 피한다.
+// 사파리 27.3 이상이 충분히 퍼지거나 skiko가 직접 고치면 지운다.
+tasks.matching { it.name == "unpackSkikoWasmRuntime" }.configureEach {
+    val skikoFile = layout.buildDirectory.file("compose/skiko-for-web-runtime/skiko.mjs")
+    doLast {
+        val file = skikoFile.get().asFile
+        check(file.exists()) { "skiko.mjs가 없어요: 사파리 꼬리 호출 우회를 확인하세요" }
+        val pattern = Regex("""export let (\w+) = \(\.\.\.a\) => \(\1 = loadedWasm._\["\1"\]\)\(\.\.\.a\)""")
+        val original = file.readText()
+        val patched = pattern.replace(original) { m ->
+            val name = m.groupValues[1]
+            // catch에서 다시 던지는 모양이라야 압축기(terser)가 꼬리 호출로 되돌리지 않는다.
+            """export let $name = (...a) => { try { return ($name = loadedWasm._["$name"])(...a) } catch (e) { throw e } }"""
+        }
+        check(patched != original) { "skiko.mjs 모양이 바뀌었어요: 사파리 꼬리 호출 우회가 적용되지 않았어요" }
+        file.writeText(patched)
     }
 }

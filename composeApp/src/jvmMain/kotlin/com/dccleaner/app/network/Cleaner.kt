@@ -18,7 +18,6 @@ import java.net.CookieManager
 import java.net.CookiePolicy
 import java.net.HttpCookie
 import java.net.URI
-import java.net.URLDecoder
 import java.net.URLEncoder
 import okhttp3.JavaNetCookieJar
 import java.time.LocalDate
@@ -63,8 +62,6 @@ internal fun gallogListItemText(linkElement: Element?, postType: String): String
         linkElement?.selectFirst("p.txt")?.text().orEmpty()
     }
 
-/** 갤로그 글 줄의 댓글 수 칸(`[3]`, 보이스리플이 붙으면 `[3/1]`)의 앞 숫자. 칸이 없으면(댓글 없음) 0. */
-internal fun gallogCommentNum(text: String?): Int = text?.let { Regex("""\d+""").find(it)?.value?.toIntOrNull() } ?: 0
 
 internal fun gallogTotalCount(doc: org.jsoup.nodes.Document): Int? =
     doc.selectFirst("div.option_sort.gallog > span.num")
@@ -84,19 +81,6 @@ internal enum class GallogListPage { LIST, PAST_END, UNREADABLE }
 /** 목록 위 공개 표시가 "비공개"인 갤로그(로그인이 풀렸거나 남의 눈으로 보면 글이 비어 보인다). */
 internal fun gallogShowsPrivate(doc: org.jsoup.nodes.Document): Boolean =
     doc.select("div.option_sort.gallog span.greybox").any { it.text().trim() == "비공개" }
-
-/** 갤로그 목록 한 쪽을 읽은 결과. [failure]는 못 받은 까닭(로그용, 개인 정보 없음). */
-/** [loggedOut]면 갤로그가 로그인이 풀린 화면으로 왔다(다시 받아도 같아 바로 멈춘다). [gallogBlocked]면 디시가 갤로그를 막아 쉬는 중([GallogWork]). */
-internal class GallogListRead(
-    val result: PostListResult, val failure: String? = null, val privateGallog: Boolean = false, val loggedOut: Boolean = false,
-    val gallogBlocked: Boolean = false
-)
-
-/** 갤로그 첫 화면 응답(로그인 없이 만드는 리캡). [html]이 null이면 못 받은 것, [notFound]면 없는 식별코드(404). */
-internal class GallogHomeReply(val html: String?, val notFound: Boolean = false, val blocked: Boolean = false, val failure: String? = null, val gallogBlocked: Boolean = false)
-
-/** 갤로그 달력 한 달 응답. [html]이 null이면 못 받은 것, [blocked]면 403(다시 두드리지 않는다), [gallogBlocked]면 막혀 쉬는 중([GallogWork]). */
-internal class GallogCalendarReply(val html: String?, val blocked: Boolean = false, val failure: String? = null, val gallogBlocked: Boolean = false)
 
 // 실제: 끝을 넘은 쪽은 HTTP 200 + `location.replace("?p=N")` 한 줄만 온다(갤로그 목록·방명록 모두).
 private val GALLOG_PAST_END_SCRIPT = Regex("""location\.replace\(\s*["']\?p=\d+["']\s*\)""")
@@ -218,10 +202,6 @@ internal fun parseDcconPackage(text: String): DcconPackage? = runCatching {
     DcconPackage(info.stringValue("package_idx"), info.stringValue("title"), paths).takeIf { it.idx.isNotEmpty() && paths.isNotEmpty() }
 }.getOrNull()
 
-/** 디시콘 그림 주소(`…/dccon.php?no=값`)에서 값을 꺼낸다. */
-internal fun dcconPath(url: String): String? =
-    url.substringAfter("dccon.php?no=", "").substringBefore('&').takeIf { it.isNotEmpty() }
-
 private fun JsonObject.stringValue(key: String): String =
     this[key]?.jsonPrimitive?.content.orEmpty()
 
@@ -261,7 +241,7 @@ class Cleaner private constructor(
     private val debugLogger: CleanerDebugLogger = NoOpCleanerDebugLogger,
     private val loginBoxUrl: String,
     private val loginSubmitUrl: String
-) : CleanerPort, CommentMonitorPort {
+) : CleanerPort, CommentMonitorPort, com.dccleaner.app.recap.RecapGallog {
     companion object {
 
         private const val USER_AGENT =
@@ -270,10 +250,10 @@ class Cleaner private constructor(
             "6LcJyr4UAAAAAOy9Q_e9sDWPSHJ_aXus4UnYLfgL"
 
 
-        const val POST_REQUEST_DELAY = 1000L // 글 요청 간 최소 1초 딜레이
+        const val POST_REQUEST_DELAY = com.dccleaner.app.runtime.POST_REQUEST_DELAY_MILLIS // 글 요청 간 최소 1초 딜레이
         /** 큰 움직이는 디시콘은 1~2MB라 넉넉히 둔다. */
         private const val DCCON_IMAGE_MAX_BYTES = 4L * 1024 * 1024
-        const val PAGE_REQUEST_DELAY = 900L
+        const val PAGE_REQUEST_DELAY = com.dccleaner.app.runtime.PAGE_REQUEST_DELAY_MILLIS
         private const val MAX_ATTEMPT = 5
         private const val TIMEOUT_SECONDS = 30L
 
@@ -582,7 +562,7 @@ class Cleaner private constructor(
         resetCaptchaState()
     }
 
-    suspend fun checkLoginSession(): Boolean? = loginMutex.withLock {
+    override suspend fun checkLoginSession(): Boolean? = loginMutex.withLock {
         withContext(Dispatchers.IO) {
             if (userId.isBlank()) return@withContext false
             try {
@@ -1010,6 +990,8 @@ class Cleaner private constructor(
         cachePostData: Boolean
     ): PostListResult = readGallogList(gno, postType, page, cachePostData).result
 
+    override suspend fun readRecapList(type: String, page: Int): GallogListRead = readGallogList("", type, page, cachePostData = false)
+
     /** [getPostList]와 같고, 못 받은 까닭([GallogListRead.failure])과 비공개 표시도 함께 준다(내 디시 리캡의 로그·안내에 쓴다). */
     internal suspend fun readGallogList(
         gno: String,
@@ -1116,7 +1098,7 @@ class Cleaner private constructor(
      * 내 갤로그 달력 한 달([year]년 [month]월). 활동한 날마다 글·댓글 수가 든 HTML 조각이 온다(풀기는 리캡이 한다).
      * 디시 웹 달력처럼 `ci_c` 쿠키 값을 `ci_t`로 보낸다. 쿠키가 없으면 갤로그 첫 화면을 한 번 받아 만들고, 그래도 없으면 못 받은 것으로 본다.
      */
-    internal suspend fun gallogCalendar(year: Int, month: Int): GallogCalendarReply = withContext(Dispatchers.IO) {
+    override suspend fun gallogCalendar(year: Int, month: Int): GallogCalendarReply = withContext(Dispatchers.IO) {
         try {
             // 다른 갤로그 요청(삭제·방명록)과 같은 방식으로 ci_c 쿠키를 찾는다.
             fun token() = cookieManager.cookieStore.cookies.find { it.name == "ci_c" }?.value
@@ -1146,7 +1128,7 @@ class Cleaner private constructor(
     }
 
     /** 갤로그 첫 화면(로그인 없이 만드는 리캡: 닉네임·비공개 칸 확인). 받으면 달력에 쓰는 ci_c 쿠키도 생긴다. */
-    internal suspend fun gallogHome(): GallogHomeReply = withContext(Dispatchers.IO) {
+    override suspend fun gallogHome(): GallogHomeReply = withContext(Dispatchers.IO) {
         try {
             execute(buildRequest("$GALLOG_URL/$userId")).use { response ->
                 when {
@@ -1166,7 +1148,7 @@ class Cleaner private constructor(
     }
 
     /** 앱 로그에 한 줄(개인 정보 없이 쓸 것). 리캡처럼 Cleaner 밖에서 도는 일이 쓴다. */
-    internal suspend fun appLog(tag: String, message: String) {
+    override suspend fun appLog(tag: String, message: String) {
         logSink?.addLog(tag, message)
     }
 
@@ -1287,7 +1269,7 @@ class Cleaner private constructor(
     }
 
     /** 디시콘 그림(gif·png, 움직이는 콘은 첫 장면용). 디시 주소를 Referer로 붙여야 받아진다. 너무 크거나 못 받으면 null. */
-    suspend fun dcconImage(path: String): ByteArray? = withContext(Dispatchers.IO) {
+    override suspend fun dcconImage(path: String): ByteArray? = withContext(Dispatchers.IO) {
         try {
             execute(buildRequest("https://dcimg5.dcinside.com/dccon.php?no=$path", mapOf("Referer" to "$GALL_BASE_URL/"))).use { response ->
                 val length = response.body.contentLength()
@@ -1871,17 +1853,6 @@ internal fun gallogRequestedGalleryUnavailable(
             options.none { it.attr("data-value") == requestedGalleryNo }
 }
 
-internal fun gallogPostGalleryId(postUrl: String): String? {
-    val encodedId = Regex("(?:[?&]|&amp;)id=([^&#]+)")
-        .find(postUrl)
-        ?.groupValues
-        ?.getOrNull(1)
-    if (encodedId.isNullOrBlank()) return null
-    return runCatching {
-        URLDecoder.decode(encodedId, Charsets.UTF_8.name())
-    }.getOrNull()?.takeIf(String::isNotBlank)
-}
-
 private data class CleanerRunLogCount(
     val postCount: Int = 0,
     val commentCount: Int = 0
@@ -1891,20 +1862,3 @@ private data class CleanerRunLogEntry(
     val headnum: String,
     val memo: String
 )
-
-/**
- * 2Captcha 키 확인 응답 판단. 2Captcha는 200에 `OK|…` 또는 `ERROR_…` 같은 대문자 코드 한 줄로 답한다.
- * 키 오류 코드(ERROR_KEY_DOES_NOT_EXIST·ERROR_WRONG_USER_KEY)면 false, 그 밖의 2Captcha 답이면 키는 맞다(true).
- * 2xx가 아니거나(5xx 등) 그 모양이 아니면(와이파이 로그인 페이지 HTML·JSON 등) 2Captcha가 답한 게 아니라 null.
- */
-internal fun twoCaptchaKeyCheckResult(httpCode: Int, body: String): Boolean? {
-    if (httpCode !in 200..299) return null
-    val text = body.trim()
-    return when {
-        text == "ERROR_KEY_DOES_NOT_EXIST" || text == "ERROR_WRONG_USER_KEY" -> false
-        text.startsWith("OK|") || TWOCAPTCHA_CODE.matches(text) -> true
-        else -> null
-    }
-}
-
-private val TWOCAPTCHA_CODE = Regex("[A-Z][A-Z0-9_]*")

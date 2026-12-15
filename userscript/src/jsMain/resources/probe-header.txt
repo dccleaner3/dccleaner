@@ -1,0 +1,9 @@
+// ==UserScript==
+// @name         디시클리너 아이폰 시험
+// @description  아이폰 사파리에서 디시클리너가 돌 수 있는지 읽기만 해서 확인해요(아무것도 지우지 않아요).
+// @version      0.1
+// @match        https://gallog.dcinside.com/*
+// @match        https://m.dcinside.com/*
+// @grant        GM.xmlHttpRequest
+// @run-at       document-end
+// ==/UserScript==

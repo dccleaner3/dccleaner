@@ -1,5 +1,8 @@
 package com.dccleaner.app.runtime
 
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.minus
+import kotlinx.datetime.toKotlinLocalDate
 import com.dccleaner.app.model.retryTask
 import com.dccleaner.app.network.Cleaner
 import com.dccleaner.app.network.FakeDc
@@ -214,9 +217,9 @@ class OddDcResponseFlowTest {
 
     /** 최근 글부터: 1쪽을 다 남기고 2쪽으로 넘어간 뒤 1쪽 글이 다른 곳에서 빠져도 당겨진 글을 놓치지 않고, 남긴 글은 또 세지 않는다. */
     @Test fun earlierPageShrinkingDuringNewestFirstDoesNotHidePulledPosts() = runBlocking {
-        val today = java.time.LocalDate.now()
+        val today = java.time.LocalDate.now().toKotlinLocalDate()
         Run {
-            add("posting", "22", "프로그래밍", "programming", 40, date = today.minusDays(10))
+            add("posting", "22", "프로그래밍", "programming", 40, date = today.minus(10, DateTimeUnit.DAY))
             add("posting", "22", "프로그래밍", "programming", 20, date = today) // 1쪽: 모두 남김(3일 안 지남)
         }.use { run ->
             val old = run.gallog.live("posting").filter { it.date != today }.map { it.no }

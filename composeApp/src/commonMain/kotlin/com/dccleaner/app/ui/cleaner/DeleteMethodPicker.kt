@@ -413,7 +413,7 @@ fun DeleteMethodPicker(
                 price = "무료", note = null, priceColor = Color.Unspecified) { onPick(DeleteMethod.GENERAL) }
             if (fastPrice != null) MethodRow(uiColors, "초고속", current == DeleteMethod.FAST,
                 accent = !(quietSelected && current == DeleteMethod.FAST),
-                detail = detail(fastSpeed, "캡챠 자동", bold = true),
+                detail = detail(fastSpeed, com.dccleaner.app.ui.screen.LocalScreenFeatures.current.fastMethodDetail, bold = true),
                 price = fastPrice, note = fastPriceNote, priceColor = uiColors.primary,
                 noteWarning = onFastPriceNote == null, onNote = onFastPriceNote) { onPick(DeleteMethod.FAST) }
             val twoCaptchaOn = current == DeleteMethod.TWO_CAPTCHA

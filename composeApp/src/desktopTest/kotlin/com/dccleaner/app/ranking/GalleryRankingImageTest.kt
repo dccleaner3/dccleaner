@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.time.LocalDate
+import kotlinx.datetime.LocalDate
 import java.util.zip.CRC32
 import javax.imageio.ImageIO
 import kotlin.math.abs
@@ -26,7 +26,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class GalleryRankingImageTest {
-    private val day = LocalDate.of(2026, 10, 1)
+    private val day = LocalDate(2026, 10, 1)
 
     private fun user(i: Int) = RankedUser(
         nick = "닉네임$i", idLabel = "user$i", activityMinutes = 500 - i, posts = 300 - i, comments = 900 - i,

@@ -268,7 +268,7 @@ fun StartDeletionDialog(
                                 val speed = proxy.speedMultiplier?.takeIf { it > 1 }
                                     ?.let { "평균 ${it}배 빠르게" } ?: "더 빠르게"
                                 Text(
-                                    "캡챠 없이 $speed".keepWords() + "\n" + "앱을 꺼도 계속 지워요".keepWords(),
+                                    "캡챠 없이 $speed".keepWords() + "\n" + (if (com.dccleaner.app.ui.screen.LocalScreenFeatures.current.inBrowser) "페이지를 닫아도 계속 지워요" else "앱을 꺼도 계속 지워요").keepWords(),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = uiColors.textSecondary
                                 )

@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.card
 
+import com.dccleaner.app.text.grouped
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -77,7 +78,7 @@ fun GuestbookProgressCard(
             autoStopReason != null -> "보내기를 멈췄어요"
             stopped -> "보내기를 중단했어요"
             failCount == 0 -> "모두 보냈어요"
-            else -> "${"%,d".format(successCount)}명에게 보냈어요"
+            else -> "${grouped((successCount).toLong())}명에게 보냈어요"
         }.keepWords(),
         icon = Icons.AutoMirrored.Filled.Send,
         iconTint = uiColors.primary,
@@ -93,7 +94,7 @@ fun GuestbookProgressCard(
         progressContent = {
             Column {
                 Text(
-                    "${"%,d".format(progressDone)} / ${"%,d".format(progressTotal)}명",
+                    "${grouped((progressDone).toLong())} / ${grouped((progressTotal).toLong())}명",
                     // 보내는 동안 늘어나는 숫자 폭을 고르게(삭제 진행 숫자와 같게).
                     style = MaterialTheme.typography.titleMedium.tabularNums,
                     fontWeight = FontWeight.SemiBold
@@ -111,7 +112,7 @@ fun GuestbookProgressCard(
                 if (reasonLines.isNotEmpty()) Column(Modifier.padding(start = 10.dp, top = 6.dp)) {
                     reasonLines.forEach { (reason, count) ->
                         Text(
-                            "${"%,d".format(count)}명 · $reason",
+                            "${grouped((count).toLong())}명 · $reason",
                             style = MaterialTheme.typography.bodySmall,
                             color = uiColors.textSecondary,
                             maxLines = 1,
@@ -121,8 +122,8 @@ fun GuestbookProgressCard(
                     }
                 }
                 if (stopped) Text(
-                    (if (autoStopReason != null) "연달아 실패해 남은 ${"%,d".format(progressTotal - progressDone)}명에게는 안 보냈어요"
-                    else "남은 ${"%,d".format(progressTotal - progressDone)}명에게는 보내지 않았어요").keepWords(),
+                    (if (autoStopReason != null) "연달아 실패해 남은 ${grouped((progressTotal - progressDone).toLong())}명에게는 안 보냈어요"
+                    else "남은 ${grouped((progressTotal - progressDone).toLong())}명에게는 보내지 않았어요").keepWords(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = uiColors.textSecondary,
                     modifier = Modifier.padding(top = if (reasonLines.isEmpty()) 4.dp else 6.dp)
@@ -138,6 +139,14 @@ fun GuestbookProgressCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = uiColors.textSecondary,
                     modifier = Modifier.padding(top = 12.dp)
+                )
+                // 사파리판은 페이지가 보내므로 삭제 진행 카드와 같은 주황 경고를 한 줄 더 둔다.
+                val stopWarning = com.dccleaner.app.ui.screen.LocalScreenFeatures.current.keepOpenWarning
+                if (isSending && stopWarning != null) Text(
+                    stopWarning.keepWords(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = uiColors.warningText,
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
         },
@@ -157,7 +166,7 @@ fun GuestbookProgressCard(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 52.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text(if (failCount > failedIds.size) "막아 둔 사람 빼고 ${"%,d".format(failedIds.size)}명 다시 보내기" else "실패한 ${"%,d".format(failedIds.size)}명 다시 보내기", textAlign = TextAlign.Center, color = uiColors.primary)
+                    Text(if (failCount > failedIds.size) "막아 둔 사람 빼고 ${grouped((failedIds.size).toLong())}명 다시 보내기" else "실패한 ${grouped((failedIds.size).toLong())}명 다시 보내기", textAlign = TextAlign.Center, color = uiColors.primary)
                 }
                 if (failedIds.isNotEmpty()) TextButton(
                     onClick = {
@@ -174,7 +183,7 @@ fun GuestbookProgressCard(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 52.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("보내지 않은 ${"%,d".format(progressTotal - progressDone)}명만 명단에 남기기", textAlign = TextAlign.Center, color = uiColors.primary)
+                    Text("보내지 않은 ${grouped((progressTotal - progressDone).toLong())}명만 명단에 남기기", textAlign = TextAlign.Center, color = uiColors.primary)
                 }
                 Button(
                     onClick = onClose,

@@ -12,7 +12,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.File
 import java.nio.file.Files
-import java.time.LocalDate
+import kotlinx.datetime.LocalDate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
 class GalleryRankingRunnerTest {
     init { com.dccleaner.app.network.FakeDc.noCommentListPace() }
 
-    private val day = LocalDate.of(2026, 10, 17)
+    private val day = LocalDate(2026, 10, 17)
     private val request = GalleryRankingRequest("https://gall.dcinside.com/mgallery/board/lists/?id=test", RankingPeriod.DAY, day..day)
     private var commentGate = CountDownLatch(0)
     /** 켜면 디시가 모든 요청에 503으로 답한다. */

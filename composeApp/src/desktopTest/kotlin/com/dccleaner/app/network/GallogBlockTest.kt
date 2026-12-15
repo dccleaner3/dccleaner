@@ -4,12 +4,13 @@ import com.dccleaner.app.model.DeleteResult
 import com.dccleaner.app.model.GallListResult
 import com.dccleaner.app.model.PostListResult
 import com.dccleaner.app.model.UserInfo
+import com.dccleaner.app.model.countsKnown
 import com.dccleaner.app.recap.RecapStop
 import com.dccleaner.app.recap.readRecapEntries
 import com.dccleaner.app.runtime.GallogWork
 import com.dccleaner.app.ui.card.withCommas
 import kotlinx.coroutines.runBlocking
-import java.time.LocalDate
+import kotlinx.datetime.LocalDate
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -107,13 +108,16 @@ class GallogBlockTest {
         assertEquals(2, reads)
         assertEquals("알 수 없음", withCommas(""))
         // 막히지 않았으면 예전처럼 한 번 더 읽고 그래도 안 되면 0.
-        assertEquals(UserInfo("", "0", "0", "abc"), pickUserInfo(null, "abc", 0, blocked = { false }) { reads++; null })
+        val fallback = pickUserInfo(null, "abc", 0, blocked = { false }) { reads++; null }
+        assertEquals(UserInfo("", "0", "0", "abc"), fallback)
+        // 화면은 0이지만 초고속 "계정 전체" 판단에서는 모름이다.
+        assertFalse(fallback.countsKnown())
         assertEquals(4, reads)
     }
 
     @Test
     fun recapRestsThroughABlockAndReadsOnByItself() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 50, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 50, LocalDate(2026, 3, 1))
         GallogWork.blockMillis = 200
         var once = true
         // 진짜 막힘: 그 쪽과 갤로그 첫 화면이 함께 빈다.
@@ -121,7 +125,7 @@ class GallogBlockTest {
         val retries = mutableListOf<Int?>()
         var rests = 0
         var rested = 0L
-        val entries = readRecapEntries(LocalDate.of(2026, 1, 1), fetch = { page(it) }, retryDelays = List(5) { 0L },
+        val entries = readRecapEntries(LocalDate(2026, 1, 1), fetch = { page(it) }, retryDelays = List(5) { 0L },
             onRetry = { attempt, _ -> retries += attempt },
             awaitGallogOpen = {
                 rests++
@@ -140,23 +144,23 @@ class GallogBlockTest {
 
     @Test
     fun calendarRowsWithAnEmptyFirstPageIsAFailureNotAnEmptyRecap() = runBlocking {
-        val read = suspend { readRecapEntries(LocalDate.of(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList(), expectedRows = 12) }
+        val read = suspend { readRecapEntries(LocalDate(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList(), expectedRows = 12) }
         assertFailsWith<RecapStop> { read() }
         // 달력을 모르면(또는 0이면) 정말 없는 것으로 본다.
-        assertTrue(readRecapEntries(LocalDate.of(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList()).isEmpty())
-        assertTrue(readRecapEntries(LocalDate.of(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList(), expectedRows = 0).isEmpty())
+        assertTrue(readRecapEntries(LocalDate(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList()).isEmpty())
+        assertTrue(readRecapEntries(LocalDate(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList(), expectedRows = 0).isEmpty())
     }
 
     @Test
     fun anEmptyListAfterADeleteOnThisDeviceIsNotAFailure() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate(2026, 3, 1))
         var mark = 0L
         // 리캡이 기다리는 사이 이 기기에서 삭제가 돌아 다 지웠다(달력 수 30은 예전 값).
-        val entries = readRecapEntries(LocalDate.of(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList(), expectedRows = 30,
+        val entries = readRecapEntries(LocalDate(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList(), expectedRows = 30,
             listMark = { mark }, awaitIdle = { if (mark == 0L) { mark++; synchronized(gallog) { gallog.items.clear() } } })
         assertTrue(entries.isEmpty())
         // 달력을 읽은 뒤 삭제가 돌았으면(부르는 쪽이 알려 줌) 첫 쪽 앞이어도 실패로 보지 않는다.
-        assertTrue(readRecapEntries(LocalDate.of(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList(), expectedRows = 30,
+        assertTrue(readRecapEntries(LocalDate(2026, 1, 1), fetch = { page(it) }, retryDelays = emptyList(), expectedRows = 30,
             calendarFresh = false).isEmpty())
     }
 

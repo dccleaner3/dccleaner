@@ -7,7 +7,9 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import java.time.LocalDate
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.toJavaLocalDate
+import kotlinx.datetime.toKotlinLocalDate
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -118,7 +120,7 @@ internal class FakeGallog(val uid: String) {
 
     private var nextNo = 1
 
-    @Synchronized fun add(type: String, cno: String, galleryName: String, galleryId: String, count: Int, date: LocalDate = LocalDate.now(), sticky: Boolean = false, text: String? = null, replies: Int = 0) {
+    @Synchronized fun add(type: String, cno: String, galleryName: String, galleryId: String, count: Int, date: LocalDate = java.time.LocalDate.now().toKotlinLocalDate(), sticky: Boolean = false, text: String? = null, replies: Int = 0) {
         repeat(count) {
             val no = nextNo++
             items.add(0, Item(no, type, cno, galleryName, galleryId, 1_000_000L + no, date, text ?: "${type}-$no", sticky, replies))
@@ -178,7 +180,7 @@ internal class FakeGallog(val uid: String) {
 			$body
 			<div class="nameday "><span class="gall_name">
 								${item.galleryName}</span>
-				<span class="date">${item.date.format(DOT_DATE)}</span>
+				<span class="date">${item.date.toJavaLocalDate().format(DOT_DATE)}</span>
 			</div>
 		  </a>
 		</div>

@@ -79,7 +79,7 @@ fun CommentDeleteConditionCard(
             )
             DeleteSectionDivider(uiColors)
             AdvancedOptions {
-                DeleteSwitchRow(
+                if (com.dccleaner.app.ui.screen.LocalScreenFeatures.current.postDetailConditions) DeleteSwitchRow(
                     uiColors, "내 글에 단 댓글만", null, myPostFilterEnabled, onMyPostFilterEnabledChange
                 )
                 DeleteSwitchRow(

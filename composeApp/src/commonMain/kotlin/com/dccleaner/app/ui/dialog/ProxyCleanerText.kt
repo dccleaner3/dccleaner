@@ -49,10 +49,21 @@ internal fun formatApproximateDuration(totalSeconds: Long, stepMinutes: Long = 3
  * (30분 단위는 1만 개 약 1시간 7분이 1시간 30분이 돼 너무 길게 보여서 10분, 사용자 2026-11-25). 웹 계산 페이지(docs/estimate.html)와 같은 규칙.
  * 일반 삭제 시간은 그대로 [formatQuoteDuration]을 쓴다.
  */
-internal fun formatProxyDuration(totalSeconds: Long): String {
+internal fun formatProxyDuration(totalSeconds: Long): String = formatQuoteDuration(proxyShownSeconds(totalSeconds), stepMinutes = 10L)
+
+/** 초고속 시간은 늦게 끝나 보이지 않게 올린다: 1시간 미만 1분, 하루 미만 10분, 그 위 0.1일 단위. */
+private fun proxyShownSeconds(totalSeconds: Long): Long {
     val step = when { totalSeconds < 3_600L -> 60L; totalSeconds < 86_400L -> 600L; else -> 8_640L }
-    return formatQuoteDuration((totalSeconds + step - 1) / step * step, stepMinutes = 10L)
+    return (totalSeconds + step - 1) / step * step
 }
+
+/**
+ * 초고속 시간([proxySeconds], [formatProxyDuration]으로 보임) 옆에 일반 삭제 시간([generalSeconds], 10분 반올림)을 비교로 보일지.
+ * 적은 개수에서는 초고속을 분 단위로 올려 보여 일반 삭제가 같거나 더 빨라 보이므로, 보이는 값이 더 길 때만 보인다.
+ */
+internal fun generalShownSlower(proxySeconds: Long, generalSeconds: Long): Boolean =
+    generalSeconds > proxyShownSeconds(proxySeconds) &&
+        formatQuoteDuration(generalSeconds, stepMinutes = 10L) != formatProxyDuration(proxySeconds)
 
 /** 좁은 칸의 시간: 하루가 넘으면 "약 2.3일"로 줄인다. 그보다 짧으면 [formatApproximateDuration]. */
 internal fun formatQuoteDuration(totalSeconds: Long, stepMinutes: Long = 30L): String {

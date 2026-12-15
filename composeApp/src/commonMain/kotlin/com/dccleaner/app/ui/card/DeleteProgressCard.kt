@@ -111,7 +111,8 @@ fun DeleteProgressCard(
     val numbersOnly = !proxyMode && isNumbersOnlyJob(currentGallery)
     val retryCount = runResult?.failures?.let { it.postNumbers.size + it.commentNumbers.size } ?: 0
     var showLogs by remember { mutableStateOf(false) }
-    val completedGalleries = remember(deleteLog) { deleteLog.filter { it.isDeleteGalleryCompletionLog() } }
+    // 번호만 지우는 작업은 갤러리 자리에 작업 이름("못 지운 댓글 다시 시도")이 들어가고 위 합계와 같아 갤러리별 결과를 두지 않는다.
+    val completedGalleries = remember(deleteLog, numbersOnly) { if (numbersOnly) emptyList() else deleteLog.filter { it.isDeleteGalleryCompletionLog() } }
     val solvingCaptcha = deleteLog.lastOrNull()?.contains("2Captcha 캡챠 해결 중") == true
     // 일반 삭제가 끝나지 않고 멈췄다. 사용자가 중단한 것만 "중단했어요"라고 하고, 오류·저장 실패 등은 까닭을 함께 보인다.
     val stopped = !proxyMode && !isDeleting && !isCompleted
@@ -295,7 +296,8 @@ fun DeleteProgressCard(
                             resultCounts?.let { c ->
                                 ProgressStatRow(Modifier, *listOfNotNull(
                                     ProgressStatCell("지움", c.deleted),
-                                    ProgressStatCell("남김", c.kept, uiColors.textSecondary).takeIf { !numbersOnly },
+                                    // 다시 시도에서 원글이 남의 글로 확인된 댓글은 남김이 된다: 그때는 번호만 지우는 작업이어도 보인다(갤러리별 줄을 숨겨 여기에만 남는다).
+                                    ProgressStatCell("남김", c.kept, uiColors.textSecondary).takeIf { !numbersOnly || c.kept > 0 },
                                     ProgressStatCell("못 지움", c.failed, if (c.failed > 0) uiColors.danger else uiColors.textSecondary)
                                 ).toTypedArray())
                             }
@@ -351,7 +353,8 @@ fun DeleteProgressCard(
                         }
                         // 맨 아래 줄: 창을 닫아도 계속된다는 안내와 상세 로그. 일반 삭제는 이 기기에서 돌아 앱을 끄면 멈춘다(안드로이드도 최근 앱에서 밀어 끄면 중단). 서버는 상세 로그를 보내지 않으므로 초고속에는 로그가 없다.
                         // 캡챠를 기다리는 동안은 멈춰 있어 "계속돼요"가 틀린 말이라 두지 않는다(위 상태 줄이 캡챠를 풀면 이어진다고 알린다).
-                        val reassurance = if (!isDeleting || waitingCaptcha) null else if (proxyMode) "앱을 꺼도 서버가 계속 지워요" else "이 창을 닫아도\u00A0계속돼요 · 앱은\u00A0켜\u00A0두세요"
+                        val reassurance = if (!isDeleting || waitingCaptcha) null else if (proxyMode) (if (com.dccleaner.app.ui.screen.LocalScreenFeatures.current.inBrowser) "이 페이지를 닫아도 서버가 계속 지워요" else "앱을 꺼도 서버가 계속 지워요")
+                            else com.dccleaner.app.ui.screen.LocalScreenFeatures.current.keepOpenNote ?: "이 창을 닫아도\u00A0계속돼요 · 앱은\u00A0켜\u00A0두세요"
                         if (reassurance == null && !proxyMode) {
                             // 안내가 없으면(끝남·중단·캡챠 대기) 줄 전체를 "상세 로그 ⌄" 목록 줄로 둔다(사용자 2026-12-09: 오른쪽 "로그 ›"만 남아
                             // 왼쪽이 비어 어색했음, 시안 채점 1등). 아래로 펼쳐지므로 ›가 아닌 ⌄/⌃.
@@ -367,11 +370,16 @@ fun DeleteProgressCard(
                         } else if (reassurance != null) {
                             HorizontalDivider(color = uiColors.outline)
                             // 초고속은 로그 버튼이 없어 위아래를 넓혀 일반 진행 화면의 아래 칸과 높이를 맞춘다.
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = if (proxyMode) 14.dp else 8.dp),
+                            val warning = com.dccleaner.app.ui.screen.LocalScreenFeatures.current.keepOpenWarning?.takeIf { !proxyMode }
+                            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = if (proxyMode) 14.dp else 8.dp,
+                                bottom = if (proxyMode) 14.dp else if (warning != null) 0.dp else 8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Text(reassurance.keepWords(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
                                 if (!proxyMode) LogToggle(showLogs) { showLogs = !showLogs }
                             }
+                            // 경고는 "로그 ›"와 한 줄을 다투지 않게 아래 줄 전체 폭으로(아이폰: 사파리를 떠나면 멈춘다).
+                            warning?.let { Text(it.keepWords(), Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 10.dp),
+                                style = MaterialTheme.typography.bodySmall, color = uiColors.warningText) }
                         }
                     }
                 }
@@ -399,7 +407,8 @@ fun DeleteProgressCard(
                     secondaryActions?.invoke(this)
                     if (isCompleted && retryCount > 0 && onRetryFailed != null) {
                         OutlinedButton(onClick = onRetryFailed, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
-                            Text("못 지운 ${formatCompactNumber(retryCount)}개 다시 시도")
+                            // 테두리 버튼 기본 글자색은 회색이라 꺼진 버튼처럼 보인다(방명록 "실패한 N명 다시 보내기"와 같은 색).
+                            Text("못 지운 ${formatCompactNumber(retryCount)}개 다시 시도", color = uiColors.primary)
                         }
                     }
                     Button(shape = RoundedCornerShape(12.dp), onClick = close, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {

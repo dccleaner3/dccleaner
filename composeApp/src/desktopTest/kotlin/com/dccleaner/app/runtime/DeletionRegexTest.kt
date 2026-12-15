@@ -6,6 +6,7 @@ import com.dccleaner.app.ui.cleaner.DeleteFilterType.*
 import com.dccleaner.app.ui.cleaner.inputError
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class DeletionRegexTest {
     private fun error(regex: String, label: String = "글 제목") =
@@ -86,5 +87,18 @@ class DeletionRegexSheetInputTest {
         "a".repeat(200).validateDeletionRegex(enabled = true, label = "글 제목")
         val error = assertFailsWith<IllegalArgumentException> { "a".repeat(201).validateDeletionRegex(enabled = true, label = "댓글 내용") }
         kotlin.test.assertEquals("댓글 내용 정규식은 200자까지 입력할 수 있어요.", error.message)
+    }
+
+    @Test
+    fun rejectsRegexWithSurroundingWhitespace() {
+        // `공지 `는 "…공지" 제목에 안 맞아 "맞지 않는 것만"이면 남길 글을 지운다.
+        for (regex in listOf("공지 ", " 공지", "공지\n", "/공지/i ")) {
+            val error = assertFailsWith<IllegalArgumentException>(regex) { regex.validateDeletionRegex(enabled = true, label = "글 제목") }
+            assertTrue("빈칸" in error.message.orEmpty(), error.message)
+        }
+        "공지 일기".validateDeletionRegex(enabled = true, label = "글 제목")
+        "[ ]광고".validateDeletionRegex(enabled = true, label = "글 제목")
+        // 시트도 몰래 자르지 않고 알린다(` 광고`가 `광고`로 넓어지지 않게).
+        assertTrue(DeleteFilterOption(POST_TITLE_REGEX, " 광고").inputError().orEmpty().contains("빈칸"))
     }
 }

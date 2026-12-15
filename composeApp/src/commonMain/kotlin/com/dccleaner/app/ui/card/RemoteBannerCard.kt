@@ -75,7 +75,8 @@ fun RemoteBannerCard(
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = banner.text,
+                    // 낱말 가운데("다/시")에서 줄이 바뀌지 않게(그림 글자 묶음은 그대로 둔다).
+                    text = banner.text.keepBannerWords(),
                     modifier = Modifier.weight(1f),
                     color = contentColor,
                     style = MaterialTheme.typography.bodyLarge,
@@ -123,6 +124,13 @@ fun RemoteBannerCard(
         }
     }
 }
+
+/** [com.dccleaner.app.ui.dialog.keepWords]와 같되, 그림 글자(대리 쌍·이음 글자·모양 고르기) 사이엔 넣지 않는다(원격 글은 그림 글자가 들어올 수 있다). */
+internal fun String.keepBannerWords(): String = split(' ').joinToString(" ") { w ->
+    buildString { w.forEachIndexed { i, c -> if (i > 0 && c.joins() && w[i - 1].joins()) append('\u2060'); append(c) } }
+}
+
+private fun Char.joins() = !isSurrogate() && this != '\u200D' && this != '\n' && this !in '\uFE00'..'\uFE0F' && this != '\u20E3'
 
 private fun parseHexColor(value: String?): Color? {
     val hex = value?.trim()?.removePrefix("#") ?: return null

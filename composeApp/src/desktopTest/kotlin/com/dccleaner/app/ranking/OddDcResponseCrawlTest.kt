@@ -12,8 +12,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import java.time.LocalDate
-import java.time.LocalDateTime
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -56,7 +56,7 @@ class OddDcResponseCrawlTest {
 
     /** 갤러리 g: 글 250개(10분 간격), 목록 100개씩 3쪽. 끝을 넘은 쪽은 실제처럼 마지막 쪽으로 302. */
     private fun rankingDc(oddPage: (page: Int) -> FakeDc.Reply? = { null }): FakeDc {
-        val now = LocalDateTime.now(KST).minusMinutes(5)
+        val now = kstNow().minusMinutes(5)
         val rows = (0 until 250).map { i -> Row(1250L - i, "닉${i % 7}", if (i % 2 == 0) "u${i % 7}" else "", if (i % 2 == 0) "" else "1.${i % 7}", now.minusMinutes(i * 10L), comments = if (i < 3) 1 else 0) }
         return FakeDc { request ->
             val url = request.url
@@ -79,7 +79,7 @@ class OddDcResponseCrawlTest {
     private fun collect(dc: FakeDc): Int = runBlocking {
         // 막힘에서 1분씩 쉬지 않게(쉬는 시간은 blockedListWaitsLongerAndShowsTheBlock이 따로 본다).
         val crawler = GalleryRankingCrawler(dc.client, listBlockRetryMillis = 100)
-        val today = LocalDate.now(KST)
+        val today = kstToday()
         var posts = 0
         try {
             withTimeout(30_000) {
@@ -101,7 +101,7 @@ class OddDcResponseCrawlTest {
     @Test fun blockedListWaitsLongerAndShowsTheBlock(): Unit = runBlocking {
         val dc = rankingDc { page -> if (page == 2) FakeDc.ok("") else null }
         val crawler = GalleryRankingCrawler(dc.client, listGiveUpMillis = 500, listBlockGiveUpMillis = 2_500, listBlockRetryMillis = 300)
-        val today = LocalDate.now(KST)
+        val today = kstToday()
         var seenBlocked = false
         val started = System.nanoTime()
         try {
@@ -124,7 +124,7 @@ class OddDcResponseCrawlTest {
     @Test fun reachingTheStartDoesNotWaitForBlockedLaterPages(): Unit = runBlocking {
         // 글은 10분 간격이라 오늘 0시는 늘 1~2쪽 안이다. 3쪽은 계속 막혀 있다.
         val dc = rankingDc { page -> if (page == 3) FakeDc.ok("") else null }
-        val today = LocalDate.now(KST)
+        val today = kstToday()
         var posts = 0
         val started = System.nanoTime()
         try {
@@ -141,7 +141,7 @@ class OddDcResponseCrawlTest {
     @Test fun listFailureWaitsBeforeGivingUp(): Unit = runBlocking {
         val dc = rankingDc { page -> if (page == 2) FakeDc.Reply(503, "") else null }
         val crawler = GalleryRankingCrawler(dc.client, listGiveUpMillis = 4_000)
-        val today = LocalDate.now(KST)
+        val today = kstToday()
         val started = System.nanoTime()
         try {
             assertFailsWith<GalleryRankingException> {
@@ -159,7 +159,7 @@ class OddDcResponseCrawlTest {
      * '본 가장 작은 번호 이상이면 본 글'로 거르면 여기서 5개를 잃는다.
      */
     @Test fun shiftedPagesAndABumpedPostAtAPageBottomKeepEveryPostOnce(): Unit = runBlocking {
-        val now = LocalDateTime.now(KST).minusMinutes(5)
+        val now = kstNow().minusMinutes(5)
         fun row(no: Long) = Row(no, "닉", "u", "", now.minusMinutes(1000 - no))
         val pages = listOf(
             (1000L downTo 901L).map(::row),
@@ -178,7 +178,7 @@ class OddDcResponseCrawlTest {
         }
         val seen = ArrayList<Long>()
         try {
-            val today = LocalDate.now(KST)
+            val today = kstToday()
             withTimeout(30_000) {
                 GalleryRankingCrawler(dc.client).collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"),
                     today.minusDays(3)..today, CommentTargets(), { seen += it.no }, {})
@@ -202,7 +202,7 @@ class OddDcResponseCrawlTest {
         }
         val seen = ArrayList<Long>()
         try {
-            val today = LocalDate.now(KST)
+            val today = kstToday()
             withTimeout(60_000) {
                 GalleryRankingCrawler(dc.client).collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"),
                     today.minusDays(3)..today, CommentTargets(), { seen += it.no }, {})
@@ -213,7 +213,7 @@ class OddDcResponseCrawlTest {
 
     /** 3쪽까지 읽은 뒤 새 글 650개가 한꺼번에 올라오면, 이미 본 1~3쪽 글이 7~10쪽에 다시 온다. 한 번만 센다. */
     @Test fun manyNewPostsBetweenBatchesAreNotCountedTwice() {
-        val now = LocalDateTime.now(KST).minusMinutes(5)
+        val now = kstNow().minusMinutes(5)
         val old = (0 until 1200).map { i -> Row(10_000L - i, "닉", "u", "", now.minusMinutes(2000L + i)) }
         val fresh = (0 until 650).map { j -> Row(20_000L - j, "닉", "u", "", now.minusMinutes(1000L + j)) }
         var list = old
@@ -234,7 +234,7 @@ class OddDcResponseCrawlTest {
      * 그 제자리는 1,000개 아래(11쪽)다. 거기서 다시 와도 한 번만 센다.
      */
     @Test fun bumpedPostWhoseRealPlaceIsFarBelowIsNotCountedTwice() {
-        val now = LocalDateTime.now(KST).minusMinutes(5)
+        val now = kstNow().minusMinutes(5)
         val order = (200_000L downTo 199_952L) + (100_049L downTo 98_001L)
         fun row(no: Long) = Row(no, "닉", "u", "", now.minusMinutes(order.indexOf(no).toLong()))
         val firstPage = order.take(98).map(::row) + row(99_000)
@@ -249,7 +249,7 @@ class OddDcResponseCrawlTest {
             val url = request.url
             when (url.encodedPath) {
                 "/board/lists/" -> FakeDc.Reply(302, "", "https://gall.dcinside.com/mgallery/board/lists/?id=${url.queryParameter("id")}")
-                "/mgallery/board/lists/" -> FakeDc.ok(listPage("미국 주식 마이너 갤러리", listOf(Row(1, "a", "u", "", LocalDateTime.now()))))
+                "/mgallery/board/lists/" -> FakeDc.ok(listPage("미국 주식 마이너 갤러리", listOf(Row(1, "a", "u", "", kstNow()))))
                 else -> FakeDc.Reply(404, "")
             }
         }
@@ -396,7 +396,7 @@ class OddDcResponseCrawlTest {
      * 같은 글을 두 번 세지 않고 25개를 찾고 끝난다.
      */
     @Test fun searchFindsEachPostOnceThroughRedirectsAndWindows(): Unit = runBlocking {
-        val now = LocalDateTime.now()
+        val now = kstNow()
         fun rows(from: Long, n: Int) = (0 until n).map { i -> Row(from - i, "닉", if (i % 2 == 0) "me" else "other", "", now.minusMinutes(from - i)) }
         val window1 = listOf(rows(5000, 20), rows(4980, 20))
         val window2 = rows(3000, 10)

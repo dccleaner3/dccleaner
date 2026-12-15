@@ -715,9 +715,10 @@ class ProxyCleanerControllerTest {
     fun doesNotReusePendingRequestAfterPriceChange(): Unit = runBlocking {
         val backend = FakeBackend()
         backend.pending = CreditPurchase("old", 100, 20_000L, 3_000, "v1", "K7Q3")
-        val controller = ProxyCleanerController(backend, NoStorage)
-        controller.pricing = com.dccleaner.app.model.ProxyCleanerPricing(0.2, 2_000, 3.0,
+        val price = com.dccleaner.app.model.ProxyCleanerPricing(0.2, 2_000, 3.0,
             listOf(com.dccleaner.app.model.ProxyCleanerPricingTier(1, null, 1.0)), "")
+        val controller = ProxyCleanerController(backend, NoStorage) { price }
+        controller.pricing = price
         controller.refresh()
         // 최소 금액이 3,000원에서 2,000원으로 바뀌었다. 3,000원짜리 옛 신청 대신 새로 만든다.
         assertEquals("purchase", controller.createPurchase(100).first?.id)
@@ -933,5 +934,26 @@ class ProxyCleanerControllerTest {
         late.openRequestedJobResult(nowMillis = 2 * 60_000L + 1)
         assertFalse(late.showProgress)
         assertEquals(null, late.jobResultRequest)
+    }
+
+    @Test
+    fun reloadsPricingWhenServerPricedTheNewRequestDifferently(): Unit = runBlocking {
+        // 앱을 켜 둔 채 운영자가 가격을 바꿨다. 서버는 새 가격(5,999원)으로 만든다.
+        val newPrice = com.dccleaner.app.model.ProxyCleanerPricing(59.99, 1_000, 3.0,
+            listOf(com.dccleaner.app.model.ProxyCleanerPricingTier(1, null, 1.0)), "")
+        val controller = ProxyCleanerController(FakeBackend(), NoStorage) { newPrice }
+        controller.pricing = com.dccleaner.app.model.ProxyCleanerPricing(0.2, 2_000, 3.0,
+            listOf(com.dccleaner.app.model.ProxyCleanerPricingTier(1, null, 1.0)), "")
+        assertEquals("purchase", controller.createPurchase(100).first?.id)
+        // 옛 가격과 서버 금액이 달라 가격을 다시 읽었다(방금 만든 신청을 "가격이 바뀌어 새로 충전"으로 안내하지 않게).
+        assertEquals(newPrice, controller.pricing)
+    }
+
+    @Test
+    fun doesNotFetchPricingWhenUnknownOrSame(): Unit = runBlocking {
+        var fetches = 0
+        val controller = ProxyCleanerController(FakeBackend(), NoStorage) { fetches++; null }
+        controller.createPurchase(100)
+        assertEquals(0, fetches)
     }
 }

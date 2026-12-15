@@ -15,7 +15,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Request
-import java.time.LocalDate
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
+import kotlinx.datetime.number
+import kotlinx.datetime.plus
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -30,8 +34,8 @@ import kotlin.test.assertTrue
 
 /** 빠른 리캡(갤로그 달력)·실패 뒤 이어 읽기·새 지표. 디시는 가짜(FakeDc)로 대신한다. */
 class MyRecapQuickTest {
-    private val from = LocalDate.of(2026, 1, 1)
-    private val today = LocalDate.of(2026, 12, 7)
+    private val from = LocalDate(2026, 1, 1)
+    private val today = LocalDate(2026, 12, 7)
     private val gallog = FakeGallog("tester")
     /** 달 → 이 달 응답을 바꾼다(null이면 [gallog] 항목으로 만든 정상 달력). */
     @Volatile private var calendarReply: (Int) -> FakeDc.Reply? = { null }
@@ -80,7 +84,7 @@ class MyRecapQuickTest {
         val year = url.queryParameter("y")!!.toInt()
         val month = url.queryParameter("m")!!.toInt()
         calendarReply(month)?.let { return it }
-        val days = gallog.items.filter { it.date.year == year && it.date.monthValue == month }.groupBy { it.date.dayOfMonth }
+        val days = gallog.items.filter { it.date.year == year && it.date.month.number == month }.groupBy { it.date.day }
             .mapValues { (_, rows) -> rows.count { it.type == "posting" } to rows.count { it.type == "comment" } }
         return FakeDc.ok(calendarHtml(year, month, days))
     }
@@ -95,39 +99,20 @@ class MyRecapQuickTest {
     private fun listRequests(type: String) = dc.count { "/tester/$type/index" in it }
 
     @Test
-    fun readsTheCalendarFragment() {
-        val html = calendarHtml(2026, 5, mapOf(1 to (13 to 50), 2 to (0 to 0), 17 to (14 to 137), 40 to (1 to 1)))
-        val days = parseRecapCalendar(html, 2026, 5)!!
-        // 글·댓글이 없어도 방명록을 받은 날은 남긴다(받은 방명록 합에 쓴다).
-        assertEquals(mapOf(LocalDate.of(2026, 5, 1) to RecapDay(13, 50, 1), LocalDate.of(2026, 5, 2) to RecapDay(0, 0, 1),
-            LocalDate.of(2026, 5, 17) to RecapDay(14, 137, 1)), days)
-        // 방명록 칸이 없어도 글·댓글 수만으로 읽는다.
-        assertEquals(RecapDay(13, 50), parseRecapCalendar(html.replace(",\"guestbook_cnt\":1", ""), 2026, 5)!![LocalDate.of(2026, 5, 1)])
-        // 다른 달·빈 응답·오류 페이지는 못 읽은 것으로.
-        assertNull(parseRecapCalendar(html, 2026, 6))
-        assertNull(parseRecapCalendar("", 2026, 5))
-        assertNull(parseRecapCalendar("<html>500 Internal Server Error</html>", 2026, 5))
-        // 활동 없는 달은 빈 지도.
-        assertEquals(emptyMap(), parseRecapCalendar(calendarHtml(2026, 3, emptyMap()), 2026, 3))
-        // 숫자 칸 이름이 바뀌면 0이 아니라 못 읽은 것으로(목록 읽기로 넘어간다).
-        assertNull(parseRecapCalendar(html.replace("comment_cnt", "reply_cnt"), 2026, 5))
-    }
-
-    @Test
     fun calendarRecapHasOnlyWhatTheCalendarKnows() {
         val days = mapOf(
-            LocalDate.of(2025, 12, 31) to RecapDay(9, 9), // 기간 밖
-            LocalDate.of(2026, 3, 6) to RecapDay(2, 10), // 금요일
-            LocalDate.of(2026, 3, 7) to RecapDay(1, 3), // 토요일
-            LocalDate.of(2026, 3, 8) to RecapDay(0, 4), // 일요일
-            LocalDate.of(2026, 7, 1) to RecapDay(1, 0)
+            LocalDate(2025, 12, 31) to RecapDay(9, 9), // 기간 밖
+            LocalDate(2026, 3, 6) to RecapDay(2, 10), // 금요일
+            LocalDate(2026, 3, 7) to RecapDay(1, 3), // 토요일
+            LocalDate(2026, 3, 8) to RecapDay(0, 4), // 일요일
+            LocalDate(2026, 7, 1) to RecapDay(1, 0)
         )
         val r = buildCalendarRecap(days, from, today)
         assertFalse(r.detailed)
         assertEquals(4, r.posts)
         assertEquals(17, r.comments)
         assertEquals(3, r.busiestMonth)
-        assertEquals(LocalDate.of(2026, 3, 6), r.busiestDay)
+        assertEquals(LocalDate(2026, 3, 6), r.busiestDay)
         assertEquals(12, r.busiestDayCount)
         assertEquals(4, r.activeDays)
         assertEquals(3, r.longestStreak)
@@ -141,15 +126,6 @@ class MyRecapQuickTest {
         assertEquals("가장 많이 쓴 날: 3월 6일 · 12개", recapImageNote(r, hideGalleries = false))
     }
 
-    @Test
-    fun stopRuleUsesOnlyRowsWithKnownDates() {
-        val old = LocalDate.of(2025, 5, 1)
-        assertTrue(recapPageIsPast(listOf(old, null, old), from))
-        assertFalse(recapPageIsPast(listOf(null, null), from))
-        assertFalse(recapPageIsPast(listOf(old, from), from))
-        assertFalse(recapPageIsPast(emptyList(), from))
-    }
-
     /** 20줄짜리 쪽 하나. [dated]가 false면 날짜를 모르는 줄(갤로그가 모양을 바꿨을 때). */
     private fun page(date: LocalDate, first: Int, dated: Boolean = true) = GallogListRead(PostListResult.Success(
         emptyList(), collectedPosts = List(20) { CollectedPost("${first + it}", "https://gall.dcinside.com/board/view?id=g&no=${first + it}",
@@ -158,7 +134,7 @@ class MyRecapQuickTest {
 
     @Test
     fun stopsAtAPageOfOldRowsEvenWithAnUndatedRow() = runBlocking {
-        val pages = listOf(page(LocalDate.of(2026, 4, 1), 1, dated = false), page(LocalDate.of(2025, 4, 1), 21, dated = false))
+        val pages = listOf(page(LocalDate(2026, 4, 1), 1, dated = false), page(LocalDate(2025, 4, 1), 21, dated = false))
         var fetched = 0
         val entries = readRecapEntries(from, fetch = { pages.getOrElse(it - 1) { error("읽지 말아야 할 쪽 $it") }.also { fetched++ } },
             pageDelayMillis = 0, retryDelays = emptyList())
@@ -168,7 +144,7 @@ class MyRecapQuickTest {
 
     @Test
     fun resumesFromThePageThatFailedWithoutDuplicates() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 70, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 70, LocalDate(2026, 3, 1))
         var broken = true
         gallog.beforeList = { _, _, page -> if (broken && page == 3) FakeDc.Reply(500, "") else null }
         val cursor = RecapCursor()
@@ -195,7 +171,7 @@ class MyRecapQuickTest {
 
     @Test
     fun aPassingRetryKeepsReading() = runBlocking {
-        gallog.add("comment", "2", "싱글벙글", "singlebungle", 30, LocalDate.of(2026, 3, 1))
+        gallog.add("comment", "2", "싱글벙글", "singlebungle", 30, LocalDate(2026, 3, 1))
         var failures = 2
         // 서버 오류(200 + 빈 본문은 갤로그 막힘이라 따로 본다, GallogBlockTest).
         gallog.beforeList = { _, _, page -> if (page == 2 && failures-- > 0) FakeDc.Reply(502, "") else null }
@@ -209,7 +185,7 @@ class MyRecapQuickTest {
 
     @Test
     fun blockedPageStopsAtOnceAndKeepsWhatWasRead() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 50, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 50, LocalDate(2026, 3, 1))
         gallog.beforeList = { _, _, page -> if (page == 2) FakeDc.Reply(403, "") else null }
         val cursor = RecapCursor()
         val stop = assertFailsWith<RecapStop> {
@@ -243,13 +219,13 @@ class MyRecapQuickTest {
 
     @Test
     fun resumeAfterNewRowsPushedTheListDownCountsNothingTwice() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 70, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 70, LocalDate(2026, 3, 1))
         gallog.beforeList = { _, _, page -> if (page == 3) FakeDc.Reply(500, "") else null }
         val cursor = RecapCursor()
         assertFailsWith<RecapStop> { readPosts(cursor) }
         assertEquals(40, cursor.entries.size)
         // 멈춘 사이 새 글 5개(목록 맨 앞) → 옛 줄이 5칸씩 뒤로 밀린다.
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 5, LocalDate.of(2026, 3, 2))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 5, LocalDate(2026, 3, 2))
         gallog.beforeList = { _, _, _ -> null }
         val all = readPosts(cursor)
         // 옛 70개를 한 번씩만 센다(새 5개는 이미 지나온 1쪽에 있어 이번 읽기에는 들지 않는다).
@@ -259,7 +235,7 @@ class MyRecapQuickTest {
 
     @Test
     fun resumeAfterAFewRowsWereDeletedElsewhereSkipsNothing() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 70, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 70, LocalDate(2026, 3, 1))
         gallog.beforeList = { _, _, page -> if (page == 3) FakeDc.Reply(500, "") else null }
         val cursor = RecapCursor()
         assertFailsWith<RecapStop> { readPosts(cursor) }
@@ -275,7 +251,7 @@ class MyRecapQuickTest {
 
     @Test
     fun aDeleteOnThisDeviceRereadsTheListFromTheTop() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 70, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 70, LocalDate(2026, 3, 1))
         gallog.beforeList = { _, _, page -> if (page == 3) FakeDc.Reply(500, "") else null }
         var mark = 0L
         val cursor = RecapCursor()
@@ -312,38 +288,10 @@ class MyRecapQuickTest {
     }
 
     @Test
-    fun countsDcconsByTheWholeAddress() {
-        fun c(url: String?) = RecapEntry(from, "갤", dccon = url != null, dcconUrl = url)
-        val a = "https://dcimg5.dcinside.com/dccon.php?no=aaa"
-        val b = "https://dcimg5.dcinside.com/dccon.php?no=bbb"
-        val once = "https://dcimg5.dcinside.com/dccon.php?no=ccc"
-        val comments = List(3) { c(a) } + List(3) { c(b) } + c(once) + c(null) + List(5) { c("https://dcimg5.dcinside.com/dccon.php?no=d$it") }
-        // 같은 수면 주소순, 한 번만 쓴 것은 뺀다.
-        assertEquals(listOf(a to 3, b to 3), topDccons(comments))
-        assertEquals(listOf(a to 3, b to 3), buildMyRecap(emptyList(), comments, from, today).topDccons)
-    }
-
-    @Test
-    fun frequentWordsDropLinksAppTailsScreenTextAndCommonWords() {
-        val texts = listOf(
-            "https://gall.dcinside.com/board/view/?id=singlebungle&no=1 이거 봐라 롤토체스",
-            "gall.dcinside.com/mgallery/board/view?id=tft 롤토체스 image.jpg",
-            "엥  - dc App", "나도 고마워-dcapp", "나도 그래 - dc official App",
-            "본문 바로보기", "본문 바로보기", "익명 사용 미니갤에 남긴 글은 작성자만 볼 수 있습니다.", "익명 사용 미니갤에 남긴 글은 작성자만 볼 수 있습니다.",
-            "고마워 형님", "형님 ㅋㅋ", "@고닉형 ㄹㅇ", "@고닉형 맞음"
-        )
-        assertEquals(listOf("고마워" to 2, "롤토체스" to 2, "형님" to 2), recapTopWords(texts.asSequence()))
-        // 걸러 낼 것이 없는 글은 예전 세기와 같다(한 줄 안에서 겹친 말은 한 번).
-        assertEquals(listOf("공략" to 2, "질문" to 2), recapTopWords(sequenceOf("질문 공략 공략", "질문 공략", "기타")))
-        assertEquals("엥", cleanRecapText("엥  - dc App").trim())
-        assertEquals("ㄹㅇ 그건 아님", cleanRecapText("@고닉형 ㄹㅇ @유동닉 그건 아님").replace(Regex("\\s+"), " ").trim())
-    }
-
-    @Test
     fun progressFollowsRowsWhenTheCalendarCountIsKnown() {
-        val to = LocalDate.of(2026, 12, 31)
+        val to = LocalDate(2026, 12, 31)
         // 활동이 최근에 몰려도 읽은 줄 ÷ 달력 수로 간다(날짜로는 12월 1일이면 아직 8%쯤).
-        val loading = MyRecapState.Loading("u", posts = true, reached = LocalDate.of(2026, 12, 1), found = 500, expected = 1_000)
+        val loading = MyRecapState.Loading("u", posts = true, reached = LocalDate(2026, 12, 1), found = 500, expected = 1_000)
         assertEquals(0.5f, recapProgress(loading, from, to))
         assertEquals(0.99f, recapProgress(loading.copy(found = 1_200), from, to))
         assertEquals(0.25f, recapProgress(MyRecapState.Loading("u", true, null, 0, calendar = 3 to 12), from, to))
@@ -351,8 +299,8 @@ class MyRecapQuickTest {
 
     @Test
     fun quickRecapComesFromTheCalendarThenTheListIsReadOnItsOwn() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 6), replies = 4)
-        gallog.add("comment", "3", "롤토체스", "tft", 7, LocalDate.of(2026, 4, 2))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 6), replies = 4)
+        gallog.add("comment", "3", "롤토체스", "tft", 7, LocalDate(2026, 4, 2))
         var held = 0
         val closed = AtomicInteger()
         val before = KeepAwake.platform
@@ -401,7 +349,7 @@ class MyRecapQuickTest {
 
     @Test
     fun aGallogBlockRestsWithTheNoticeThenReadsOnByItself() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate.of(2026, 3, 6))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate(2026, 3, 6))
         GallogWork.blockMillis = 300
         var once = true
         gallog.beforeList = { _, _, page -> if (page == 2 && once) { once = false; gallog.homeBlank = true; FakeDc.ok("") } else null }
@@ -428,7 +376,7 @@ class MyRecapQuickTest {
 
     @Test
     fun emptyOrMissingCalendarGoesStraightToTheList() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 1))
         // 비공개 등으로 달력이 모두 0이면 목록을 읽는다.
         calendarReply = { month -> FakeDc.ok(calendarHtml(2026, month, emptyMap())) }
         MyRecapRunner.start(cleaner, today = today)
@@ -453,8 +401,8 @@ class MyRecapQuickTest {
 
     @Test
     fun failedDetailKeepsTheQuickRecapAndResumesWhereItStopped() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 50, LocalDate.of(2026, 3, 1))
-        gallog.add("comment", "3", "롤토체스", "tft", 30, LocalDate.of(2026, 4, 2))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 50, LocalDate(2026, 3, 1))
+        gallog.add("comment", "3", "롤토체스", "tft", 30, LocalDate(2026, 4, 2))
         var broken = true
         gallog.beforeList = { type, _, page -> if (broken && type == "comment" && page == 2) FakeDc.Reply(502, "") else null }
         MyRecapRunner.start(cleaner, today = today)
@@ -485,7 +433,7 @@ class MyRecapQuickTest {
 
     @Test
     fun blockedCalendarResumesWithTheLists() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 1))
         calendarReply = { FakeDc.Reply(403, "") }
         MyRecapRunner.start(cleaner, today = today)
         val failed = withTimeout(30_000) { MyRecapRunner.state.first { it is MyRecapState.Failed } }
@@ -502,18 +450,18 @@ class MyRecapQuickTest {
 
     @Test
     fun detailDaysLaterReadsUpToThatDayAndThenDropsTheReadRows() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 1))
         holdLists()
         MyRecapRunner.start(cleaner, today = today)
         filling()
         // 그만 읽고 며칠 뒤 "이어서 채우기".
         MyRecapRunner.stop()
         gate.countDown()
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 2, LocalDate.of(2026, 12, 9))
-        MyRecapRunner.detail(today = LocalDate.of(2026, 12, 10))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 2, LocalDate(2026, 12, 9))
+        MyRecapRunner.detail(today = LocalDate(2026, 12, 10))
         val done = withTimeout(30_000) { MyRecapRunner.state.first { it is MyRecapState.Done && it.recap.detailed } }
         assertIs<MyRecapState.Done>(done)
-        assertEquals(LocalDate.of(2026, 12, 10), done.recap.to)
+        assertEquals(LocalDate(2026, 12, 10), done.recap.to)
         assertEquals(5, done.recap.posts)
         // 끝나면 읽기 진행을 버려 빠른 리캡으로 돌아갈 것도 없다.
         MyRecapRunner.backToQuick()
@@ -522,7 +470,7 @@ class MyRecapQuickTest {
 
     @Test
     fun waitingForAnotherJobLetsThePcSleep() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 1))
         val held = AtomicInteger()
         val before = KeepAwake.platform
         KeepAwake.platform = { held.incrementAndGet(); AutoCloseable { held.decrementAndGet() } }
@@ -542,7 +490,7 @@ class MyRecapQuickTest {
 
     @Test
     fun stoppingTheReadKeepsTheQuickRecapOnTheSameScreen() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 1))
         holdLists()
         MyRecapRunner.start(cleaner, today = today)
         val filling = filling()
@@ -564,7 +512,7 @@ class MyRecapQuickTest {
 
     @Test
     fun remakeWhileReadingStartsOverWithoutPassingIdle() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 1))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 1))
         holdLists()
         MyRecapRunner.start(cleaner, today = today)
         filling()
@@ -596,8 +544,8 @@ class MyRecapQuickTest {
         val dir = java.nio.file.Files.createTempDirectory("recap").toFile()
         ResultFiles.dir = dir
         try {
-            gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 1))
-            gallog.add("comment", "2", "싱글벙글", "singlebungle", 4, LocalDate.of(2026, 3, 2))
+            gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 1))
+            gallog.add("comment", "2", "싱글벙글", "singlebungle", 4, LocalDate(2026, 3, 2))
             holdLists()
             MyRecapRunner.start(cleaner, today = today)
             val quick = filling().quick!!

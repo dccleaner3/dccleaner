@@ -55,7 +55,7 @@ fun DeleteStartControls(
         else if (runOnServer) UltraButton(if (startEnabled) ultraLabel else startLabel, onShowDeleteDialog, Modifier.fillMaxWidth(), enabled = startEnabled)
         else DeleteStartButton(primaryColor = uiColors.primary, onShowDeleteDialog = onShowDeleteDialog, label = startLabel, enabled = startEnabled)
     }
-    if (!runOnServer && startOverride == null) {
+    if (!runOnServer && startOverride == null && com.dccleaner.app.ui.screen.LocalScreenFeatures.current.guestbookLog) {
         // 초고속 삭제는 방명록에 남기지 않으므로 이 줄을 숨긴다. 줄 전체가 체크 상자 하나다.
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)

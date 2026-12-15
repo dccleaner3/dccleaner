@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.luminance
 import com.dccleaner.app.ui.proxy.ULTRA_COLORS
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ProxyCleanerTextTest {
@@ -34,6 +35,18 @@ class ProxyCleanerTextTest {
         assertEquals("1시간", formatProxyDuration(3_599))
         assertEquals("약 1.1일", formatProxyDuration(86_401))
         assertEquals("0분", formatProxyDuration(0))
+    }
+
+    @Test
+    fun showsGeneralComparisonOnlyWhenItLooksSlower() {
+        // 14개: 초고속은 "1분"으로 올려 보이고 일반은 28초("1분 미만")라 비교하면 초고속이 느려 보인다.
+        assertFalse(generalShownSlower(proxySeconds = 6, generalSeconds = 28))
+        // 일반이 70초여도 보이는 값은 둘 다 "1분"이다.
+        assertFalse(generalShownSlower(proxySeconds = 50, generalSeconds = 70))
+        // 1시간 10분(올림) vs 1시간 10분(반올림): 같아 보이면 숨긴다.
+        assertFalse(generalShownSlower(proxySeconds = 3_601, generalSeconds = 4_250))
+        assertTrue(generalShownSlower(proxySeconds = 4_000, generalSeconds = 20_000))
+        assertTrue(generalShownSlower(proxySeconds = 50, generalSeconds = 200))
     }
 
     @Test

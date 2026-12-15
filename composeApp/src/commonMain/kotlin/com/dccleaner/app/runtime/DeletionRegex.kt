@@ -32,6 +32,9 @@ fun String.validateDeletionRegex(enabled: Boolean, label: String) {
     if (!enabled) return
     if (isBlank()) throw IllegalArgumentException("$label 정규식을 입력해 주세요.")
     if (length > MAX_DELETION_REGEX_LENGTH) throw IllegalArgumentException("$label 정규식은 ${MAX_DELETION_REGEX_LENGTH}자까지 입력할 수 있어요.")
+    // 갤로그 글자는 앞뒤 공백이 없어서 `공지 `는 "…공지"로 끝나는 글에 안 맞는다("맞지 않는 것만"이면 남길 글을 지운다).
+    // 자동완성이 붙인 빈칸이 흔하다. 예전에 저장한 식도 고칠 때까지 막는다(일부러 쓴 빈칸은 [ ]로 쓸 수 있다).
+    if (this != trim()) throw IllegalArgumentException("$label 정규식 앞뒤에 빈칸이나 줄바꿈이 있어요. 지워 주세요(빈칸을 찾으려면 [ ]로 써요).")
     when (deletionRegexProblemCode(this)) {
         null -> Unit
         "too_large" -> throw IllegalArgumentException("$label 정규식의 반복이 너무 많아요. 더 짧게 바꿔 주세요.")

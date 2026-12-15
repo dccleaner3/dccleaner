@@ -105,6 +105,7 @@ import com.dccleaner.app.model.hasSummary
 import com.dccleaner.app.model.calculateQuote
 import com.dccleaner.app.model.priceBreakdownText
 import com.dccleaner.app.ui.dialog.formatProxyDuration
+import com.dccleaner.app.ui.dialog.generalShownSlower
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.platform.LocalFocusManager
 import com.dccleaner.app.model.PRIVACY_POLICY_URL
@@ -133,7 +134,7 @@ fun ProxyConsentDialog(
     ProxySheetDialog(onDismiss) { ScrollBodyWithButtons(uiColors, body = {
         IconBadge(Icons.Rounded.Shield, uiColors.primary)
         Spacer(Modifier.height(20.dp))
-        Text("앱 대신\n서버가 지워요", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(if (com.dccleaner.app.ui.screen.LocalScreenFeatures.current.inBrowser) "폰 대신\n서버가 지워요" else "앱 대신\n서버가 지워요", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text("계정 정보는 이렇게 보호돼요", color = uiColors.textSecondary)
         Spacer(Modifier.height(24.dp))
@@ -145,7 +146,9 @@ fun ProxyConsentDialog(
             ConsentRow(uiColors, Icons.Rounded.DeleteForever, "작업이 끝나면 바로 폐기돼요",
                 "완료·실패·취소 모두 똑같아요.")
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(8.dp))
+    }) {
+        // 동의 문장은 버튼 바로 위 고정 칸에 둔다: 낮은 화면에서 본문만 스크롤돼 이 줄을 못 보고 동의하지 않게.
         Row(verticalAlignment = Alignment.CenterVertically) {
             // 큰 글씨에서 앞 문장이 줄을 다 차지해 "보기"가 눌리지 않게, 앞 문장만 줄바꿈한다.
             Text("개인정보처리방침에 동의하고 진행해요 · ".keepWords(), Modifier.weight(1f, fill = false),
@@ -159,9 +162,7 @@ fun ProxyConsentDialog(
                 modifier = Modifier.minimumInteractiveComponentSize().clickable { onOpenUrl(PRIVACY_POLICY_URL) }
             )
         }
-        // 버튼 위 간격 16dp = 여기 4 + 버튼 칸 12.
         Spacer(Modifier.height(4.dp))
-    }) {
         PrimaryButton("동의하고 계속하기", uiColors, onClick = onAgree)
         SecondaryButton("다음에 할게요", uiColors, onDismiss)
     } }
@@ -327,6 +328,8 @@ internal fun ColumnScope.ChargeRequestContent(
     // PC 클립보드는 휴대폰에 없다. QR을 만들 수 있고 코드가 있을 때만 PC 안내(QR + 코드)를 쓴다.
     val qr = remember(kakaoUrl, onPhone) { kakaoUrl?.takeIf { !onPhone && code != null }?.let(::qrModules) }
     val count = "${formatNumber(creditedCount)}개"
+    // 아이폰 사파리판은 신청이 만들어진 뒤(누름 밖) 복사해 사파리가 막을 수 있다: 복사해 뒀다고 하지 않고 "메시지 복사"를 누르게 한다.
+    val copiedUpfront = !com.dccleaner.app.ui.screen.LocalScreenFeatures.current.inBrowser
     val done = stage == ChargeStage.CHARGED
     val accent by animateColorAsState(if (done) uiColors.success else uiColors.primary, tween(300), label = "chargeAccent")
     // 머리(진행 막대)와 버튼은 그대로 두고, 단계별 안내만 바꿔 끼운다. 창 높이는 부드럽게 맞춰진다.
@@ -363,6 +366,8 @@ internal fun ColumnScope.ChargeRequestContent(
                     // 보내는 법은 아래 그림이 보여 주므로 한 줄만. 그림이 없을 때(코드를 주지 않는 이전 서버)는 예전 두 줄.
                     ChargeStage.SEND_REQUEST -> when {
                         qr != null -> "휴대폰과 PC 중 편한 쪽으로 보내 주세요."
+                        // 아이폰: 아래 "카카오톡 열기"가 누르는 순간 메시지를 복사하고 카카오톡을 연다(누름 안이라 사파리도 복사를 막지 않는다).
+                        !copiedUpfront -> "카카오톡 열기를 누르면 메시지가 복사돼요. 오픈채팅에 붙여넣어 보내 주세요."
                         code != null -> "보낼 메시지를 복사해 뒀어요."
                         else -> "보낼 메시지를 복사해 뒀어요.\n카카오톡 오픈채팅에 붙여넣어 보내 주세요."
                     }
@@ -384,18 +389,19 @@ internal fun ColumnScope.ChargeRequestContent(
                     ChargeCodeRow(uiColors, code, "$count · $amount")
                     onCopyRequest?.let { CopyAgainButton(uiColors, it) }
                 } else {
-                    SendRequestGuide(uiColors, code?.let { chargeApplicationText(it, creditedCount, amountWon) })
-                    onCopyRequest?.let { CopyAgainButton(uiColors, it) }
+                    // 아이폰은 위 설명이 순서(열기 → 붙여넣기 → 보내기)를 말해 말풍선 아래 같은 줄을 두지 않는다.
+                    SendRequestGuide(uiColors, code?.let { chargeApplicationText(it, creditedCount, amountWon) }, steps = copiedUpfront)
+                    onCopyRequest?.let { CopyAgainButton(uiColors, it, label = if (copiedUpfront) "메시지 다시 복사" else "메시지 복사") }
                 }
             }
             // 송금 단계: 보낼 금액과 복사 버튼. 붙여넣으라는 말은 위 본문에 한 번만(사용자 2026-12-03).
             if (s == ChargeStage.TRANSFER) {
                 Spacer(Modifier.height(16.dp))
-                TransferAmountRow(uiColors, amount) { clipboard.setText(AnnotatedString(amountWon.toString())) }
+                TransferAmountRow(uiColors, amount) { clipboard.setText(AnnotatedString(chargeTransferAmountClip(amountWon))) }
             }
             if (s != ChargeStage.CHARGED) {
                 Spacer(Modifier.height(20.dp))
-                ChargeWaitingRow(uiColors, s)
+                ChargeWaitingRow(uiColors, s, inBrowser = !copiedUpfront)
             }
             // 1단계: 다음 단계는 위 대기 줄이 말하고, 돈을 먼저 보내지 않는다는 것만 한 줄로.
             if (s == ChargeStage.SEND_REQUEST) Text(CHARGE_REASSURANCE, Modifier.padding(start = 24.dp, top = 4.dp),
@@ -430,6 +436,16 @@ internal fun ColumnScope.ChargeRequestContent(
     }
 }
 
+/** 송금 단계 "금액 복사"가 넣는 글(송금 칸에 붙여넣을 숫자만). */
+internal fun chargeTransferAmountClip(amountWon: Int): String = amountWon.toString()
+
+/**
+ * 신청 창 카카오톡 버튼이 복사할 글. 송금 단계는 송금 금액([chargeTransferAmountClip]과 같다), 그 밖엔 신청 메시지([application]).
+ * 송금 단계에서 신청 메시지를 복사하면 "금액 복사"로 넣어 둔 금액이 덮인다.
+ */
+internal fun chargeKakaoClip(stage: ChargeStage, amountWon: Int, application: () -> String): String =
+    if (stage == ChargeStage.TRANSFER) chargeTransferAmountClip(amountWon) else application()
+
 /** 두 칸 진행 막대(메시지 보내기·송금). 충전되면 둘 다 찬다. 글자(2단계 중 N단계)가 같은 내용을 읽어 준다. */
 @Composable
 private fun ChargeProgress(uiColors: UiColors, stage: ChargeStage, accent: Color) {
@@ -443,7 +459,7 @@ private fun ChargeProgress(uiColors: UiColors, stage: ChargeStage, accent: Color
 
 /** 이 창이 스스로 바뀐다는 걸 알린다. 한참 그대로면 무엇을 확인할지 알려 준다. */
 @Composable
-private fun ChargeWaitingRow(uiColors: UiColors, stage: ChargeStage) {
+private fun ChargeWaitingRow(uiColors: UiColors, stage: ChargeStage, inBrowser: Boolean) {
     var slow by remember(stage) { mutableStateOf(false) }
     LaunchedEffect(stage) { delay(CHARGE_SLOW_MILLIS); slow = true }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics(mergeDescendants = true) {}) {
@@ -452,6 +468,8 @@ private fun ChargeWaitingRow(uiColors: UiColors, stage: ChargeStage) {
         Text(
             when {
                 stage == ChargeStage.SEND_REQUEST && slow -> "확인이 늦어지고 있어요. 메시지를 보냈는지 오픈채팅을 확인해 주세요."
+                // 아이폰: 카카오톡에 가 있는 동안 사파리는 이 화면을 멈춰 둔다. 송금까지 카카오톡에서 마치고 돌아오면 바뀐다.
+                inBrowser && !slow -> "송금을 마치면 사파리로 돌아와 주세요"
                 stage == ChargeStage.SEND_REQUEST -> "보통 1분 안에 송금 안내로 바뀌어요"
                 slow -> "확인이 늦어지고 있어요. 송금했다면 오픈채팅에 알려 주세요."
                 else -> "송금을 받으면 이 화면이 바로 바뀌어요"
@@ -545,7 +563,7 @@ private fun CodeFallbackLine(uiColors: UiColors, code: String) {
  * [text]가 없으면(코드를 주지 않는 이전 서버) 말풍선 없이 순서만.
  */
 @Composable
-private fun SendRequestGuide(uiColors: UiColors, text: String?) {
+private fun SendRequestGuide(uiColors: UiColors, text: String?, steps: Boolean = true) {
     Column(
         Modifier.fillMaxWidth().background(uiColors.surfaceVariant, RoundedCornerShape(16.dp)).padding(16.dp)
             .semantics(mergeDescendants = true) {}
@@ -563,7 +581,7 @@ private fun SendRequestGuide(uiColors: UiColors, text: String?) {
             )
             Spacer(Modifier.height(12.dp))
         }
-        StepsLine("카카오톡 열기 → 붙여넣기 → 보내기", Modifier.fillMaxWidth(), TextAlign.Center)
+        if (steps) StepsLine("카카오톡 열기 → 붙여넣기 → 보내기", Modifier.fillMaxWidth(), TextAlign.Center)
     }
 }
 
@@ -692,11 +710,11 @@ fun FastChargeSheet(
     uiColors: UiColors, pricing: ProxyCleanerPricing, defaultCounts: Pair<Int, Int>, balance: Long, busy: Boolean,
     onCharge: (requestedCount: Int, shownWon: Int) -> Unit, onDismiss: () -> Unit,
     asDialog: Boolean = false, dismissLabel: String = "닫기", reviews: FastReviewSummary? = null, activity: PurchaseActivity? = null,
-    onStartDelete: (() -> Unit)? = null, pendingCount: Int? = null
+    onStartDelete: (() -> Unit)? = null, pendingCount: Int? = null, countsKnown: Boolean = true
 ) {
     if (asDialog) ProxySheetDialog({ if (!busy) onDismiss() }) {
         FastChargeSheetContent(uiColors, pricing, defaultCounts, balance, busy, onCharge, onDismiss, dismissLabel, reviews, activity,
-            onStartDelete = onStartDelete, pendingCount = pendingCount,
+            onStartDelete = onStartDelete, pendingCount = pendingCount, countsKnown = countsKnown,
             modifier = Modifier.fillMaxWidth())
     } else {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !busy })
@@ -705,7 +723,7 @@ fun FastChargeSheet(
             // 바텀시트는 스스로 스크롤하지 않는다. 본문은 시트 안에서 스크롤하고 결제 버튼은 늘 아래에 보인다.
             // 개수 칸에 키보드가 올라오면 시트 전체를 그만큼 올린다(버튼은 키보드 바로 위, 본문은 줄어든 칸에서 스크롤).
             FastChargeSheetContent(uiColors, pricing, defaultCounts, balance, busy, onCharge, onDismiss, dismissLabel, reviews, activity,
-            onStartDelete = onStartDelete, pendingCount = pendingCount,
+            onStartDelete = onStartDelete, pendingCount = pendingCount, countsKnown = countsKnown,
                 modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
                     .padding(start = 20.dp, end = 20.dp, bottom = 12.dp))
         }
@@ -727,22 +745,25 @@ internal fun FastChargeSheetContent(
     onStartDelete: (() -> Unit)? = null,
     /** 아직 낼 수 있는 충전 신청의 개수. 있으면 그 개수로 열고 신청이 진행 중이라고 알린다. */
     pendingCount: Int? = null,
+    /** 계정 글·댓글 수를 읽었는지. 모르면(갤로그가 막힘·아직 못 읽음) [defaultCounts]의 0을 "다 지울 수 있음"으로 보지 않는다. */
+    countsKnown: Boolean = true,
     modifier: Modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 12.dp)
 ) {
     // 칸을 고치기 전에는 기본값(계정 전체 − 잔고)을 따라간다. 고치면 그 값으로 둔다(일반 삭제 중엔 기본값이 계속 줄어 입력이 지워지지 않게).
     // 진행 중인 신청이 있으면 그 개수를 넣어 둔다(같은 개수로 결제하면 그 신청을 이어 쓴다).
-    var edited by remember { mutableStateOf(pendingSheetEdit(pendingCount, defaultCounts, balance)) }
+    var edited by remember { mutableStateOf(pendingSheetEdit(pendingCount, defaultCounts, balance, countsKnown)) }
     // 지울 개수가 0이면 처음부터 칸을 연다. 잔고로 계정 전체를 지울 수 있고 지금 시작할 수 있으면 접어 두고 "삭제 시작하기"를 보인다.
-    var editing by remember { mutableStateOf(fastSheetStartsEditing(startEditing, balance, defaultCounts, onStartDelete != null)) }
+    var editing by remember { mutableStateOf(fastSheetStartsEditing(startEditing, balance, defaultCounts, onStartDelete != null, countsKnown)) }
     val postText = edited?.first ?: defaultCounts.first.toString()
     val commentText = edited?.second ?: defaultCounts.second.toString()
     val counts = sheetCounts(edited, defaultCounts)
+    val inBrowser = com.dccleaner.app.ui.screen.LocalScreenFeatures.current.inBrowser
     // 금액·시간·충전 개수는 충전 탭에 있던 것과 같은 계산 하나로 낸다.
     val quote = pricing.calculateQuote(counts.first, counts.second)
     val count = quote.totalCount.toLong()
     // 잔고로 계정 전체를 지울 수 있다(개수를 아직 넣지 않았다). 제목이 그 소식을 말하고, 접힌 동안은 개수·금액 줄을 숨긴다.
-    val coversAll = balanceCoversAccount(balance, defaultCounts) && count == 0L
-    val primary = fastSheetPrimary(balance, defaultCounts, count, onStartDelete != null)
+    val coversAll = balanceCoversAccount(balance, defaultCounts, countsKnown) && count == 0L
+    val primary = fastSheetPrimary(balance, defaultCounts, count, onStartDelete != null, countsKnown)
     Column(modifier) { ScrollBodyWithButtons(uiColors, body = {
         Text("초고속 삭제", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = uiColors.primary)
         Spacer(Modifier.height(4.dp))
@@ -757,10 +778,11 @@ internal fun FastChargeSheetContent(
         else Text(if (coversAll) "남은 ${formatNumber(balance)}개로 계정 전체를 지울 수 있어요".keepWords() else "지울 개수를 넣어 주세요", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
             modifier = Modifier.semantics { heading() })
         Spacer(Modifier.height(4.dp))
-        Text("캡챠 없이 · 앱을 꺼도 서버가 계속 지워요".keepWords(), color = uiColors.textSecondary)
-        if (count > 0) {
-            // 일반 삭제 시간은 시작 창·계산 페이지(docs/estimate.html)와 같은 시간당 개수에 10분 반올림.
-            val generalTime = formatQuoteDuration(allCount * 3_600 / directDeletionsPerHour(false), stepMinutes = 10L).removePrefix("약 ")
+        Text((if (com.dccleaner.app.ui.screen.LocalScreenFeatures.current.inBrowser) "캡챠 없이 · 페이지를 닫아도 서버가 계속 지워요" else "캡챠 없이 · 앱을 꺼도 서버가 계속 지워요").keepWords(), color = uiColors.textSecondary)
+        // 일반 삭제 시간은 시작 창·계산 페이지(docs/estimate.html)와 같은 시간당 개수에 10분 반올림.
+        val generalSeconds = allCount * 3_600 / directDeletionsPerHour(false)
+        if (count > 0 && generalShownSlower(allSeconds, generalSeconds)) {
+            val generalTime = formatQuoteDuration(generalSeconds, stepMinutes = 10L).removePrefix("약 ")
             // 좁은 창에서 "캡챠"만 다음 줄로 가지 않게 " · "에서만 줄이 바뀐다.
             Text(("일반 삭제로는 약 $generalTime".replace(' ', '\u00A0') + " · " + "${CAPTCHA_INTERVAL_MINUTES}분마다 캡챠".replace(' ', '\u00A0'))
                 .keepWords(), style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
@@ -778,6 +800,8 @@ internal fun FastChargeSheetContent(
             coversAll -> null
             pendingCount != null -> "진행 중인 충전 신청이 있어요" + (if (editing) " · " else "\n") + "개수를 바꾸면 새로 신청해요".replace(' ', '\u00A0')
             counts != defaultCounts -> null
+            // 계정 수를 모르면 "계정 전체" 설명이 틀린 말이다(위 제목이 개수를 넣어 달라고 한다).
+            !countsKnown -> null
             balance > 0 -> "계정 전체에서 남은 ${formatNumber(balance)}개를 뺐어요"
             // 칸을 펼치면 한 줄. "개수 바꾸기" 옆 좁은 칸에서는 " · "로 이으면 폰 폭에서 줄 끝에 "·"만 남아 두 줄로 나눈다.
             else -> "계정 전체 글·댓글 수예요" + (if (editing) " · " else "\n") + "일부만 지우면 줄일 수 있어요".replace(' ', '\u00A0')
@@ -823,8 +847,9 @@ internal fun FastChargeSheetContent(
     }) {
         // 누르면 신청을 만들고(휴대폰은 메시지 복사 + 카카오톡 열기까지) 신청 창이 남는다. 돈은 송금할 때 나간다(아래 줄).
         if (primary == FastSheetPrimary.START_DELETE && onStartDelete != null) PrimaryButton("삭제 시작하기", uiColors, enabled = !busy, onClick = onStartDelete)
-        else PrimaryButton(if (busy) "금액 확인 중…" else if (count > 0) "카카오톡으로 ${formatWon(quote.finalPrice.toDouble())} 충전하기".keepWords()
-            else "카카오톡으로 충전하기", uiColors,
+        // 아이폰 사파리판은 이 버튼이 카카오톡을 바로 열지 않는다(신청 창의 "카카오톡 열기"가 연다).
+        else PrimaryButton(if (busy) "금액 확인 중…" else if (count > 0) ((if (inBrowser) "" else "카카오톡으로 ") + "${formatWon(quote.finalPrice.toDouble())} 충전하기").keepWords()
+            else if (inBrowser) "충전하기" else "카카오톡으로 충전하기", uiColors,
             enabled = !busy && count > 0, onClick = { onCharge(quote.totalCount, quote.finalPrice) })
         // 결제 안내는 충전 버튼일 때만.
         if (primary == FastSheetPrimary.CHARGE) Text(PAY_METHOD_NOTE.keepWords(),
@@ -968,9 +993,12 @@ private fun HandOffCountRow(label: String, value: String, uiColors: UiColors) {
     }
 }
 
-/** 잔고가 있고 기본 지울 개수(계정 전체 − 잔고)가 0이다: 잔고로 계정 전체를 지울 수 있다. */
-internal fun balanceCoversAccount(balance: Long, defaults: Pair<Int, Int>): Boolean =
-    balance > 0 && defaults.first.toLong() + defaults.second == 0L
+/**
+ * 잔고가 있고 기본 지울 개수(계정 전체 − 잔고)가 0이다: 잔고로 계정 전체를 지울 수 있다.
+ * 계정 글·댓글 수를 모르면([countsKnown] false, 0으로 들어온다) 모르는 것이라 false.
+ */
+internal fun balanceCoversAccount(balance: Long, defaults: Pair<Int, Int>, countsKnown: Boolean = true): Boolean =
+    countsKnown && balance > 0 && defaults.first.toLong() + defaults.second == 0L
 
 /** 충전 시트의 주 버튼. */
 internal enum class FastSheetPrimary { START_DELETE, CHARGE }
@@ -979,19 +1007,19 @@ internal enum class FastSheetPrimary { START_DELETE, CHARGE }
  * 잔고로 계정 전체를 지울 수 있고, 개수를 넣지 않았고(0개), 지금 시작할 수 있으면([canStart]: 삭제가 도는 중이 아니다) "삭제 시작하기".
  * 개수를 넣으면(더 충전) 또는 시작할 수 없으면 지금처럼 충전 버튼(0개면 꺼짐).
  */
-internal fun fastSheetPrimary(balance: Long, defaults: Pair<Int, Int>, count: Long, canStart: Boolean): FastSheetPrimary =
-    if (canStart && count == 0L && balanceCoversAccount(balance, defaults)) FastSheetPrimary.START_DELETE else FastSheetPrimary.CHARGE
+internal fun fastSheetPrimary(balance: Long, defaults: Pair<Int, Int>, count: Long, canStart: Boolean, countsKnown: Boolean = true): FastSheetPrimary =
+    if (canStart && count == 0L && balanceCoversAccount(balance, defaults, countsKnown)) FastSheetPrimary.START_DELETE else FastSheetPrimary.CHARGE
 
 /** 시트를 열 때 개수 칸을 펼칠지. 지울 개수가 0이면 펼치되, 잔고로 다 지울 수 있고 바로 시작할 수 있으면 접어 둔다. */
-internal fun fastSheetStartsEditing(startEditing: Boolean, balance: Long, defaults: Pair<Int, Int>, canStart: Boolean): Boolean =
-    startEditing || (defaults.first.toLong() + defaults.second == 0L && !(canStart && balanceCoversAccount(balance, defaults)))
+internal fun fastSheetStartsEditing(startEditing: Boolean, balance: Long, defaults: Pair<Int, Int>, canStart: Boolean, countsKnown: Boolean = true): Boolean =
+    startEditing || (defaults.first.toLong() + defaults.second == 0L && !(canStart && balanceCoversAccount(balance, defaults, countsKnown)))
 
 /**
  * 진행 중인 신청([pendingCount])이 있으면 시트 칸에 처음 넣어 둘 (게시글, 댓글) 글. 금액은 합계로만 정해지므로 게시글 칸을 기본값까지 채우고
  * 나머지를 댓글 칸에 둔다. 신청이 없거나, 개수가 기본값과 같거나, 잔고로 계정 전체를 지울 수 있으면(시트가 "삭제 시작하기") null.
  */
-internal fun pendingSheetEdit(pendingCount: Int?, defaults: Pair<Int, Int>, balance: Long): Pair<String, String>? {
-    if (pendingCount == null || pendingCount <= 0 || balanceCoversAccount(balance, defaults)) return null
+internal fun pendingSheetEdit(pendingCount: Int?, defaults: Pair<Int, Int>, balance: Long, countsKnown: Boolean = true): Pair<String, String>? {
+    if (pendingCount == null || pendingCount <= 0 || balanceCoversAccount(balance, defaults, countsKnown)) return null
     if (pendingCount.toLong() == defaults.first.toLong() + defaults.second) return null
     val posts = minOf(defaults.first.coerceAtLeast(0), pendingCount)
     return posts.toString() to (pendingCount - posts).toString()

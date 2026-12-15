@@ -6,6 +6,7 @@ import com.dccleaner.app.runtime.ResultFiles
 import java.io.File
 import java.nio.file.Files
 import java.time.LocalDateTime
+import kotlinx.datetime.toKotlinLocalDateTime
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -22,8 +23,8 @@ class UserPostSearchStoreTest {
     private val target = UserPostTarget(gallery, UserPostTargetKind.IP, "118.235", "ㅇㅇ")
     private val posts = listOf(
         FoundPost(12, "제목 \\ \"따옴표\"", "말머리", PostKind.IMAGE, true, 3, "ㅇㅇ", "", "118.235",
-            LocalDateTime.of(2026, 12, 11, 9, 5, 7), 1234, 5),
-        FoundPost(7, "두 번째", "", PostKind.TEXT, false, 0, "ㅇㅇ", "", "118.235", LocalDateTime.of(2025, 1, 2, 0, 0), 0, 0)
+            LocalDateTime.of(2026, 12, 11, 9, 5, 7).toKotlinLocalDateTime(), 1234, 5),
+        FoundPost(7, "두 번째", "", PostKind.TEXT, false, 0, "ㅇㅇ", "", "118.235", LocalDateTime.of(2025, 1, 2, 0, 0).toKotlinLocalDateTime(), 0, 0)
     )
     private val state = UserPostSearchState.Active(
         UserPostSearchRequest("https://gall.dcinside.com/mgallery/board/lists/?id=g", UserPostTargetKind.IP, "118.235", "ㅇㅇ"),

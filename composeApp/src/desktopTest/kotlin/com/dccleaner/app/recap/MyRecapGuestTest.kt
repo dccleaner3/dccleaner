@@ -14,7 +14,11 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import java.io.File
 import java.nio.file.Files
-import java.time.LocalDate
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
+import kotlinx.datetime.number
+import kotlinx.datetime.plus
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -27,7 +31,7 @@ import kotlin.test.assertTrue
 /** 로그인 없이 만드는 리캡(사용자 2026-12-13): 입력 해석, 첫 화면(닉네임·비공개 칸), 로그인 안 된 목록 읽기, 저장·지우기. 디시는 가짜. */
 class MyRecapGuestTest {
     private val uid = "guesttester"
-    private val today = LocalDate.of(2026, 12, 13)
+    private val today = LocalDate(2026, 12, 13)
     private val gallog = FakeGallog(uid).apply { loggedIn = false; privateGallog = false }
     @Volatile private var home: () -> FakeDc.Reply = { FakeDc.ok(homeHtml("헤르 미온느", posts = false, comments = false)) }
     private val dc = FakeDc { request -> homeRoute(request) ?: calendar(request) ?: gallog.route(request) ?: FakeDc.ok("<html></html>") }
@@ -83,7 +87,7 @@ class MyRecapGuestTest {
         if (url.host != "gallog.dcinside.com" || url.pathSegments.filter(String::isNotEmpty).drop(1) != listOf("ajax", "calendar_ajax", "get_history")) return null
         val year = url.queryParameter("y")!!.toInt()
         val month = url.queryParameter("m")!!.toInt()
-        val days = gallog.items.filter { it.date.year == year && it.date.monthValue == month }.groupBy { it.date.dayOfMonth }
+        val days = gallog.items.filter { it.date.year == year && it.date.month.number == month }.groupBy { it.date.day }
             .mapValues { (_, rows) -> rows.count { it.type == "posting" } to rows.count { it.type == "comment" } }
         return FakeDc.ok(buildString {
             append("""<div class="cal_topbox"><div class="tit_box"><strong>$year.${"%02d".format(month)}</strong></div></div>""")
@@ -115,6 +119,8 @@ class MyRecapGuestTest {
         // 로그인 길을 끄면(RECAP_LOGIN_PATH) 로그인을 말하지 않는다.
         assertEquals(if (RECAP_LOGIN_PATH) "글이 비공개라 로그인 없이는 만들\u00A0수\u00A0없어요"
             else "글이 비공개라 만들\u00A0수\u00A0없어요 · 공개로 바꾸면 만들 수 있어요", recapGuestPrivateMessage(posts))
+        // 이미 로그인한 채 남의 갤로그(사파리)면 로그인을 권하지 않는다.
+        assertEquals("글이 비공개라 만들\u00A0수\u00A0없어요 · 공개로 바꾸면 만들 수 있어요", recapGuestPrivateMessage(posts, loginPath = false))
         assertTrue(recapGuestPrivateMessage(parseRecapGuestHome(homeHtml("a", false, true))!!)!!.contains("댓글이 비공개"))
         assertTrue(recapGuestPrivateMessage(parseRecapGuestHome(homeHtml("a", true, true))!!)!!.contains("글과 댓글이 비공개"))
         assertNull(recapGuestPrivateMessage(parseRecapGuestHome(homeHtml("a", false, false))!!))
@@ -132,8 +138,8 @@ class MyRecapGuestTest {
     }
 
     @Test fun publicGallogMakesARecapUnderItsNickname() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate.of(2026, 3, 6))
-        gallog.add("comment", "3", "롤토체스", "tft", 5, LocalDate.of(2026, 4, 2))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate(2026, 3, 6))
+        gallog.add("comment", "3", "롤토체스", "tft", 5, LocalDate(2026, 4, 2))
         MyRecapRunner.startGuest(uid, today)
         val done = assertIs<MyRecapState.Done>(settled())
         assertTrue(done.guest)
@@ -154,7 +160,7 @@ class MyRecapGuestTest {
     }
 
     @Test fun aPrivateColumnStopsBeforeReadingAnything() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 6))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 6))
         home = { FakeDc.ok(homeHtml("a", posts = false, comments = true)) }
         MyRecapRunner.startGuest(uid, today)
         val failed = assertIs<MyRecapState.Failed>(settled())
@@ -180,7 +186,7 @@ class MyRecapGuestTest {
     }
 
     @Test fun aListTurningPrivateFailsInsteadOfAnEmptyRecap() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 6))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 6))
         // 첫 화면은 공개였는데 목록은 비공개로(그사이 바꿈): 비공개 목록은 "게시물이 없습니다."로 오지만 0개로 끝내지 않는다.
         gallog.privateGallog = true
         MyRecapRunner.startGuest(uid, today)
@@ -202,7 +208,7 @@ class MyRecapGuestTest {
     }
 
     @Test fun anOddListPageIsRetriedNotTakenAsLoggedOut() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate.of(2026, 3, 6))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate(2026, 3, 6))
         // 손님 화면은 늘 "로그인" 버튼이 있어, 목록 구조가 없는 알림 페이지를 로그인 풀림으로 보면 다시 받지 않고 멈춘다.
         var odd = 2
         gallog.beforeList = { _, _, page ->
@@ -214,7 +220,7 @@ class MyRecapGuestTest {
     }
 
     @Test fun aGallogBlockRestsThenReadsOn() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate.of(2026, 3, 6))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 30, LocalDate(2026, 3, 6))
         // 첫 쪽을 붙잡아 두고 막힘 시간을 줄인다(가짜 Cleaner를 만들 때 FakeDc.attach가 막힘 시간을 기본값으로 되돌려서 시작 뒤에).
         val gate = java.util.concurrent.CountDownLatch(1)
         var once = true
@@ -239,7 +245,7 @@ class MyRecapGuestTest {
     }
 
     @Test fun aFailedReadResumesWhereItStopped() = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 50, LocalDate.of(2026, 3, 6))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 50, LocalDate(2026, 3, 6))
         var broken = true
         gallog.beforeList = { _, _, page -> if (broken && page == 2) FakeDc.Reply(502, "") else null }
         MyRecapRunner.startGuest(uid, today)
@@ -258,13 +264,20 @@ class MyRecapGuestTest {
     }
 
     @Test fun guestRecapIsKeptAloneAndGoneOnLoginOrANewOne(): Unit = runBlocking {
-        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate.of(2026, 3, 6))
+        gallog.add("posting", "2", "싱글벙글", "singlebungle", 3, LocalDate(2026, 3, 6))
         MyRecapRunner.startGuest(uid, today)
         assertIs<MyRecapState.Done>(settled())
         // 앱을 다시 켜면 로그인 전 화면에서 되살린다. 로그인한 계정의 되살리기에는 섞이지 않는다.
         MyRecapRunner.cancel()
         MyRecapRunner.restore(uid, today)
         assertIs<MyRecapState.Idle>(MyRecapRunner.state.value)
+        // 아이폰 사파리: 다른 갤로그 페이지에서 열면 되살리지 않고(지우지도 않고), 같은 갤로그면 되살린다.
+        MyRecapRunner.restoreGuest(today, onlyFor = "other1")
+        assertIs<MyRecapState.Idle>(MyRecapRunner.state.value)
+        assertNotNull(MyRecapStore.loadGuest())
+        MyRecapRunner.restoreGuest(today, onlyFor = uid.uppercase())
+        assertTrue(assertIs<MyRecapState.Done>(MyRecapRunner.state.value).guest)
+        MyRecapRunner.cancel()
         MyRecapRunner.restoreGuest(today)
         assertTrue(assertIs<MyRecapState.Done>(MyRecapRunner.state.value).guest)
         // 로그인하면(같은 아이디여도) 지운다.
@@ -281,14 +294,14 @@ class MyRecapGuestTest {
         assertIs<MyRecapState.Failed>(withTimeout(30_000) { MyRecapRunner.state.first { it is MyRecapState.Failed } })
         assertNull(MyRecapStore.loadGuest())
         // "리캡 새로 만들기"(discard)도 손님 파일만 지운다.
-        MyRecapStore.save("alice", buildCalendarRecap(emptyMap(), today.withDayOfYear(1), today), emptyMap())
+        MyRecapStore.save("alice", buildCalendarRecap(emptyMap(), today.let { LocalDate(it.year, 1, 1) }, today), emptyMap())
         MyRecapRunner.setStateForTest(MyRecapState.Failed("other1", "x", guest = true))
         MyRecapRunner.discard("other1")
         assertNotNull(MyRecapStore.load("alice"))
     }
 
     @Test fun loginRecapStillSavesToTheAccountFileAndSaysMe() {
-        val r = buildCalendarRecap(emptyMap(), today.withDayOfYear(1), today)
+        val r = buildCalendarRecap(emptyMap(), today.let { LocalDate(it.year, 1, 1) }, today)
         assertEquals("2026년의 나는", recapTypeHead(r))
         MyRecapStore.save("alice", r, emptyMap())
         assertNull(MyRecapStore.loadGuest())

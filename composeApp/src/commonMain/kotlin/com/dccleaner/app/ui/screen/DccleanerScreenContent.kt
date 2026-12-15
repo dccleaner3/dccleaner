@@ -25,8 +25,10 @@ import com.dccleaner.app.ui.card.AppUpdateDialog
 import com.dccleaner.app.model.CreditPurchase
 import com.dccleaner.app.ui.proxy.ChargeRequestDialog
 import com.dccleaner.app.ui.proxy.ChargeStage
+import com.dccleaner.app.ui.proxy.chargeKakaoClip
 import com.dccleaner.app.ui.proxy.applicationText
 import com.dccleaner.app.model.DeleteConditions
+import com.dccleaner.app.model.countsKnown
 import com.dccleaner.app.model.USER_STOPPED_REASON
 import com.dccleaner.app.model.DeleteItemCounts
 import com.dccleaner.app.model.DeleteRunResult
@@ -118,6 +120,7 @@ import com.dccleaner.app.ui.card.TaskProgressDialog
 import com.dccleaner.app.ui.card.UserInfoCard
 import com.dccleaner.app.ui.card.VersionInfoCard
 import com.dccleaner.app.ui.card.UpdateNotice
+import com.dccleaner.app.ui.card.ReloadAfterUpdateNotice
 import com.dccleaner.app.ui.cleaner.DcCleanerTabContent
 import com.dccleaner.app.ui.cleaner.deleteTypeLabel
 import com.dccleaner.app.ui.cleaner.TwoCaptchaSetupDialog
@@ -149,6 +152,7 @@ import com.dccleaner.app.ui.dialog.ErrorDialog
 import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.ui.dialog.StartDeletionDialog
 import com.dccleaner.app.ui.dialog.StopDeleteDialog
+import com.dccleaner.app.ui.dialog.UpdateGuideDialog
 import com.dccleaner.app.ui.dialog.isConfiguredKakaoOpenChatUrl
 import com.dccleaner.app.platform.FunnelStep
 import com.dccleaner.app.ui.guestbook.GuestbookTabContent
@@ -302,7 +306,13 @@ data class DccleanerScreenState(
     val conditionsTooLongToSave: Boolean = false,
     /** 앱이 꺼져 멈춘 일반 삭제의 로그인 아이디(멈춤 표시). 없거나 아직 모르면(안드로이드 서비스 연결 전) null. */
     val stopTraceLoginId: String? = null,
-    /** 앱이 꺼져 멈춘 방명록 보내기의 로그인 아이디(안드로이드만). 없으면 null. */
+    /** 멈춤 줄의 글. null이면 "지난 삭제가 멈췄어요"(아이폰은 페이지가 닫혀 멈춘 것을 따로 알린다). */
+    val stopTraceText: String? = null,
+    /** 멈춤 줄 오른쪽 글. null이면 "다시 시작 ›", 빈 글자면 숨긴다(아이폰: 다른 탭에서 지우는 중). */
+    val stopTraceActionLabel: String? = null,
+    /** 클리너 탭 위 주황 한 줄(아이폰: 저장한 조건을 못 읽어 기본값으로 열었다). */
+    val cleanerWarning: String? = null,
+    /** 앱이 꺼져 멈춘 방명록 보내기의 로그인 아이디(안드로이드·아이폰). 없으면 null. */
     val guestbookStopTraceLoginId: String? = null,
     /** 함께 지울 때 댓글을 먼저 지울지(기본은 댓글 먼저). */
     val commentFirst: Boolean = true,
@@ -559,6 +569,20 @@ fun DccleanerScreenContent(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val systemToast = rememberSystemToast()
+    val screenFeatures = LocalScreenFeatures.current
+    // 아이폰판은 앱용 사용법 대신 아이폰 설치·사용 안내로.
+    val helpUrl = if (screenFeatures.inBrowser) IPHONE_HELP_URL else HELP_URL
+    // 아이폰판: 업데이트(새 스크립트 열기)를 누른 뒤 이 탭에 "설치했으면 새로고침" 띠를 남긴다(페이지를 새로 읽어야 새 판이 돈다).
+    var updateOpened by remember { mutableStateOf(false) }
+    // 아이폰판은 설치 파일을 바로 열지 않고 업데이트 방법 창부터(글자 페이지만 열리면 뭘 할지 몰라서).
+    var showUpdateGuide by remember { mutableStateOf(false) }
+    val openUpdate: () -> Unit = {
+        if (screenFeatures.inBrowser) showUpdateGuide = true
+        else {
+            actions.onOpenUpdate()
+            if (screenFeatures.reloadPage != null) updateOpened = true
+        }
+    }
     // 더보기·멈춘 초고속 화면의 문의하기: 문의 양식(사용자 코드·버전·기기·마지막 초고속 작업)을 복사하고 알린 뒤
     // 충전 오픈채팅을 연다(가격 파일을 못 받았으면 도움말의 문의하기). 안내를 읽을 틈을 두고 연다.
     var contactOpening by remember { mutableStateOf<Job?>(null) }
@@ -580,9 +604,15 @@ fun DccleanerScreenContent(
                 else "문의 양식을 복사했어요. 도움말의 문의 안내대로 보내 주세요"
             )
         }
-        contactOpening = coroutineScope.launch {
+        val contactUrl = chatUrl ?: "$HELP_URL#contact"
+        // 사파리는 누른 순간이 아닌 새 창을 막아 브라우저판은 바로 연다(안내는 돌아와서 본다).
+        if (screenFeatures.inBrowser) {
+            openUrl(contactUrl)
+            // 연타 막기만(위 isActive 확인이 듣게).
+            contactOpening = coroutineScope.launch { delay(1200) }
+        } else contactOpening = coroutineScope.launch {
             delay(1200)
-            openUrl(chatUrl ?: "$HELP_URL#contact")
+            openUrl(contactUrl)
         }
     }
     val proxyUserId = state.id.ifBlank { state.loginInfo?.userId.orEmpty() }
@@ -700,10 +730,12 @@ fun DccleanerScreenContent(
         }
     }
 
+    // 신청 코드만으로 서버가 신청을 찾으므로 두 줄이면 된다. 코드를 주지 않는 이전 서버면 예전 신청서(신청 ID 포함)를 쓴다.
+    fun chargeApplicationClip(purchase: CreditPurchase): String = purchase.applicationText()
+        ?: "${buildProxyCleanerApplicationMessage(purchase.requestedCount, purchase.amountWon)}\n문의용 내 번호: ${proxyCleaner?.userCode.orEmpty()}\n충전 신청 ID: ${purchase.id}"
+
     fun copyChargeApplication(purchase: CreditPurchase) {
-        // 신청 코드만으로 서버가 신청을 찾으므로 두 줄이면 된다. 코드를 주지 않는 이전 서버면 예전 신청서(신청 ID 포함)를 쓴다.
-        clipboard.setText(AnnotatedString(purchase.applicationText()
-            ?: "${buildProxyCleanerApplicationMessage(purchase.requestedCount, purchase.amountWon)}\n문의용 내 번호: ${proxyCleaner?.userCode.orEmpty()}\n충전 신청 ID: ${purchase.id}"))
+        clipboard.setText(AnnotatedString(chargeApplicationClip(purchase)))
     }
 
     /**
@@ -725,7 +757,7 @@ fun DccleanerScreenContent(
             chargedCount = null
             fastChargeSheet = null
             chargeRequest = purchase to kakaoUrl
-            if (!transferStep && openKakao && opensKakaoRightAway(currentPlatform.family == PlatformFamily.Android, purchase.code, shownWon, purchase.amountWon)) {
+            if (!transferStep && openKakao && opensKakaoRightAway(currentPlatform.family == PlatformFamily.Android && !screenFeatures.inBrowser, purchase.code, shownWon, purchase.amountWon)) {
                 // 신청 창 1단계 "카카오톡 열기"와 같은 일(신청서는 위에서 복사했다).
                 controller.countStep(FunnelStep.KAKAO_OPEN)
                 systemToast(KAKAO_HANDOFF_TOAST)
@@ -737,7 +769,8 @@ fun DccleanerScreenContent(
     // 충전을 마친 사람을 삭제 시작 창으로 보낸다. 삭제가 도는 중이면 시작할 수 없으니 버튼을 숨긴다.
     val canStartAfterCharge = !state.deleteUiActive && proxyCleaner?.jobBusy != true
     // 갤로그가 막힌 채 로그인해 글·댓글 수를 모르면(빈 글자) 충전 시트가 "잔고로 계정 전체를 지울 수 있어요"라고 하지 않는다(0개로 보고 다 된다고 하지 않게).
-    val canStartWholeAccount = canStartAfterCharge && state.loginInfo?.article_num?.isEmpty() != true
+    val accountCountsKnown = state.loginInfo?.countsKnown() != false
+    val canStartWholeAccount = canStartAfterCharge && accountCountsKnown
     fun startDeleteAfterCharge() {
         // "충전 완료" 안내는 실제로 작업을 시작하거나 새 신청을 만들 때 컨트롤러가 비운다.
         // 여기서 비우면 시작 창을 닫거나(돌아가기) 갤러리를 안 골라 못 열었을 때 안내가 사라지고 큰 "충전하기"가 돌아온다.
@@ -1046,7 +1079,9 @@ fun DccleanerScreenContent(
             }
             // 키보드가 떠 있는 동안은 아래 탭을 숨겨 입력 칸이 보일 자리를 넓힌다(고정 주 버튼은 키보드 위에 남는다).
             val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-            if (state.loginInfo != null && !state.deleteBlocksScreen && !imeVisible) TabsCard(state, actions, showCredits = proxyCleaner != null,
+            // 브라우저판은 사파리 도구막대가 아래에 늘 있어, 뒤로 가기가 있는 더보기 안쪽 화면에서는 앱 탭을 숨긴다(막대가 세 겹 쌓이지 않게).
+            val stackedBars = LocalScreenFeatures.current.inBrowser && state.selectedTab in MORE_SUBPAGES
+            if (state.loginInfo != null && !state.deleteBlocksScreen && !imeVisible && !stackedBars) TabsCard(state, actions, showCredits = proxyCleaner != null,
                 cleanerBusy = state.deleteUiActive || fastRunning(),
                 onReselectCleaner = { coroutineScope.launch { scrollState.animateScrollTo(0) } })
             }
@@ -1064,8 +1099,10 @@ fun DccleanerScreenContent(
                     .padding(20.dp)
             ) {
                 if (!state.deleteBlocksScreen) {
-                    UpdateNotice(state.currentVersion, state.latestVersion, state.isCheckingVersion,
-                        modifier = Modifier.padding(vertical = 8.dp), onUpdateClick = actions.onOpenUpdate)
+                    val reload = screenFeatures.reloadPage
+                    if (updateOpened && reload != null) ReloadAfterUpdateNotice(Modifier.padding(vertical = 8.dp), onReload = reload, onReopen = actions.onOpenUpdate)
+                    else UpdateNotice(state.currentVersion, state.latestVersion, state.isCheckingVersion,
+                        modifier = Modifier.padding(vertical = 8.dp), onUpdateClick = openUpdate)
                 }
                 if (state.deleteBlocksScreen) {
                     DeleteRunningContent(
@@ -1084,7 +1121,9 @@ fun DccleanerScreenContent(
                         waitingCaptcha = state.showCaptchaDialog
                     )
                 } else if (state.shownTab == null) {
-                    subpageStateHolder.SaveableStateProvider(LOGIN_SCREEN_KEY) {
+                    val loginPrompt = LocalScreenFeatures.current.loginPrompt
+                    if (loginPrompt != null) loginPrompt()
+                    else subpageStateHolder.SaveableStateProvider(LOGIN_SCREEN_KEY) {
                         LoginCard(
                             uiColors = state.uiColors,
                             savedAccounts = state.savedAccounts,
@@ -1116,7 +1155,7 @@ fun DccleanerScreenContent(
                     Spacer(Modifier.height(8.dp))
                     // 로그인 전에는 더보기 탭이 없으므로 사용법·처리방침은 여기서만 열 수 있다.
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        TextButton(onClick = { openUrl(HELP_URL) }) {
+                        TextButton(onClick = { openUrl(helpUrl) }) {
                             Text("사용법", color = state.uiColors.textSecondary, style = MaterialTheme.typography.bodySmall)
                         }
                         TextButton(onClick = { openUrl(PRIVACY_POLICY_URL) }) {
@@ -1126,8 +1165,9 @@ fun DccleanerScreenContent(
                 } else {
                     // 로그인 전 갤창랭킹·반고닉 글 찾기는 그 화면만 보인다.
                     if (state.loginInfo != null) {
+                        // 업데이트 뒤 "새로고침" 띠가 떠 있는 동안은 "다시 설치해 주세요" 같은 공지와 말이 엇갈려 숨긴다.
                         remoteBanner
-                            ?.takeUnless { it.id == dismissedBannerId }
+                            ?.takeUnless { it.id == dismissedBannerId || updateOpened }
                             ?.let { banner ->
                                 RemoteBannerCard(
                                     banner = banner,
@@ -1202,11 +1242,17 @@ fun DccleanerScreenContent(
                                     }
                                     Spacer(Modifier.height(20.dp))
                                 }
+                                state.cleanerWarning?.let {
+                                    Text(it.keepWords(), style = MaterialTheme.typography.bodyMedium, color = state.uiColors.warningText)
+                                    Spacer(Modifier.height(20.dp))
+                                }
                                 if (showsStoppedDeleteNotice(state.stopTraceLoginId, state.loginInfo?.userId, state.deleteUiActive, deleteRanThisSession)) {
                                     // 시작 버튼과 같은 흐름(고른 갤러리는 계정별로 되살아나 있다).
                                     StoppedDeleteNotice(state.uiColors,
                                         onRestart = { cleanerStartOverride()?.second?.invoke() ?: actions.onShowDeleteDialog() },
-                                        onDismiss = actions.onDismissStopTrace)
+                                        onDismiss = actions.onDismissStopTrace,
+                                        text = state.stopTraceText ?: "지난 삭제가 멈췄어요",
+                                        actionLabel = state.stopTraceActionLabel ?: "다시 시작 ›")
                                     Spacer(Modifier.height(20.dp))
                                 }
                                 // 앱이 꺼져 멈춘 방명록 보내기. 누르면 되살린 명단·메시지가 있는 방명록 탭으로(보낸 사람은 보낼 때 건너뛴다).
@@ -1365,7 +1411,7 @@ fun DccleanerScreenContent(
                                 // 리캡은 정해진 기간(12월 1일~1월 10일)이나 만드는 중일 때만 입구가 보인다.
                                 onOpenRecap = if (myRecapVisible()) ({ actions.onTabChange(RECAP_TAB) }) else null,
                                 onDarkThemeChange = actions.onDarkThemeChange,
-                                onOpenManual = { openUrl(HELP_URL) },
+                                onOpenManual = { openUrl(helpUrl) },
                                 onContact = openContact,
                                 onAppInfo = { showAppInfo = true },
                                 onOpenPrivacy = { openUrl(PRIVACY_POLICY_URL) },
@@ -1406,10 +1452,14 @@ fun DccleanerScreenContent(
                                 // 리캡 맨 위(스크롤 0 기준)부터 내용 칸 아래 여백(20dp) 위까지.
                                 var recapTop by remember { mutableIntStateOf(-1) }
                                 val density = LocalDensity.current
-                                MyRecapContent(
-                                    fitHeight = if (recapTop < 0 || contentBottom < 0) Dp.Unspecified
-                                        else with(density) { (contentBottom - recapTop).toDp() } - 20.dp,
-                                    modifier = Modifier.onGloballyPositioned { recapTop = it.positionInRoot().y.roundToInt() + scrollState.value },
+                                val recapFit = if (recapTop < 0 || contentBottom < 0) Dp.Unspecified
+                                    else with(density) { (contentBottom - recapTop).toDp() } - 20.dp
+                                val recapModifier = Modifier.onGloballyPositioned { recapTop = it.positionInRoot().y.roundToInt() + scrollState.value }
+                                val recapOverride = LocalScreenFeatures.current.recapContent
+                                if (recapOverride != null) recapOverride(recapFit, recapModifier, requestLogout)
+                                else MyRecapContent(
+                                    fitHeight = recapFit,
+                                    modifier = recapModifier,
                                     uiColors = state.uiColors,
                                     nickname = state.loginInfo?.nickname.orEmpty(),
                                     accountCounts = accountCounts,
@@ -1623,6 +1673,7 @@ fun DccleanerScreenContent(
                             defaultCounts = fastBudgetCounts(accountCounts.first, accountCounts.second, proxyCleaner.balance),
                             // 낼 수 있는 신청이 있으면 그 개수로 연다(같은 개수로 결제하면 그 신청을 이어 쓴다).
                             pendingCount = pendingCharge()?.requestedCount,
+                            countsKnown = accountCountsKnown,
                             reviews = proxyCleaner.reviewSummary,
                             activity = proxyCleaner.purchaseActivity,
                             balance = proxyCleaner.balance ?: 0L,
@@ -1671,9 +1722,10 @@ fun DccleanerScreenContent(
                         code = purchase.code,
                         stage = chargeStage,
                         // 창은 충전될 때까지 열어 두고 단계가 바뀌는 걸 보여 준다. PC에서는 여기서 QR을 찍고 신청 코드를 휴대폰에 친다.
+                        // 송금 단계에서는 "금액 복사"로 넣어 둔 금액을 신청 메시지로 덮지 않게 송금 금액을 복사한다(메시지 단계는 신청 메시지).
                         onOpenKakao = {
                             proxyCleaner?.countStep(FunnelStep.KAKAO_OPEN)
-                            copyChargeApplication(purchase)
+                            clipboard.setText(AnnotatedString(chargeKakaoClip(chargeStage, purchase.amountWon) { chargeApplicationClip(purchase) }))
                             openUrl(kakaoUrl)
                         },
                         onDismiss = {
@@ -1752,7 +1804,7 @@ fun DccleanerScreenContent(
                     currentVersion = state.currentVersion,
                     latestVersion = state.latestVersion,
                     isCheckingVersion = state.isCheckingVersion,
-                    onUpdateClick = actions.onOpenUpdate,
+                    onUpdateClick = openUpdate,
                     onDeveloperModeToggle = {
                         actions.onDeveloperModeToggle()
                         coroutineScope.launch {
@@ -1762,6 +1814,19 @@ fun DccleanerScreenContent(
                 )
             },
             confirmButton = { TextButton(onClick = { showAppInfo = false }) { Text("닫기") } }
+        )
+    }
+    if (showUpdateGuide) {
+        UpdateGuideDialog(
+            uiColors = state.uiColors,
+            onOpenInstall = {
+                actions.onOpenUpdate()
+                showUpdateGuide = false
+                showAppInfo = false
+                if (screenFeatures.reloadPage != null) updateOpened = true
+            },
+            onOpenPictures = { openUrl("$IPHONE_HELP_URL#update") },
+            onDismiss = { showUpdateGuide = false }
         )
     }
     AppUpdateDialog(state.appUpdate, actions.onCancelAppUpdate, actions.onOpenUpdate, actions.onDismissAppUpdate, actions.onOpenReleasePage, actions.onQuitApp)
@@ -1776,7 +1841,8 @@ private fun HeaderCard(
     val back = state.backTab
     val shown = state.shownTab
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = if (back != null) 4.dp else 20.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = if (back != null) 4.dp else 20.dp,
+            end = 20.dp + LocalScreenFeatures.current.headerEndInset, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (back != null) IconButton(onClick = { actions.onTabChange(back) }) {
@@ -1814,6 +1880,8 @@ private fun HeaderCard(
 
 /** 사용 방법 모음. 기능별 안내 링크를 이 페이지에서 고른다. */
 const val HELP_URL = "https://dccleaner3.github.io/dccleaner/help"
+/** 아이폰 사파리판 설치·사용 안내. */
+const val IPHONE_HELP_URL = "https://dccleaner3.github.io/dccleaner/iphone.html"
 
 const val GUESTBOOK_TAB = 1
 const val COMMENT_CLEANER_TAB = 2

@@ -12,6 +12,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.time.LocalDateTime
+import kotlinx.datetime.toKotlinLocalDateTime
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -71,7 +72,7 @@ class UserPostSearchTest {
         assertEquals(12, first.commentCount)
         assertEquals("fila1", first.uid)
         assertEquals("", first.ip)
-        assertEquals(LocalDateTime.of(2026, 10, 21, 23, 28, 52), first.time)
+        assertEquals(LocalDateTime.of(2026, 10, 21, 23, 28, 52).toKotlinLocalDateTime(), first.time)
         assertEquals(6, first.views)
         assertEquals(1, first.recommends)
         assertTrue(parsed.posts[1].recommended)

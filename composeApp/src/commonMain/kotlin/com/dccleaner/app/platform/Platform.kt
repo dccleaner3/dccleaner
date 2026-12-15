@@ -18,7 +18,9 @@ enum class PlatformFamily {
 data class RuntimePlatform(
     val family: PlatformFamily,
     val name: String,
-    val appDataDescription: String
+    val appDataDescription: String,
+    /** 다시 해 보라는 말(아이폰 사파리판은 앱이 아니라 페이지라 "페이지를 새로고침해 주세요"). */
+    val restartHint: String = "앱을 다시 시작해 주세요."
 )
 
 interface ExternalNavigator {

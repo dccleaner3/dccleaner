@@ -24,7 +24,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 
 /**
  * 내 디시 리캡을 읽는 동안만 앱 프로세스를 붙잡는다(갤창랭킹 서비스와 같은 구조). 읽기는 [MyRecapRunner]가 하고,
@@ -53,7 +52,7 @@ class MyRecapService : Service() {
             )
         }
         lastStartId = startId
-        val first = recapServiceNotice(MyRecapRunner.state.value, LocalDate.now(RECAP_ZONE))
+        val first = recapServiceNotice(MyRecapRunner.state.value, recapToday())
             ?: RecapNotice("내 디시 리캡 만드는 중", "글 읽는 중", null, Unit)
         // 한 해치 목록은 몇 시간 걸릴 수 있어, 하루 시간 한도가 있는 dataSync(안드로이드 15+ 6시간) 대신 한도 없는 specialUse로
         // (삭제 서비스와 같은 방식). 매니페스트가 아직 dataSync면 그것으로 시작한다. 시작이 막혀도 앱이 켜져 있는 동안은 계속 읽는다.
@@ -82,7 +81,7 @@ class MyRecapService : Service() {
         if (watch == null) watch = scope.launch {
             // 값이 바뀔 때만·2초 간격으로 그리고, 글→댓글·기다림처럼 상태가 바뀌거나 끝나면 바로(갤창랭킹과 같은 규칙).
             MyRecapRunner.state
-                .map { recapServiceNotice(it, LocalDate.now(RECAP_ZONE)) ?: it }
+                .map { recapServiceNotice(it, recapToday()) ?: it }
                 .collectAsProgressNotification({ (it as? RecapNotice)?.stage ?: it }) { value ->
                     if (value is RecapNotice) {
                         manager.notify(PROGRESS_ID, progressNotification(value))

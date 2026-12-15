@@ -21,9 +21,9 @@ import java.io.OutputStream
 import javax.imageio.ImageIO
 
 @Composable
-internal actual fun rememberRankingPlatform(): RankingPlatform = DesktopRankingPlatform
+internal actual fun rememberRankingPlatform(): JvmRankingPlatform = DesktopRankingPlatform
 
-private object DesktopRankingPlatform : RankingPlatform {
+private object DesktopRankingPlatform : JvmRankingPlatform {
     override val keepsRunningInBackground = "다른 화면으로 가도 계속 만들어요 · 앱을 닫으면 멈춰요"
 
     override fun onStarted() = Unit

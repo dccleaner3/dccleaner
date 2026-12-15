@@ -12,7 +12,7 @@
 </p>
 
 **내 디시인사이드 게시글과 댓글, 원하는 것만 골라 한 번에 지워요.** 글·댓글 일괄삭제부터 갤로그 정리까지 한 앱으로 해요.
-Android, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에요.
+Android, iOS, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에요. iOS는 사파리에서 써요([설치 방법](https://dccleaner3.github.io/dccleaner/iphone.html)).
 
 <p align="center">
   <img src="docs/assets/screenshot.png" alt="디시 글·댓글 일괄삭제 조건을 고르는 디시클리너 설정 화면" width="360">
@@ -31,7 +31,7 @@ Android, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에요.
 | Android | APK |
 | Windows | MSI |
 | macOS | ZIP (Apple 실리콘 Mac) |
-| iPhone | 앱 없이 [초고속 삭제(유료)](https://dccleaner3.github.io/dccleaner/help.html#ultra-iphone)로 서버가 대신 지워 드려요 |
+| iPhone | 앱 없이 사파리에서 써요 ([설치 방법](https://dccleaner3.github.io/dccleaner/iphone.html)) · 설치가 어렵다면 [앱 없이 삭제(유료)](https://dccleaner3.github.io/dccleaner/help.html#ultra-iphone) |
 
 ---
 

@@ -1,5 +1,7 @@
 package com.dccleaner.app.ui.guestbook
 
+import com.dccleaner.app.text.grouped
+
 import com.dccleaner.app.ui.dialog.GuestbookConfirmDialog
 import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.ui.shared.DescriptionWithHelp
@@ -150,7 +152,7 @@ fun GuestbookTabContent(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "식별코드 ${"%,d".format(userIds.size)}개",
+                        "식별코드 ${grouped((userIds.size).toLong())}개",
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -219,8 +221,8 @@ fun GuestbookTabContent(
             val statusText = when {
                 isLoadingRawList -> "명단 불러오는 중"
                 resolved != null -> buildString {
-                    append("${"%,d".format(resolved.size)}명에게 보내요")
-                    if (cachedSkippedCount > 0) append(" · 이미 보낸 ${"%,d".format(cachedSkippedCount)}명은 빼요")
+                    append("${grouped((resolved.size).toLong())}명에게 보내요")
+                    if (cachedSkippedCount > 0) append(" · 이미 보낸 ${grouped((cachedSkippedCount).toLong())}명은 빼요")
                 }
                 isRawLinkInput -> "링크 ${rawLinkCount}개 · 보낼 때 명단을 불러와요"
                 else -> null
@@ -234,7 +236,8 @@ fun GuestbookTabContent(
                 )
                 // 좁은 폭에서 두 버튼이 한 줄에 안 들어가면 글자를 쪼개지 않고 다음 줄로 넘긴다.
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    TextButton(
+                    // 아이폰판은 보낸 기록과 링크 명단 받기가 같은 Userscripts 권한을 쓴다: 권한이 없으면(cacheEnabled false) 링크 안내도 숨긴다. 앱은 늘 보인다.
+                    if (cacheEnabled) TextButton(
                         onClick = { showLinkHelp = !showLinkHelp },
                         contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
                     ) {
@@ -243,7 +246,7 @@ fun GuestbookTabContent(
                     }
                     // 갤창랭킹 결과 화면의 '방명록 받는 사람에 넣기'가 받는 사람을 채우고 여기로 돌아온다.
                     // 명단 확인 중에 탭을 떠나면 확인 결과는 버려지고 확인 창만 남으니 그동안은 막는다.
-                    TextButton(
+                    if (com.dccleaner.app.ui.screen.LocalScreenFeatures.current.galleryRanking) TextButton(
                         onClick = onOpenRanking,
                         enabled = !isBusy,
                         contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
@@ -253,7 +256,7 @@ fun GuestbookTabContent(
                     }
                 }
             }
-            if (showLinkHelp) {
+            if (showLinkHelp && cacheEnabled) {
                 Text(
                     "식별코드만 줄마다 적힌 웹페이지 주소를 넣으면 명단을 불러와요. 식별코드와 주소는 함께 쓸 수 없어요.",
                     style = MaterialTheme.typography.bodySmall,
@@ -293,7 +296,7 @@ fun GuestbookTabContent(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (cachedUserCount > 0) "${"%,d".format(cachedUserCount)}명에게 보낸 적 있어요" else "아직 보낸 기록이 없어요",
+                            if (cachedUserCount > 0) "${grouped((cachedUserCount).toLong())}명에게 보낸 적 있어요" else "아직 보낸 기록이 없어요",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -418,11 +421,11 @@ fun GuestbookTabContent(
                 Text(
                     when {
                         // 누르면 닫아 둔 진행 창을 연다. 다시 보내는 버튼으로 오해하지 않게 하는 일을 적는다.
-                        isSending -> "보내는 중 ${"%,d".format(progressDone)}/${"%,d".format(progressTotal)} · 진행 보기"
+                        isSending -> "보내는 중 ${grouped((progressDone).toLong())}/${grouped((progressTotal).toLong())} · 진행 보기"
                         isLoadingRawList -> "명단 불러오는 중"
                         isApplyingCache -> "보낸 기록 확인 중"
                         isRawLinkInput && resolvedUserIds == null -> "명단 불러오기"
-                        sendCount > 0 -> "${"%,d".format(sendCount)}명에게 보내기"
+                        sendCount > 0 -> "${grouped((sendCount).toLong())}명에게 보내기"
                         else -> "보내기"
                     },
                     // 보내는 동안 바뀌는 숫자 폭을 고르게 해 가운데 맞춘 글자가 흔들리지 않게 한다.
@@ -442,6 +445,7 @@ fun GuestbookTabContent(
             userCount = resolvedUserIds?.size ?: userIds.size,
             messagePreview = messageText,
             justSent = justSentIds?.let { sameRecipients(it, resolvedUserIds ?: userIds) } == true,
+            noSentRecord = !cacheEnabled,
             onConfirm = {
                 onShowConfirmDialogChange(false)
                 val message = messageText
@@ -472,7 +476,7 @@ fun GuestbookTabContent(
             shape = RoundedCornerShape(16.dp),
             title = { Text("보낸 기록을 지울까요?") },
             text = {
-                Text("이 계정에서 보낸 ${"%,d".format(cachedUserCount)}명에게 다시 보낼 수 있게 돼요.")
+                Text("이 계정에서 보낸 ${grouped((cachedUserCount).toLong())}명에게 다시 보낼 수 있게 돼요.")
             },
             confirmButton = {
                 TextButton(
@@ -526,11 +530,11 @@ fun GuestbookRecipientsInsertDialog(
         onDismissRequest = onDismiss,
         containerColor = uiColors.card,
         shape = RoundedCornerShape(16.dp),
-        title = { Text(if (links) "받는 사람 칸에 링크가 ${"%,d".format(existing)}개 있어요" else "받는 사람이 이미 ${"%,d".format(existing)}명 있어요") },
+        title = { Text(if (links) "받는 사람 칸에 링크가 ${grouped((existing).toLong())}개 있어요" else "받는 사람이 이미 ${grouped((existing).toLong())}명 있어요") },
         text = {
             Text(
-                if (links) "뽑은 ${"%,d".format(newCount)}명으로 바꿀까요?".keepWords() + "\n" + "링크와 식별코드는 함께 쓸 수 없어요.".keepWords()
-                else "뽑은 ${"%,d".format(newCount)}명을 지금 명단과 바꿀까요, 더할까요?".keepWords() + "\n" + "겹치는 사람은 한 번만 넣어요.".keepWords()
+                if (links) "뽑은 ${grouped((newCount).toLong())}명으로 바꿀까요?".keepWords() + "\n" + "링크와 식별코드는 함께 쓸 수 없어요.".keepWords()
+                else "뽑은 ${grouped((newCount).toLong())}명을 지금 명단과 바꿀까요, 더할까요?".keepWords() + "\n" + "겹치는 사람은 한 번만 넣어요.".keepWords()
             )
         },
         // 기존 명단을 잃지 않는 더하기를 주 버튼으로 둔다. 링크가 있으면 섞을 수 없어 바꾸기가 주 버튼이다.
@@ -608,8 +612,8 @@ internal fun addGuestbookRecipients(existingText: String, ids: List<String>): St
 /** 받는 사람 칸 오른쪽 인원 표시: "8명", 겹친 줄이 있으면 "8명 · 중복 2줄 뺌"(겹친 줄은 한 번만 보낸다). 비었으면 null. */
 internal fun recipientCountLabel(lines: Int, distinct: Int): String? = when {
     distinct == 0 -> null
-    lines > distinct -> "${"%,d".format(distinct)}명 · 중복 ${"%,d".format(lines - distinct)}줄 뺌"
-    else -> "${"%,d".format(distinct)}명"
+    lines > distinct -> "${grouped((distinct).toLong())}명 · 중복 ${grouped((lines - distinct).toLong())}줄 뺌"
+    else -> "${grouped((distinct).toLong())}명"
 }
 
 /** 순서·겹침과 상관없이 같은 사람들인지. */

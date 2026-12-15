@@ -4,6 +4,9 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.content.res.Resources
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,10 +18,10 @@ import androidx.activity.compose.setContent
 import com.dccleaner.app.util.InAppUriHandler
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import com.dccleaner.app.ui.screen.DcinsideScreen
 import com.dccleaner.app.ui.theme.DccleanerTheme
 import com.dccleaner.app.service.DcCleanerNotifier
@@ -57,6 +60,23 @@ class MainActivity : ComponentActivity() {
     private var openMyRecap by mutableStateOf(false)
     private var resumeLatest by mutableStateOf(false)
     
+    /** 앱 화면이 다크인지(앱 설정 값). 화면이 정하기 전엔 null이라 폰 설정을 따른다. */
+    private var appDarkTheme: Boolean? = null
+
+    /**
+     * 상태 표시줄·아래 막대 글자 색을 폰 설정이 아니라 앱 테마에 맞춘다. enableEdgeToEdge는 처음 부를 때 단 설정 변화 감지 뷰가
+     * 그때의 스타일로 다시 칠하므로, 그 스타일이 늘 [appDarkTheme]을 읽게 한다(기본값은 폰이 다크면 앱이 라이트여도 흰 글자로 덮었다).
+     */
+    private val barsDark: (Resources) -> Boolean = { res ->
+        appDarkTheme ?: (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+    }
+
+    private fun applySystemBars() = enableEdgeToEdge(
+        statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT, barsDark),
+        // androidx 기본 막대 바탕(API 28 이하에서만 쓰인다)과 같은 값.
+        navigationBarStyle = SystemBarStyle.auto(Color.argb(0xe6, 0xFF, 0xFF, 0xFF), Color.argb(0x80, 0x1b, 0x1b, 0x1b), barsDark)
+    )
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -83,7 +103,7 @@ class MainActivity : ComponentActivity() {
             openMyRecap = intent.getBooleanExtra(EXTRA_OPEN_MY_RECAP, false)
             resumeLatest = intent.getBooleanExtra(EXTRA_SHORTCUT_RESUME_DELETE, false)
         }
-        enableEdgeToEdge()
+        applySystemBars()
 
         // The app manages saved accounts itself, so keep system autofill services
         // (including Samsung Pass/Wallet) from offering to save the login form.
@@ -97,8 +117,10 @@ class MainActivity : ComponentActivity() {
             }
 
             SideEffect {
-                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars =
-                    !darkTheme
+                if (appDarkTheme != darkTheme) {
+                    appDarkTheme = darkTheme
+                    applySystemBars()
+                }
             }
 
             val uriHandler = remember { InAppUriHandler(this) { darkTheme } }

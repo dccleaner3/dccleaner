@@ -3,10 +3,17 @@ name: Release
 # Pushing a tag like v2.10.0 to the public repository builds every platform and opens a DRAFT release.
 # Review the draft (files, notes, VirusTotal links), then publish it by hand. A draft is never "latest",
 # so the in-app updater does not see it until it is published.
+# Publishing it then pushes the iPhone userscript to the `userscript` branch (publish-userscript below),
+# which is where Userscripts checks for updates: nothing reaches iPhone users while the release is a draft.
+# The userscript is a small installer; the app body it downloads on first open goes to the tag userscript-<tag>,
+# which is never moved, so every installer ever published keeps finding its own body files.
+# (One file on purpose: the export/import scripts carry only this workflow into the public repository.)
 on:
   push:
     tags:
       - 'v*'
+  release:
+    types: [released]
 
 permissions:
   contents: read
@@ -17,8 +24,8 @@ concurrency:
 
 jobs:
   check:
-    # Only the public repository makes releases.
-    if: github.repository == 'dccleaner3/dccleaner'
+    # Only the public repository makes releases. Every build job needs this one, so they all skip on the release event.
+    if: github.repository == 'dccleaner3/dccleaner' && github.event_name == 'push'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -161,8 +168,50 @@ jobs:
           path: out/app-release.apk
           if-no-files-found: error
 
+  userscript:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+      - name: Build the iPhone Safari userscript
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          bash ./gradlew :composeApp:wasmJsBrowserDistribution
+          mkdir -p out
+          # The installer downloads its body from the tag userscript-<this tag> (made by publish-userscript).
+          python3 userscript/pack-web.py composeApp/build/dist/wasmJs/productionExecutable \
+            userscript/src/jsMain/resources/recap-header.txt out/dccleaner.user.js "userscript-$GITHUB_REF_NAME"
+          (cd out && tar -cf dccleaner-body.tar dccleaner-body-*.gz)
+          sed -i -E "s|^(// @version[[:space:]]+).*$|\1$VERSION|" out/dccleaner.user.js
+          # Userscripts compares the @version in the .meta.js with the installed one, so it carries only the header.
+          sed -n '/^\/\/ ==UserScript==/,/^\/\/ ==\/UserScript==/p' out/dccleaner.user.js > out/dccleaner.meta.js
+          # Userscripts names the saved file (and its stored values) after @name, and finds updates through the two URLs:
+          # a wrong value here cannot be fixed for users who already installed it.
+          base=https://raw.githubusercontent.com/dccleaner3/dccleaner/userscript
+          for line in "@name dccleaner" "@version $VERSION" "@downloadURL $base/dccleaner.user.js" "@updateURL $base/dccleaner.meta.js"; do
+            grep -qE "^// ${line%% *}[[:space:]]+${line#* }$" out/dccleaner.meta.js || { echo "Header line missing or wrong: // $line" >&2; exit 1; }
+          done
+          test "$(grep -c '^// @version' out/dccleaner.meta.js)" -eq 1
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-userscript
+          path: |
+            out/dccleaner.user.js
+            out/dccleaner.meta.js
+            out/dccleaner-body.tar
+          if-no-files-found: error
+
   release:
-    needs: [check, windows, macos, sign-android]
+    needs: [check, windows, macos, sign-android, userscript]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -181,6 +230,7 @@ jobs:
           test "$(ls dist/*.apk | wc -l)" -eq 1
           test "$(ls dist/*.msi | wc -l)" -eq 1
           test "$(ls dist/*-macos-arm64.zip | wc -l)" -eq 1
+          test -s dist/dccleaner.user.js && test -s dist/dccleaner.meta.js && test -s dist/dccleaner-body.tar
           files=(dist/*.apk dist/*-macos-arm64.zip dist/*.msi)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             # Re-run on the same tag: replace the files of a DRAFT only, keeping notes edited by hand.
@@ -200,3 +250,70 @@ jobs:
             gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
               --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
           fi
+
+  # A release was published (or a pre-release turned into a release): put its userscript on the `userscript` branch,
+  # replacing the branch with one commit that holds the two files and the body files (also tagged userscript-<tag>). Pre-releases (v2.13.0-rc1 etc.) never get here.
+  publish-userscript:
+    if: >-
+      github.repository == 'dccleaner3/dccleaner' && github.event_name == 'release'
+      && !github.event.release.prerelease && !contains(github.event.release.tag_name, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Push the userscript of this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # Turning an older pre-release into a release must not roll iPhone users back.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$latest" != "$TAG" ]; then
+            echo "::warning::$TAG is not the latest release ($latest); the userscript branch was not updated."
+            exit 0
+          fi
+          mkdir pub && cd pub
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p dccleaner.user.js -p dccleaner.meta.js -p dccleaner-body.tar
+          tar -xf dccleaner-body.tar
+          version=${TAG#v}
+          grep -qE "^// @version[[:space:]]+$version$" dccleaner.meta.js || { echo "dccleaner.meta.js is not version $version" >&2; exit 1; }
+          cmp -s dccleaner.meta.js <(sed -n '/^\/\/ ==UserScript==/,/^\/\/ ==\/UserScript==/p' dccleaner.user.js) \
+            || { echo "dccleaner.meta.js does not match the header of dccleaner.user.js" >&2; exit 1; }
+          # The installer runs a body file only if its SHA-256 matches: check here that every one it names is present and right,
+          # and that it downloads from the tag pushed below.
+          grep -qF "/userscript-$TAG\"" dccleaner.user.js || { echo "dccleaner.user.js does not download from userscript-$TAG" >&2; exit 1; }
+          hashes=$(grep -oE '"[0-9a-f]{64}"' dccleaner.user.js | tr -d '"' | sort -u)
+          test -n "$hashes"
+          for h in $hashes; do
+            test "$(gunzip -c "dccleaner-body-$h.gz" | sha256sum | cut -d' ' -f1)" = "$h" || { echo "Body file $h is missing or wrong" >&2; exit 1; }
+          done
+          test "$(ls dccleaner-body-*.gz | wc -l)" -eq "$(echo "$hashes" | wc -l)"
+          git init -q
+          git add dccleaner.user.js dccleaner.meta.js dccleaner-body-*.gz
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Userscript $TAG"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # Tag first: installers on the branch must never point at a body that is not there yet. Never moved once made
+          # (a re-run finds it already there: the published release files cannot change, so it holds the same bodies).
+          if [ -z "$(git ls-remote --tags "$remote" "refs/tags/userscript-$TAG")" ]; then
+            git push "$remote" "HEAD:refs/tags/userscript-$TAG"
+          else
+            # Already there (re-run, or the same version published again): it must hold every body this installer names,
+            # or installers would get 404s from it.
+            git fetch -q --depth 1 "$remote" "refs/tags/userscript-$TAG:refs/tags/existing"
+            for h in $hashes; do
+              git cat-file -e "existing:dccleaner-body-$h.gz" 2>/dev/null \
+                || { echo "Tag userscript-$TAG already exists without dccleaner-body-$h.gz" >&2; exit 1; }
+            done
+          fi
+          # Check the bodies at the address installers use before moving the branch to them (raw may lag a little after a push).
+          for h in $hashes; do
+            ok=
+            for try in 1 2 3 4 5 6; do
+              got=$(curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/userscript-$TAG/dccleaner-body-$h.gz" | gunzip -c | sha256sum | cut -d' ' -f1) || got=
+              if [ "$got" = "$h" ]; then ok=1; break; fi
+              sleep 10
+            done
+            test -n "$ok" || { echo "raw.githubusercontent.com does not serve body $h from userscript-$TAG" >&2; exit 1; }
+          done
+          git push -f "$remote" HEAD:refs/heads/userscript

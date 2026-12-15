@@ -51,7 +51,8 @@ private const val BALANCE_WAIT_MILLIS = 5_000L
 @Stable
 class ProxyCleanerController(
     private val backend: ProxyCleanerBackend,
-    private val storage: ProxyCleanerStorage
+    private val storage: ProxyCleanerStorage,
+    private val fetchPricing: suspend () -> ProxyCleanerPricing? = { fetchProxyCleanerPricing() }
 ) {
     var userCode by mutableStateOf<String?>(null)
         private set
@@ -265,7 +266,7 @@ class ProxyCleanerController(
     }
 
     suspend fun loadPricing() {
-        pricing = fetchProxyCleanerPricing()
+        pricing = fetchPricing()
         pricingFailed = pricing == null
     }
 
@@ -378,6 +379,12 @@ class ProxyCleanerController(
             purchase = confirmed
             backend.logEvent("charge_click")
             rememberChargeRequest(confirmed)
+            // 앱을 켜 둔 채 가격이 바뀌면 서버는 새 가격으로 만든다. 가격을 다시 읽지 않으면 방금 만든 신청을 "가격이 바뀌어 새로 충전"으로 거꾸로 안내한다.
+            // 신청을 기억한 뒤에 읽는다(읽는 동안 취소돼도 신청을 잃지 않게). 가격을 모르면 금액을 견주지 않으니 읽지 않는다.
+            val shown = pricing
+            if (shown != null && shown.calculateQuote(confirmed.requestedCount, 0).finalPrice != confirmed.amountWon) {
+                fetchPricing()?.let { pricing = it; pricingFailed = false }
+            }
             confirmed to null
         } catch (e: CancellationException) {
             throw e

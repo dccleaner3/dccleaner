@@ -2,7 +2,11 @@ package com.dccleaner.app.recap
 
 import com.dccleaner.app.network.gallogListItemText
 import org.jsoup.Jsoup
-import java.time.LocalDate
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
+import kotlinx.datetime.number
+import kotlinx.datetime.plus
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -27,10 +31,10 @@ class MyRecapDcconTextTest {
 
     @Test
     fun dcconNameNeverReachesWordsRepeatsOrMarks() {
-        val d = LocalDate.of(2026, 3, 1)
+        val d = LocalDate(2026, 3, 1)
         val comments = List(5) { RecapEntry(d, "a", recapText("""<p class="txt">ㅁㄴㅇㄹ?ㅠ</p>$con"""), dccon = true) } +
             List(3) { RecapEntry(d, "a", recapText("""<p class="txt">좋네</p>"""), dccon = false) }
-        val r = buildMyRecap(emptyList(), comments, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 10))
+        val r = buildMyRecap(emptyList(), comments, LocalDate(2026, 1, 1), LocalDate(2026, 12, 10))
         assertTrue(r.words.none { "ㅁㄴㅇㄹ" in it.first })
         assertEquals("좋네" to 3, r.repeatedComment)
         assertEquals(RecapMarks(), r.marks)

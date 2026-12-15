@@ -4,7 +4,11 @@ import com.dccleaner.app.ranking.GalleryKind
 import com.dccleaner.app.runtime.ResultFiles
 import java.io.File
 import java.nio.file.Files
-import java.time.LocalDate
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
+import kotlinx.datetime.number
+import kotlinx.datetime.plus
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -18,8 +22,8 @@ import kotlin.test.assertTrue
 
 /** 리캡 결과 파일: 저장→읽기 왕복, 계정별, 로그아웃·새로 만들기 때 지우기, 깨진 파일. */
 class MyRecapStoreTest {
-    private val from = LocalDate.of(2026, 1, 1)
-    private val today = LocalDate.of(2026, 12, 11)
+    private val from = LocalDate(2026, 1, 1)
+    private val today = LocalDate(2026, 12, 11)
     private val savedDir = ResultFiles.dir
     private lateinit var dir: File
 
@@ -36,7 +40,7 @@ class MyRecapStoreTest {
     /** 갤러리·첫 글·올해의 글·디시콘·같은 말 반복·쉰 기간이 모두 찬 자세한 리캡. */
     private val detailed: MyRecap = run {
         fun e(day: Int, text: String, kind: GalleryKind = GalleryKind.MINOR, no: Long = day.toLong(), dc: String? = null, replies: Int = 0) =
-            RecapEntry(from.plusDays(day.toLong()), "싱글벙글", text, dc != null, kind, "singlebungle", no, dc, replies)
+            RecapEntry(from.plus(day.toLong(), DateTimeUnit.DAY), "싱글벙글", text, dc != null, kind, "singlebungle", no, dc, replies)
         val posts = listOf(e(3, "첫 글 ㅋㅋ?", replies = 7), e(200, "올해 마지막 글!", no = 900_000, replies = 2), e(40, "주식 글", GalleryKind.MAJOR, 5))
         val comments = List(5) { e(10 + it, "ㅇㅇ 맞음ㅠ", no = 3) } + List(3) { e(60, "", dc = dccon) }
         buildMyRecap(posts, comments, from, today)
@@ -54,7 +58,7 @@ class MyRecapStoreTest {
     }
 
     @Test fun quickRecapRoundTrips() {
-        val q = buildCalendarRecap(mapOf(from.plusDays(5) to RecapDay(2, 9, 3), from.plusDays(6) to RecapDay(0, 1)), from, today)
+        val q = buildCalendarRecap(mapOf(from.plus(5, DateTimeUnit.DAY) to RecapDay(2, 9, 3), from.plus(6, DateTimeUnit.DAY) to RecapDay(0, 1)), from, today)
         assertFalse(q.detailed)
         val back = assertNotNull(decodeRecap(encodeRecap("tester", q, emptyMap())))
         assertEquals(q, back.recap)
@@ -70,7 +74,7 @@ class MyRecapStoreTest {
     }
 
     @Test fun restoresOnlyTheSignedInAccountsRecap() {
-        val q = buildCalendarRecap(mapOf(from.plusDays(5) to RecapDay(2, 9)), from, today)
+        val q = buildCalendarRecap(mapOf(from.plus(5, DateTimeUnit.DAY) to RecapDay(2, 9)), from, today)
         MyRecapStore.save("alice", detailed, mapOf(dccon to byteArrayOf(9)))
         MyRecapStore.save("bob", q, emptyMap())
         MyRecapRunner.restore("ALICE", today)
@@ -101,7 +105,7 @@ class MyRecapStoreTest {
         assertFalse(File(dir, name).exists())
         // 해가 바뀌면(올해 12월에 지난해 리캡) 보이지 않고 지운다.
         MyRecapStore.save("alice", detailed, emptyMap())
-        MyRecapRunner.restore("alice", today.plusYears(1))
+        MyRecapRunner.restore("alice", today.plus(1, DateTimeUnit.YEAR))
         assertIs<MyRecapState.Idle>(MyRecapRunner.state.value)
         assertFalse(File(dir, name).exists())
     }

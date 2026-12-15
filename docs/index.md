@@ -1,12 +1,12 @@
 ---
 layout: default
-description: "디시클리너는 디시 글·댓글 일괄삭제 프로그램이에요. 갤로그의 게시글과 댓글을 원하는 것만 골라 한번에 지우고, 탈퇴 전 전체 삭제도 돼요. Android, Windows, macOS용 무료 오픈소스이고 반고닉 글 검색, 갤창랭킹도 돼요."
+description: "디시클리너는 디시 글·댓글 일괄삭제 프로그램이에요. 갤로그의 게시글과 댓글을 원하는 것만 골라 한번에 지우고, 탈퇴 전 전체 삭제도 돼요. Android, iOS, Windows, macOS용 무료 오픈소스이고 반고닉 글 검색, 갤창랭킹도 돼요."
 permalink: /
 faq:
   - q: "디시클리너는 무료인가요?"
     a: "네, 프로그램은 무료 오픈소스예요. 2Captcha 자동 해결을 쓰면 해당 서비스 비용은 별도로 들어요. 초고속 삭제는 선택형 유료 기능이에요."
   - q: "iPhone에서도 쓸 수 있나요?"
-    a: "앱은 Android, Windows, macOS만 지원해요. iPhone에서는 앱 없이 [초고속 삭제(유료)](./help.html#ultra-iphone)로 서버가 대신 지워 드려요."
+    a: "네. iPhone은 앱 없이 사파리에서 무료로 써요([설치 방법](./iphone.html)). 설치가 어렵다면 [초고속 삭제(유료)](./help.html#ultra-iphone)를 신청하면 서버가 대신 지워 드려요."
   - q: "로그인 정보는 안전한가요?"
     a: "아이디·비밀번호는 로그인할 때 디시인사이드로만 보내고, 로그인 정보 저장을 켜면 기기 보안 저장소에만 저장해요. 앱에서 초고속 삭제를 쓰면 별도 동의 후 AES-256으로 암호화해 보내고, 작업이 끝나면 바로 폐기해요. [소스 코드](https://github.com/dccleaner3/dccleaner)에서 직접 확인할 수 있어요."
   - q: "디시 탈퇴 전에 글·댓글을 전부 지울 수 있나요?"
@@ -28,7 +28,7 @@ faq:
 
 [디시클리너 최신 버전 다운로드](https://github.com/dccleaner3/dccleaner/releases){: .cta} <span class="platforms">Android · Windows · macOS · 무료 · [소스 코드 공개](https://github.com/dccleaner3/dccleaner)</span>
 
-설치나 실행이 막히면 [설치 도움말](./help.html#install)을 확인하세요.
+아이폰은 [사파리에서 바로 써요](./iphone.html). 설치나 실행이 막히면 [설치 도움말](./help.html#install)을 확인하세요.
 
 {% include demo-video.html name="delete" caption="조건을 고르고 시작하면 지운 개수가 올라가요" label="디시클리너 클리너 화면에서 게시글에 추천 수 조건을 넣고 삭제를 시작하자 지움·남김·못 지움 개수가 올라가는 예시 영상" %}
 
@@ -76,7 +76,7 @@ faq:
 | Android | APK |
 | Windows | 데스크톱 앱 |
 | macOS | 데스크톱 앱 |
-| iOS | 지원하지 않음 |
+| iOS | 사파리에서 사용([설치 방법](./iphone.html)) |
 
 ## 자주 묻는 질문 {#faq}
 

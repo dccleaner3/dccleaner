@@ -110,6 +110,8 @@ internal fun DeleteFilterOption.inputError(): String? = when {
     value.isBlank() -> "값을 입력해 주세요"
     type.numeric && value.length > type.maxDigits -> "${type.maxDigits}자리까지 입력할 수 있어요"
     !type.numeric && value.length > MAX_DELETION_REGEX_LENGTH -> "${MAX_DELETION_REGEX_LENGTH}자까지 입력할 수 있어요"
+    // 몰래 잘라 저장하면 일부러 쓴 ` 광고`가 `광고`로 넓어진다. 고쳐 쓰게 알린다.
+    type.isRegex && value != value.trim() -> "앞뒤 빈칸을 지워 주세요 · 빈칸을 찾으려면 [ ]로 써요"
     // 0개 이상 남기기는 모든 글을 남기고, 최근 0일 안은 아무것도 고르지 않아 지울 게 없다.
     (type.keepsAtLeast || (type == DeleteFilterType.AGE_DAYS && recentOnly)) && value.trimStart('0').isEmpty() -> "1 이상으로 입력해 주세요"
     type == DeleteFilterType.POST_TITLE_REGEX -> regexError("글 제목")
@@ -150,7 +152,9 @@ internal fun DeleteFilterOptionEditor(
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
 
     val conditionUndo = LocalConditionUndo.current
+    val features = com.dccleaner.app.ui.screen.LocalScreenFeatures.current
     val availableTypes = allowedTypes.filter { type -> activeOptions.none { it.type == type } }
+        .filter { (features.postDetailConditions || !it.keepsAtLeast) && (features.regexConditions || !it.isRegex) }
 
     Column {
         if (activeOptions.isEmpty()) {

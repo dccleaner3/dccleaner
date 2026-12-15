@@ -109,7 +109,7 @@ data class DeleteTaskProgress(
     val selectedGalleries: List<String>,
     val galleryMap: Map<String, String>,
     // 지금은 이 객체를 저장하지 않지만, 나중에 저장·직렬화해도 키가 평문으로 남지 않게 둔다.
-    @Transient val twoCaptchaApiKey: String = "",
+    @kotlin.jvm.Transient val twoCaptchaApiKey: String = "",
     val recommendFilterEnabled: Boolean = false,
     val commentFilterEnabled: Boolean = false,
     val viewFilterEnabled: Boolean = false,

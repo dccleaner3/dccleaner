@@ -99,12 +99,13 @@ internal fun CaptchaDialogContent(
                 Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     // 풀면 이어진다는 말은 위 경고 줄에 있어 할 일만 쓴다.
-                    Text("PC 버전 갤로그에서 글·댓글 하나를 지워\u00A0주세요".keepWords(),
+                    val features = com.dccleaner.app.ui.screen.LocalScreenFeatures.current
+                    Text(features.captchaGuide.keepWords(),
                         style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center)
-                    Text("모바일 갤로그에서는 안 돼요", style = MaterialTheme.typography.bodySmall, color = uiColors.warningText,
+                    Text(features.captchaWarning.keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.warningText,
                         textAlign = TextAlign.Center)
                     Button(onClick = onOpenGallog, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
-                        Text("갤로그 열기")
+                        Text(features.captchaGallogButton)
                     }
                     // 진행 창과 같은 중단 확인 창을 거친다. 큰 버튼은 갤로그 열기 하나만 둔다.
                     TextButton(onClick = onStop, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {

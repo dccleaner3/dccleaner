@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
+import kotlinx.datetime.toKotlinLocalDate
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -23,7 +24,7 @@ class OddDcResponseMonitorTest {
         val listCalls = AtomicInteger()
         val commentFetches = AtomicInteger()
         val gallog = FakeGallog("tester").apply {
-            add("posting", "22", "프로그래밍", "programming", 3, date = LocalDate.now().minusDays(30))
+            add("posting", "22", "프로그래밍", "programming", 3, date = LocalDate.now().minusDays(30).toKotlinLocalDate())
             loggedIn = false
             beforeList = { _, _, page ->
                 if (page == 1 && listCalls.incrementAndGet() >= 2) loggedIn = true

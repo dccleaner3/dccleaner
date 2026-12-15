@@ -30,12 +30,12 @@ import java.io.File
 import java.io.OutputStream
 
 @Composable
-internal actual fun rememberRankingPlatform(): RankingPlatform {
+internal actual fun rememberRankingPlatform(): JvmRankingPlatform {
     val context = LocalContext.current.applicationContext
     return remember(context) { AndroidRankingPlatform(context) }
 }
 
-private class AndroidRankingPlatform(private val context: Context) : RankingPlatform {
+private class AndroidRankingPlatform(private val context: Context) : JvmRankingPlatform {
     override val keepsRunningInBackground = "다른 화면으로 가거나 앱을 내려도 계속 만들어요"
     override val recapKeepsRunning = "앱을 내려도 계속돼요"
 

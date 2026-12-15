@@ -1,4 +1,4 @@
-**[💾 다운로드](#download)** · **[✨ 새로운 기능](#feature)** · **[⚡ 초고속 삭제](#service)**
+**[💾 다운로드](#download)** · **[✨ 새로운 기능](#feature)** · **[📱 앱 없이 삭제](#service)**
 
 ---
 
@@ -12,13 +12,12 @@
 >
 > 지울 글·댓글 수만 입력하면 다 지우는 데 걸리는 시간을 알려 드려요.
 
-| 기기        |                                                    다운로드                                                    |                                              보안 검사 (VirusTotal)                                               |
-| :---------- | :------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------: |
-| **Android** |         [APK 받기](https://github.com/dccleaner3/dccleaner/releases/download/v2.13.0/app-release.apk)          | [결과 보기](https://www.virustotal.com/gui/file/894afbd40cd98e3dce95515098f5cc6c03692a32fd6c7594ba7d3e4eabf3dd9e) |
-| **macOS**   | [ZIP 받기](https://github.com/dccleaner3/dccleaner/releases/download/v2.13.0/DCCleaner-Mobile-macos-arm64.zip) | [결과 보기](https://www.virustotal.com/gui/file/154a9ce17bb255b59c4bbe41781e57289f93bd9c0c47584f5c9c30495f4df7a0) |
-| **Windows** |   [MSI 받기](https://github.com/dccleaner3/dccleaner/releases/download/v2.13.0/DCCleaner.Mobile-2.13.0.msi)    | [결과 보기](https://www.virustotal.com/gui/file/68e27ca68c1a941d69b6da895720ad51d46cd06665462396874da42237dc2d6d) |
-
-> 📱 **아이폰이세요?** 앱 설치 없이 [⚡ 초고속 삭제(유료)](#service)를 신청할 수 있어요.
+| 기기                |                                                    다운로드                                                    |                                              보안 검사 (VirusTotal)                                               |
+| :------------------ | :------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------: |
+| **Android**         |         [APK 받기](https://github.com/dccleaner3/dccleaner/releases/download/v3.0.0/app-release.apk)          | [결과 보기](https://www.virustotal.com/gui/file/2d7a473332b2500c8a88f51d52a827924f9c811e076bc32a3f5970ec3adaba85) |
+| **iOS**             |        [설치하기](https://raw.githubusercontent.com/dccleaner3/dccleaner/userscript/dccleaner.user.js)         |                          [설치 방법](https://dccleaner3.github.io/dccleaner/iphone.html)                          |
+| **Windows**         |   [MSI 받기](https://github.com/dccleaner3/dccleaner/releases/download/v3.0.0/DCCleaner.Mobile-3.0.0.msi)    | [결과 보기](https://www.virustotal.com/gui/file/a7ab62462f81676ad41e92800769016221f8ed5e64917c96f98ce7c15323f63e) |
+| **macOS**           | [ZIP 받기](https://github.com/dccleaner3/dccleaner/releases/download/v3.0.0/DCCleaner-Mobile-macos-arm64.zip) | [결과 보기](https://www.virustotal.com/gui/file/8bb2898a92b2e298175e52d99055072bf3c400db082a6b229bab03a6424c60a5) |
 
 ---
 
@@ -26,16 +25,17 @@
 
 ## ✨ 새로운 기능
 
-- 로그인 없이도 리캡을 만들 수 있어요
-- 갤창랭킹이 디시에 덜 막히고, 막혀도 이어서 모아요
+- 📱 **iOS(아이폰)에서도 쓸 수 있어요**
+- 리캡 카드와 이미지 저장을 다듬었어요
+- 충전 송금 단계에서 카카오톡 버튼이 금액을 복사해요
 
 ---
 
 <a name="service"></a>
 
-## ⚡ 초고속 삭제 (유료)
+## 📱 앱 설치 없이 삭제 (유료)
 
-캡챠 없이 서버가 대신 지워 드려요. 일반 삭제보다 **5배 빠르고**(시간당 약 9,000개) 배터리·발열 걱정도 없어요.
+앱 안의 ⚡초고속 삭제와 같은 서비스예요. 캡챠 없이 서버가 대신 지워 드려요. 일반 삭제보다 **5배 빠르고**(시간당 약 9,000개) 배터리·발열 걱정도 없어요.
 
 **6,000원부터** · [개수별 금액 보기](https://dccleaner3.github.io/dccleaner/estimate.html?iphone=1)
 
@@ -56,6 +56,4 @@
 
 ---
 
-![전체 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/total?style=for-the-badge&label=전체%20다운로드%20수) ![v2.13.0 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/v2.13.0/total?style=for-the-badge&label=v2.13.0%20다운로드%20수&color=0969DA)
-
-문의·버그 제보: **[오픈채팅](https://open.kakao.com/o/srjxdlWi)**
+![전체 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/total?style=for-the-badge&label=전체%20다운로드%20수) ![v3.0.0 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/v3.0.0/total?style=for-the-badge&label=v3.0.0%20다운로드%20수&color=0969DA)

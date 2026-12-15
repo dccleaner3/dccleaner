@@ -1,14 +1,14 @@
 package com.dccleaner.app.ranking
 
 import kotlinx.coroutines.runBlocking
-import java.time.LocalDateTime
+import kotlinx.datetime.LocalDateTime
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class GalleryRankingSeekTest {
-    private val now = LocalDateTime.of(2026, 10, 18, 22, 0)
+    private val now = LocalDateTime(2026, 10, 18, 22, 0)
 
     /** 최신 글부터 거꾸로. 새벽엔 뜸하고, 2년 넘은 글은 훨씬 뜸하다. */
     private fun gallery(size: Int, seed: Int = 1): List<LocalDateTime> {

@@ -40,6 +40,25 @@ class FastChargeSheetCountsTest {
         assertTrue(fastSheetStartsEditing(true, 12_345, none, canStart = true))
     }
 
+    // 계정 글·댓글 수를 모르면(0으로 들어온다) 잔고가 있어도 "계정 전체를 지울 수 있어요"·"삭제 시작하기"가 아니다. 칸을 펼쳐 개수를 받는다.
+    @Test fun unknownAccountCountsAreNotCoveredByTheBalance() {
+        val none = 0 to 0
+        assertTrue(balanceCoversAccount(12_345, none))
+        assertFalse(balanceCoversAccount(12_345, none, countsKnown = false))
+        assertEquals(FastSheetPrimary.CHARGE, fastSheetPrimary(12_345, none, count = 0, canStart = true, countsKnown = false))
+        assertTrue(fastSheetStartsEditing(false, 12_345, none, canStart = true, countsKnown = false))
+        // 진행 중인 신청 개수도 그대로 칸에 넣는다(다 지울 수 있다고 보고 버리지 않는다).
+        assertEquals("0" to "5000", pendingSheetEdit(5_000, none, balance = 12_345, countsKnown = false))
+        assertNull(pendingSheetEdit(5_000, none, balance = 12_345))
+    }
+
+    // 신청 창 카카오톡 버튼: 메시지 단계는 신청 메시지, 송금 단계는 "금액 복사"와 같은 송금 금액(넣어 둔 금액을 메시지로 덮지 않게).
+    @Test fun kakaoButtonCopiesTheMessageThenTheTransferAmount() {
+        assertEquals("메시지", chargeKakaoClip(ChargeStage.SEND_REQUEST, 4_500) { "메시지" })
+        assertEquals("4500", chargeKakaoClip(ChargeStage.TRANSFER, 4_500) { "메시지" })
+        assertEquals(chargeTransferAmountClip(4_500), chargeKakaoClip(ChargeStage.TRANSFER, 4_500) { error("송금 단계에선 메시지를 만들지 않는다") })
+    }
+
     @Test fun pendingRequestCountIsPrefilledSoTheSameCountReusesIt() {
         val defaults = 4_812 to 36_590
         // 신청이 없으면 기본값 그대로.

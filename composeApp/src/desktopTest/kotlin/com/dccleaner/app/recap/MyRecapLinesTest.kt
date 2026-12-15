@@ -14,7 +14,12 @@ import com.dccleaner.app.ui.recap.recapRemakeWarning
 import com.dccleaner.app.ui.recap.recapUnlockText
 import com.dccleaner.app.ui.recap.storyOrder
 import com.dccleaner.app.ui.recap.recapYearLabel
-import java.time.LocalDate
+import com.dccleaner.app.ui.recap.recapFileName
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
+import kotlinx.datetime.number
+import kotlinx.datetime.plus
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -23,12 +28,21 @@ import kotlin.test.assertTrue
 
 class MyRecapLinesTest {
     @Test
+    fun shareFileNameCarriesTheSaveTimeNotTheAccount() {
+        val r = buildMyRecap(emptyList(), emptyList(), LocalDate(2026, 1, 1), LocalDate(2026, 12, 14))
+        assertEquals("내디시리캡_2026_1214_223607.png", recapFileName(r, kotlinx.datetime.LocalDateTime(2026, 12, 14, 22, 36, 7)))
+        // 같은 분에 다시 저장해도 이름이 달라 덮어쓰지 않는다. 1월에 지난해 리캡을 저장하면 연도는 리캡 것.
+        assertTrue(recapFileName(r, kotlinx.datetime.LocalDateTime(2026, 12, 14, 22, 36, 8)) != recapFileName(r, kotlinx.datetime.LocalDateTime(2026, 12, 14, 22, 36, 7)))
+        assertEquals("내디시리캡_2026_0105_090000.png", recapFileName(r, kotlinx.datetime.LocalDateTime(2027, 1, 5, 9, 0, 0)))
+    }
+
+    @Test
     fun progressSplitsByPostWeight() {
-        val from = LocalDate.of(2026, 1, 1)
-        val to = LocalDate.of(2026, 12, 31)
+        val from = LocalDate(2026, 1, 1)
+        val to = LocalDate(2026, 12, 31)
         assertEquals(0f, recapProgress(MyRecapState.Loading("u", posts = true, reached = null, found = 0), from, to))
-        assertEquals(0.5f, recapProgress(MyRecapState.Loading("u", posts = true, reached = LocalDate.of(2026, 1, 1), found = 0), from, to))
-        assertEquals(1f, recapProgress(MyRecapState.Loading("u", posts = false, reached = LocalDate.of(2025, 6, 1), found = 0), from, to))
+        assertEquals(0.5f, recapProgress(MyRecapState.Loading("u", posts = true, reached = LocalDate(2026, 1, 1), found = 0), from, to))
+        assertEquals(1f, recapProgress(MyRecapState.Loading("u", posts = false, reached = LocalDate(2025, 6, 1), found = 0), from, to))
         // 글이 적은 계정은 글 목록이 막대의 앞 조금만 차지한다.
         val w = recapPostWeight(1_000, 5_000)
         assertEquals(51f / (51f + 251f), w)
@@ -36,28 +50,28 @@ class MyRecapLinesTest {
         assertEquals(w, recapProgress(MyRecapState.Loading("u", posts = false, reached = to, found = 0, postWeight = w), from, to))
         assertEquals(0.5f, recapPostWeight(0, 0))
         // 1월에 보는 지난해 리캡: 새해 줄(1월 3일)은 아직 0, 지난해 7월 2일이면 4분의 1쯤(글 목록이 절반).
-        val (lf, lt) = recapRange(LocalDate.of(2027, 1, 5))
-        assertEquals(0f, recapProgress(MyRecapState.Loading("u", posts = true, reached = LocalDate.of(2027, 1, 3), found = 0), lf, lt))
-        assertEquals(0.25f, recapProgress(MyRecapState.Loading("u", posts = true, reached = LocalDate.of(2026, 7, 2), found = 0), lf, lt), 0.01f)
+        val (lf, lt) = recapRange(LocalDate(2027, 1, 5))
+        assertEquals(0f, recapProgress(MyRecapState.Loading("u", posts = true, reached = LocalDate(2027, 1, 3), found = 0), lf, lt))
+        assertEquals(0.25f, recapProgress(MyRecapState.Loading("u", posts = true, reached = LocalDate(2026, 7, 2), found = 0), lf, lt), 0.01f)
     }
 
     @Test
     fun periodAndYear() {
         // 12월 1일~1월 10일에만 입구가 보인다.
-        assertEquals(false, recapOpen(LocalDate.of(2026, 11, 30)))
-        assertEquals(true, recapOpen(LocalDate.of(2026, 12, 1)))
-        assertEquals(true, recapOpen(LocalDate.of(2026, 12, 31)))
-        assertEquals(true, recapOpen(LocalDate.of(2027, 1, 1)))
-        assertEquals(true, recapOpen(LocalDate.of(2027, 1, 10)))
-        assertEquals(false, recapOpen(LocalDate.of(2027, 1, 11)))
-        assertEquals(false, recapOpen(LocalDate.of(2026, 6, 1)))
+        assertEquals(false, recapOpen(LocalDate(2026, 11, 30)))
+        assertEquals(true, recapOpen(LocalDate(2026, 12, 1)))
+        assertEquals(true, recapOpen(LocalDate(2026, 12, 31)))
+        assertEquals(true, recapOpen(LocalDate(2027, 1, 1)))
+        assertEquals(true, recapOpen(LocalDate(2027, 1, 10)))
+        assertEquals(false, recapOpen(LocalDate(2027, 1, 11)))
+        assertEquals(false, recapOpen(LocalDate(2026, 6, 1)))
         // 12월엔 올해 1월 1일~오늘, 1월 1~10일엔 지난해 1년.
-        assertEquals(LocalDate.of(2026, 1, 1) to LocalDate.of(2026, 12, 1), recapRange(LocalDate.of(2026, 12, 1)))
-        assertEquals(LocalDate.of(2026, 1, 1) to LocalDate.of(2026, 12, 31), recapRange(LocalDate.of(2027, 1, 1)))
-        assertEquals(LocalDate.of(2026, 1, 1) to LocalDate.of(2026, 12, 31), recapRange(LocalDate.of(2027, 1, 10)))
-        assertEquals(LocalDate.of(2027, 1, 1) to LocalDate.of(2027, 1, 11), recapRange(LocalDate.of(2027, 1, 11)))
-        assertEquals("올해", recapYearLabel(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 8)))
-        assertEquals("2026년", recapYearLabel(LocalDate.of(2026, 1, 1), LocalDate.of(2027, 1, 3)))
+        assertEquals(LocalDate(2026, 1, 1) to LocalDate(2026, 12, 1), recapRange(LocalDate(2026, 12, 1)))
+        assertEquals(LocalDate(2026, 1, 1) to LocalDate(2026, 12, 31), recapRange(LocalDate(2027, 1, 1)))
+        assertEquals(LocalDate(2026, 1, 1) to LocalDate(2026, 12, 31), recapRange(LocalDate(2027, 1, 10)))
+        assertEquals(LocalDate(2027, 1, 1) to LocalDate(2027, 1, 11), recapRange(LocalDate(2027, 1, 11)))
+        assertEquals("올해", recapYearLabel(LocalDate(2026, 1, 1), LocalDate(2026, 12, 8)))
+        assertEquals("2026년", recapYearLabel(LocalDate(2026, 1, 1), LocalDate(2027, 1, 3)))
     }
 
     @Test
@@ -70,20 +84,20 @@ class MyRecapLinesTest {
 
     @Test
     fun notificationTextFollowsTheScreen() {
-        val today = LocalDate.of(2026, 12, 31)
-        val reading = recapProgressNotice(MyRecapState.Loading("u", posts = true, reached = LocalDate.of(2026, 9, 3), found = 1_234), today)
+        val today = LocalDate(2026, 12, 31)
+        val reading = recapProgressNotice(MyRecapState.Loading("u", posts = true, reached = LocalDate(2026, 9, 3), found = 1_234), today)
         assertEquals("글 읽는 중 · 9월 3일까지 · 남은 시간 계산 중…", reading.text)
         assertEquals(16, reading.percent)
         assertEquals("댓글 읽는 중 · 9월 3일까지 · 약 3분 남았어요",
-            recapProgressNotice(MyRecapState.Loading("u", posts = false, reached = LocalDate.of(2026, 9, 3), found = 1, etaSeconds = 150), today).text)
+            recapProgressNotice(MyRecapState.Loading("u", posts = false, reached = LocalDate(2026, 9, 3), found = 1, etaSeconds = 150), today).text)
         // 기다리는 동안·날짜를 모를 때는 움직이는 막대, 상태가 바뀌면 바로 다시 그리도록 stage가 다르다.
-        val waiting = recapProgressNotice(MyRecapState.Loading("u", posts = false, reached = LocalDate.of(2026, 4, 1), found = 9, waiting = true), today)
+        val waiting = recapProgressNotice(MyRecapState.Loading("u", posts = false, reached = LocalDate(2026, 4, 1), found = 9, waiting = true), today)
         assertEquals(null, waiting.percent)
         assertEquals("삭제·방명록이 끝나면 이어서 읽어요", waiting.text)
         assertEquals(null, recapProgressNotice(MyRecapState.Loading("u", posts = true, reached = null, found = 0), today).percent)
         assert(reading.stage != waiting.stage)
 
-        val from = LocalDate.of(2026, 1, 1)
+        val from = LocalDate(2026, 1, 1)
         assertEquals("내 디시 리캡이 완성됐어요" to "2026년 글·댓글 1개 · 눌러서 보기",
             recapResultNotice(MyRecapState.Done("u", buildMyRecap(listOf(RecapEntry(from, "a")), emptyList(), from, today))))
         assertEquals("2026년에 남아 있는 글·댓글이 없어요", recapResultNotice(MyRecapState.Done("u", buildMyRecap(emptyList(), emptyList(), from, today)))?.second)
@@ -110,36 +124,16 @@ class MyRecapLinesTest {
             storyOrder(setOf(StoryKind.TYPE, StoryKind.WEEKDAY, StoryKind.MONTH, StoryKind.TOTAL)))
     }
 
-    private val from = LocalDate.of(2026, 1, 1)
-    private val to = LocalDate.of(2026, 12, 10)
+    private val from = LocalDate(2026, 1, 1)
+    private val to = LocalDate(2026, 12, 10)
     private fun quick(posts: Int, comments: Int) = buildCalendarRecap(
-        mapOf(LocalDate.of(2026, 3, 2) to RecapDay(posts, comments)), from, to)
+        mapOf(LocalDate(2026, 3, 2) to RecapDay(posts, comments)), from, to)
 
     @Test
     fun lockedCardSitsRightBeforeTheTypeWhileReading() {
         // 빠른 리캡: 총량·잔디·바빴던 달·요일 → 잠긴 카드 → 칭호.
         val quickKinds = setOf(StoryKind.TYPE, StoryKind.LOCKED, StoryKind.GRASS, StoryKind.TOTAL, StoryKind.MONTH, StoryKind.WEEKDAY)
         assertEquals(listOf(StoryKind.TOTAL, StoryKind.GRASS, StoryKind.MONTH, StoryKind.WEEKDAY, StoryKind.LOCKED, StoryKind.TYPE), storyOrder(quickKinds))
-    }
-
-    @Test
-    fun numbersTableHidesRowsWithoutValues() {
-        val q = quick(4, 10)
-        // 빠른 리캡은 표가 없다(목록 숫자 0을 보이지 않게, 댓글 습관 카드도 다 읽은 뒤에만이었다).
-        assertTrue(recapNumberRows(q).isEmpty())
-        val full = q.copy(detailed = true, mostCommentsOnOnePost = 23, ownPostCommentPercent = 12,
-            marks = RecapMarks(cries = 3), receivedReplies = 1_820)
-        // 이름 글자 폭이 좁은 순(한글 2·그 밖 1). 쉰 기간은 잔디, 댓글 단 글 수는 뺐다(사용자 2026-12-10).
-        assertEquals(listOf("글댓비" to "1 : 2.5", "말버릇" to "ㅠ 3번", "내 글에 단 댓글" to "12%", "내 글에 달린 댓글" to "1,820개",
-            "한 글에 가장 많이 단 댓글" to "23개"), recapNumberRows(full))
-        assertEquals(listOf(6, 6, 15, 17, 25), recapNumberRows(full).map { recapLabelWidth(it.first) })
-        // 같은 폭이면 원래 순서(글댓비 → 말버릇).
-        assertEquals(5, recapLabelWidth("ab 가"))
-        // 글이 없으면 글댓비·내 글 줄이 없고, 한 글 최다 1개는 숨긴다.
-        val noPosts = full.copy(posts = 0, commentsPerPost = null, mostCommentsOnOnePost = 1)
-        assertEquals(listOf("말버릇"), recapNumberRows(noPosts).map { it.first })
-        // 글은 있는데 달린 댓글이 0이면 그 줄은 숨긴다(예전에도 안 보였다).
-        assertFalse(recapNumberRows(full.copy(receivedReplies = 0)).any { it.first == "내 글에 달린 댓글" })
     }
 
     @Test
@@ -271,14 +265,14 @@ class MyRecapLinesTest {
     @Test
     fun calendarStageSaysItIsCountingThisYear() {
         val calendar = MyRecapState.Loading("u", posts = true, reached = null, found = 0, calendar = 3 to 12)
-        assertEquals("올해 활동 세는 중", recapListLine(calendar, LocalDate.of(2026, 12, 10)))
+        assertEquals("올해 활동 세는 중", recapListLine(calendar, LocalDate(2026, 12, 10)))
         // 1월 초엔 지난해 리캡.
-        assertEquals("2026년 활동 세는 중", recapListLine(calendar, LocalDate.of(2027, 1, 5)))
+        assertEquals("2026년 활동 세는 중", recapListLine(calendar, LocalDate(2027, 1, 5)))
         // 남은 시간도 "곧" 없이.
         assertEquals("1분 안에 끝나요", recapEtaText(9))
         assertEquals("약 3분 남았어요", recapEtaText(125))
         assertEquals("글 읽는 중 · 9월 3일까지",
-            recapListLine(MyRecapState.Loading("u", posts = true, reached = LocalDate.of(2026, 9, 3), found = 0), LocalDate.of(2026, 12, 10)))
+            recapListLine(MyRecapState.Loading("u", posts = true, reached = LocalDate(2026, 9, 3), found = 0), LocalDate(2026, 12, 10)))
     }
 
     @Test
