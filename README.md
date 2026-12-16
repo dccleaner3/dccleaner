@@ -31,7 +31,7 @@ Android, iOS, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에
 | Android | APK |
 | Windows | MSI |
 | macOS | ZIP (Apple 실리콘 Mac) |
-| iPhone | 앱 없이 사파리에서 써요 ([설치 방법](https://dccleaner3.github.io/dccleaner/iphone.html)) · 설치가 어렵다면 [앱 없이 삭제(유료)](https://dccleaner3.github.io/dccleaner/help.html#ultra-iphone) |
+| iPhone | 사파리 + 무료 앱 Userscripts ([설치 방법](https://dccleaner3.github.io/dccleaner/iphone.html)) · 설치가 어렵다면 [앱 없이 삭제(유료)](https://dccleaner3.github.io/dccleaner/help.html#ultra-iphone) |
 
 ---
 
@@ -44,7 +44,7 @@ Android, iOS, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에
 - **댓글 필터**: 내 글에 단 댓글, 디시콘 댓글, 정한 단어나 패턴이 들어간 댓글만 골라요.
 - **기간 조건**: 정한 일수보다 오래된 글과 댓글만 지워요.
 - **다시 시작하면 멈춘 곳부터**: 앱 종료나 네트워크 오류로 멈춰도 다시 시작하면 멈춘 곳부터 지워요. 고른 갤러리와 조건은 앱이 기억해요.
-- **백그라운드 실행**: Android에서는 화면을 꺼도 계속 지워요.
+- **백그라운드 실행**: Android에서는 화면을 꺼도 계속 지워요. PC는 앱을 켜 두면 되고, iPhone은 사파리를 켜 둬야 해요.
 - **캡챠**: 직접 풀거나 2Captcha로 자동 해결해요. 삭제 중에 키를 넣어도 바로 적용돼요. ([도움말](https://dccleaner3.github.io/dccleaner/help.html#captcha-auto-running))
 
 ### ⚡ 초고속 삭제 (유료)
@@ -56,7 +56,7 @@ Android, iOS, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에
 내가 새로 쓴 글에 정한 단어·사람·디시콘이 든 댓글이 달리면 자동으로 지워요. 디시 앱·웹에서 쓴 글도 돼요. ([디시 댓글 자동삭제](https://dccleaner3.github.io/dccleaner/comment-auto-delete.html))
 
 ### 🎁 내 디시 리캡
-매년 12월 1일~1월 10일에 열려요. 남아 있는 내 글·댓글로 한 해를 카드로 돌아봐요. 갤로그 달력으로 1분 안에 먼저 보여 주고, 그대로 이어 읽어 나머지를 채운 뒤 알려 줘요. 첫 댓글·첫 글, 글·댓글 수, 많이 간 갤러리와 갤러리 이동, 가장 바빴던 달·가장 많이 쓴 날·요일·가장 오래 쉰 기간, 올해의 글, 자주 쓴 말, 많이 쓴 디시콘, 댓글 습관과 디시 말로 지은 유형을 보여 줘요. 요약 이미지로 저장·공유해요. 기기 안에서만 세요. ([기능 총정리](https://dccleaner3.github.io/dccleaner/features.html#recap))
+매년 12월 1일~1월 10일에 열려요. 남아 있는 내 글·댓글로 한 해를 카드로 돌아봐요. 갤로그 달력으로 1분 안에 먼저 보여 주고, 그대로 이어 읽어 나머지를 채운 뒤 알려 줘요. 첫 댓글·첫 글, 글·댓글 수, 많이 간 갤러리와 갤러리 이동, 가장 바빴던 달·가장 많이 쓴 날·요일·가장 오래 쉰 기간, 올해의 글, 자주 쓴 말, 많이 쓴 디시콘, 댓글 습관과 디시 말로 지은 유형을 보여 줘요. 요약 이미지로 저장·공유해요. 여러 계정 리캡을 이 기기에 남겨 두고 한 장으로 합쳐 볼 수도 있어요. 기기 안에서만 세요. ([기능 총정리](https://dccleaner3.github.io/dccleaner/features.html#recap))
 
 ### 💬 방명록 한 번에 보내기
 여러 사람의 방명록에 같은 글을 한 번에 남겨요. 갤창랭킹에서 뽑은 식별코드를 받는 사람으로 바로 넣을 수 있고, 이미 보낸 사람은 자동으로 빠져요. ([사용법](https://dccleaner3.github.io/dccleaner/guestbook.html))

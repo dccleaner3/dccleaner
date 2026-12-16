@@ -172,8 +172,7 @@ class DcCleanerNotifier(
     }
 
     fun showInterruptionNotification(loginId: String?, title: String, contentText: String) {
-        val stableId = loginId?.takeIf(String::isNotBlank)?.let(::stableNotificationId)
-            ?: INTERRUPTION_NOTIFICATION_BASE_ID
+        val stableId = interruptionNotificationId(loginId)
         val pendingIntent = PendingIntent.getActivity(
             context,
             stableId,
@@ -334,6 +333,15 @@ class DcCleanerNotifier(
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(CHARGE_NOTIFICATION_ID)
     }
 
+    /** 일반 삭제 결과(완료·[loginId] 작업의 멈춤) 알림을 지운다. 결과를 화면에서 봤다. */
+    fun cancelDeletionResultNotifications(loginId: String?) {
+        cancel(COMPLETION_NOTIFICATION_ID)
+        cancel(interruptionNotificationId(loginId))
+    }
+
+    /** 방명록 탭을 열면 이미 와 있던 방명록 결과 알림을 지운다. */
+    fun cancelGuestbookNotification() = cancel(GUESTBOOK_NOTIFICATION_ID)
+
     fun showGuestbookCompletedNotification(title: String, contentText: String) {
         val notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -347,6 +355,9 @@ class DcCleanerNotifier(
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
             loginId?.takeIf(String::isNotBlank)?.let { putExtra(EXTRA_STOPPED_LOGIN_ID, it) }
         }
+
+    private fun interruptionNotificationId(loginId: String?): Int =
+        loginId?.takeIf(String::isNotBlank)?.let(::stableNotificationId) ?: INTERRUPTION_NOTIFICATION_BASE_ID
 
     private fun stableNotificationId(loginId: String): Int =
         INTERRUPTION_NOTIFICATION_BASE_ID +

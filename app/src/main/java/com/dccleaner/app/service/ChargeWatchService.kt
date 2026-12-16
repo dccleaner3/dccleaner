@@ -69,6 +69,8 @@ class ChargeWatchService : Service() {
     private var watching: Job? = null
     // 끝난 확인(IO 스레드)이 새 신청을 보는 서비스를 멈추지 않게 본다.
     @Volatile private var purchaseId: String? = null
+    // 지금 보이는 단계 알림과 그 신청. 같은 신청 창을 다시 열어 포그라운드를 다시 걸 때 처음 문구로 되돌리지 않게 쓴다.
+    @Volatile private var step: Pair<String, android.app.Notification>? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -80,10 +82,12 @@ class ChargeWatchService : Service() {
         DcCleanerNotifier(this).createNotificationChannel()
         // startForegroundService 뒤에는 곧바로 포그라운드로 올라와야 한다.
         // dataSync 하루 실행 한도(삭제 서비스와 같이 씀)를 다 썼으면 거절되므로 앱이 죽지 않게 그냥 끝낸다.
+        val continuing = id != null && id == purchaseId && watching?.isActive == true
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID,
-                // 카카오톡에 가 있는 동안 보이는 제목. 이용자가 할 일(코드 보내기)을 말한다("충전 확인 중"이면 기다리면 되는 줄 안다).
-                ongoing(code?.let { "카톡으로 코드를 보내 주세요 · $it" } ?: "카톡에 충전 메시지를 보내 주세요", "보내면 1분 안에 송금 안내가 와요"),
+                step?.takeIf { continuing && it.first == id }?.second
+                    // 카카오톡에 가 있는 동안 보이는 제목. 이용자가 할 일(코드 보내기)을 말한다("충전 확인 중"이면 기다리면 되는 줄 안다).
+                    ?: ongoing(code?.let { "카톡으로 코드를 보내 주세요 · $it" } ?: "카톡에 충전 메시지를 보내 주세요", "보내면 1분 안에 송금 안내가 와요"),
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         } catch (_: Exception) {
             stopSelf()
@@ -96,7 +100,7 @@ class ChargeWatchService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (id != purchaseId || watching?.isActive != true) {
+        if (!continuing) {
             // 취소된 이전 확인이 finally에서 stopSelf하지 않도록 신청 ID를 먼저 바꾼다.
             purchaseId = id
             watching?.cancel()
@@ -122,7 +126,9 @@ class ChargeWatchService : Service() {
                 if (requestSeen && !seen) {
                     seen = true
                     val message = "메시지를 확인했어요. 오픈채팅에서 ${formatWon(amount.toDouble())}을 송금해 주세요."
-                    notify(ongoing("${formatWon(amount.toDouble())}을 송금해 주세요", message))
+                    val notification = ongoing("${formatWon(amount.toDouble())}을 송금해 주세요", message)
+                    step = id to notification
+                    notify(notification)
                     alert(message)
                 }
             }

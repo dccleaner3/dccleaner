@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -393,6 +394,8 @@ internal fun DeleteFilterSheetContent(
             label = { Text(type.inputLabel()) },
             placeholder = { Text(type.placeholder()) },
             singleLine = true,
+            // 정규식은 자판이 글자를 고치거나 띄어 쓰면 식이 바뀐다.
+            keyboardOptions = if (type.isRegex) KeyboardOptions(autoCorrectEnabled = false) else KeyboardOptions.Default,
             isError = error != null,
             supportingText = {
                 Text((error ?: when {

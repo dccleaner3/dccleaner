@@ -14,7 +14,11 @@ faq:
 
 # 아이폰에서 디시클리너 쓰기
 
-**아이폰은 앱 설치 없이 사파리에서 무료로 써요.** 무료 앱 Userscripts에 넣으면 내 갤로그 위에 떠요. 기능은 앱과 같고(댓글 자동 정리 빼고) iOS 18.2 이상이 필요해요.
+**아이폰은 사파리에서 무료로 써요.** 무료 앱 Userscripts에 디시클리너를 넣으면 내 갤로그 위에 떠요. 기능은 앱과 같고(댓글 자동 정리 빼고) iOS 18.2 이상이 필요해요.
+
+<div class="demo-frame" style="max-width: 300px"><video src="./assets/ios/install-guide.mp4" poster="./assets/ios/install-guide-poster.png" width="300" controls muted playsinline preload="metadata" aria-label="아이폰 설치 방법 영상"></video><button type="button" class="demo-play" aria-label="영상 재생"></button></div>
+
+<p align="center"><small>1분이면 끝나요 · 자세한 단계는 아래 사진으로</small></p>
 
 {: .jump}
 [1. 앱 받기](#app) [2. 확장 켜기](#enable) [3. Userscripts 열기](#folder) [4. 설치](#install) [5. 갤로그에서 열기](#open) [업데이트](#update) [안 될 때](#trouble)
@@ -41,8 +45,6 @@ faq:
   <img src="./assets/ios/settings-4-allow.png" alt="모든 웹사이트에서 허용 선택" width="260">
 </p>
 
-<small>그림의 Userscripts-Debug는 실제로 Userscripts로 보여요.</small>
-
 - 개인정보 보호 브라우징으로 디시를 보면 **개인정보 보호 브라우징에서 허용**도 켜 주세요.
 - 디시클리너는 갤로그에서만 켜져요. 모든 웹사이트는 갤러리·방명록 페이지를 읽는 데 필요해요.
 
@@ -56,7 +58,7 @@ Userscripts 앱을 한 번 열어요. **Set Userscripts Directory**가 보이면
 
 [디시클리너 설치하기](https://raw.githubusercontent.com/dccleaner3/dccleaner/userscript/dccleaner.user.js){: .cta}
 
-**주소창 왼쪽 메뉴 버튼 → Userscripts**를 누르고, 설치 화면에서 **Install**을 눌러요.
+**주소창 왼쪽 메뉴 버튼 → Userscripts**를 누르고, 노란 줄(**Tap to install**)을 누른 뒤 **Install**을 눌러요. Install이 안 보이면 창을 위로 올려요.
 
 <p align="center">
   <img src="./assets/ios/install-1-menu.png" alt="설치 페이지에서 주소창 왼쪽 메뉴 버튼을 누르면 나오는 메뉴의 Userscripts" width="260">
@@ -80,7 +82,7 @@ Userscripts 앱을 한 번 열어요. **Set Userscripts Directory**가 보이면
 
 ## 업데이트 {#update}
 
-새 버전 안내의 **업데이트 → 설치 파일 열기**를 눌러요. 새 탭에서 **주소창 왼쪽 메뉴 버튼 → Userscripts → Install**을 눌러요.
+새 버전 안내의 **업데이트 → 설치 파일 열기**를 눌러요. 새 탭에서 **주소창 왼쪽 메뉴 버튼 → Userscripts → 노란 줄 → Install**을 눌러요.
 
 <p align="center">
   <img src="./assets/ios/install-1-menu.png" alt="설치 파일 페이지에서 주소창 왼쪽 메뉴 버튼을 누르면 나오는 메뉴의 Userscripts" width="260">

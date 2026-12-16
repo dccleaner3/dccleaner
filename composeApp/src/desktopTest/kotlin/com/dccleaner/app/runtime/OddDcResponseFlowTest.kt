@@ -159,8 +159,9 @@ class OddDcResponseFlowTest {
     @Test fun restartAfterTheGalleryShrankFinishes() = runBlocking {
         Run {
             add("posting", "22", "프로그래밍", "programming", 50)
-            var failed = false
-            beforeList = { _, _, page -> if (page == 2 && !failed) { failed = true; FakeDc.Reply(503, "") } else null }
+            var failed = 0
+            // 다시 받기까지 모두 503이면 멈춘다.
+            beforeList = { _, _, page -> if (page == 2 && failed <= LIST_READ_RETRIES) { failed++; FakeDc.Reply(503, "") } else null }
         }.use { run ->
             run.start(listOf("22"), "posting", newest = false)
             run.awaitStopped("첫 실행")

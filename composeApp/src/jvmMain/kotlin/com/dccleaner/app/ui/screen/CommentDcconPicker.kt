@@ -3,6 +3,8 @@ package com.dccleaner.app.ui.screen
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -309,7 +311,8 @@ internal fun DcconBlockAlert(source: DcconSource, dccon: ReceivedDccon, pack: Dc
 @Composable
 internal fun DcconBlockChoice(source: DcconSource, dccon: ReceivedDccon, pack: DcconPackage?, loadingPack: Boolean, packFailed: Boolean,
                               uiColors: UiColors, onBlockOne: () -> Unit, onAskPack: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+    // 가로 폰·큰 글자에서 버튼이 창 밖으로 밀리지 않게 스크롤한다.
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         DcconThumb(source, dccon.path, dccon.alt, uiColors, Modifier.size(96.dp))
         Spacer(Modifier.height(12.dp))
         val found = pack

@@ -36,14 +36,28 @@ data class DeleteFailures(
      * "원글 확인 필요": "내 글에 단 댓글만"에서 원글을 못 읽어 못 지운 댓글 번호 → 원글 주소.
      * 다시 시도는 이 댓글만 원글을 다시 읽어 내 글(또는 지워진 글)일 때만 지운다.
      */
-    val postChecks: Map<String, String> = emptyMap()
+    val postChecks: Map<String, String> = emptyMap(),
+    /**
+     * "조건 확인 필요": 추천·댓글·조회 조건을 보려고 글을 열지 못해 못 지운 글 번호 → 글 주소.
+     * 다시 시도는 이 글만 글을 다시 열어 [keepCounts] 조건으로 지울 글일 때만 지운다.
+     */
+    val countChecks: Map<String, String> = emptyMap(),
+    /** [countChecks]를 적을 때의 남길 기준(추천·댓글·조회 순, -1 = 안 봄). */
+    val keepCounts: List<Int> = emptyList()
 ) {
     val total: Int get() = network + refused + captcha
     fun numbersOf(type: String): List<String> = if (type == "posting") postNumbers else commentNumbers
 }
 
 /** 끝난 일반 삭제 작업(함께 지우기면 두 단계 합)의 결과. 완료 화면과 "못 지운 것 다시 시도"에 쓴다. */
-data class DeleteRunResult(val loginId: String, val counts: DeleteItemCounts, val failures: DeleteFailures)
+data class DeleteRunResult(
+    val loginId: String, val counts: DeleteItemCounts, val failures: DeleteFailures,
+    /** 목록 줄을 읽지 못해 건너뛴 갤러리 수(끝 요약·알림에 알린다). */
+    val unreadGalleries: Int = 0
+)
+
+/** 건너뛴 갤러리 안내(끝 요약 줄·완료 알림 공통). */
+fun unreadGalleriesNote(count: Int): String = "갤러리 ${count}개는 목록을 읽지 못해 건너뜀"
 
 /** 일반 삭제가 멈춘 까닭([com.dccleaner.app.runtime.DccleanerExecutionEngine.stopReason])에서 사용자가 중단한 경우. */
 const val USER_STOPPED_REASON = "user_stopped"
@@ -65,6 +79,8 @@ const val RETRY_FAILED_GALLERY = "@retry-failed"
 fun DeleteRunResult.retryTask(twoCaptchaApiKey: String): DeleteTaskProgress? {
     val phases = listOf("posting", "comment").map { it to failures.numbersOf(it) }.filter { it.second.isNotEmpty() }
     if (phases.isEmpty()) return null
+    // 조건 확인 필요 글은 다시 시도가 같은 기준으로 글을 다시 열어 본다.
+    fun keep(i: Int) = failures.keepCounts.getOrNull(i) ?: -1
     fun task(type: String, numbers: List<String>) = DeleteTaskProgress(
         loginId = loginId,
         deleteType = type,
@@ -75,7 +91,14 @@ fun DeleteRunResult.retryTask(twoCaptchaApiKey: String): DeleteTaskProgress? {
         recordGuestbookLog = false,
         retryPostNumbers = numbers,
         // 원글 확인 필요 표시도 넘겨, 다시 시도가 그 댓글은 원글부터 다시 본다(번호만으로 지우지 않게).
-        failures = DeleteFailures(galleries = failures.galleries, postChecks = failures.postChecks)
+        failures = DeleteFailures(galleries = failures.galleries, postChecks = failures.postChecks,
+            countChecks = failures.countChecks, keepCounts = failures.keepCounts),
+        recommendFilterEnabled = type == "posting" && keep(0) >= 0,
+        commentFilterEnabled = type == "posting" && keep(1) >= 0,
+        viewFilterEnabled = type == "posting" && keep(2) >= 0,
+        minRecommendToKeep = if (type == "posting") keep(0) else -1,
+        minCommentToKeep = if (type == "posting") keep(1) else -1,
+        minViewToKeep = if (type == "posting") keep(2) else -1
     )
     return task(phases[0].first, phases[0].second).copy(followUp = phases.getOrNull(1)?.let { task(it.first, it.second) })
 }

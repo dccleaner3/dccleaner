@@ -125,6 +125,7 @@ internal object WebKeptPosts {
 /** 삭제 제한 말머리 질문 저장분(앱 restricted_pending.json과 같은 칸). */
 internal fun encodeWebRestricted(snapshot: RestrictedSnapshot): String = buildJsonObject {
     snapshot.owner?.let { put("owner", it) }
+    snapshot.loginId?.let { put("loginId", it) }
     put("galleries", JsonArray(snapshot.galleries.map { g ->
         buildJsonObject { put("key", g.key); put("name", g.name); put("postNumbers", JsonArray(g.postNumbers.map(::JsonPrimitive))) }
     }))
@@ -141,6 +142,7 @@ internal fun decodeWebRestricted(text: String?): RestrictedSnapshot? = runCatchi
             val numbers = g["postNumbers"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             RestrictedGallery(key, g["name"]?.jsonPrimitive?.contentOrNull ?: key, numbers)
         },
-        answers = o["answers"]?.jsonObject.orEmpty().mapValues { it.value.jsonPrimitive.boolean }
+        answers = o["answers"]?.jsonObject.orEmpty().mapValues { it.value.jsonPrimitive.boolean },
+        loginId = o["loginId"]?.jsonPrimitive?.contentOrNull
     )
 }.getOrNull()

@@ -34,6 +34,9 @@ class GalleryRankingStoreTest {
 
     private fun cases() = RandomGallery.PERIODS.flatMap { (dates, period) ->
         listOf(done(period, dates, 1), done(period, dates, 2, skipped = true))
+    } + done(RankingPeriod.WEEK, RandomGallery.WEEK, 3).let {
+        // 오늘이 낀 이번 주처럼 하루 평균 나눗수가 날 수와 다른 결과도 그대로 돌아온다.
+        it.copy(result = it.result.copy(averageDays = 6.25))
     }
 
     @Test fun roundTripKeepsEverything() {

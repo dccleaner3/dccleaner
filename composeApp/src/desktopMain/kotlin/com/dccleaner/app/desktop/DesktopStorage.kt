@@ -118,27 +118,40 @@ class DesktopThemePreferenceStore(
 class DesktopGallerySelectionStore(private val file: File = File(DesktopPaths.appDataDir, "gallery_selection.properties")) {
     @Synchronized
     fun get(loginId: String, type: String): List<String>? =
-        read().getProperty(key(loginId, type))?.split(',')?.filter(String::isNotEmpty)
+        read()?.getProperty(key(loginId, type))?.split(',')?.filter(String::isNotEmpty)
 
+    /** 파일이 있는데 못 읽으면 저장하지 않는다(빈 목록에 이 값만 써서 다른 계정의 선택까지 지우지 않게). */
     @Synchronized
     fun save(loginId: String, type: String, selection: List<String>?) {
-        val props = read()
+        val props = read() ?: return
         val key = key(loginId, type)
         if (selection == null) props.remove(key) else props.setProperty(key, selection.joinToString(","))
         runCatching { atomicWriteText(file, java.io.StringWriter().also { props.store(it, null) }.toString()) }
     }
 
-    private fun read() = java.util.Properties().apply {
-        runCatching { if (file.isFile) file.reader(Charsets.UTF_8).use(::load) }
+    /** 못 읽었으면 null. 파일이 없으면 빈 값이다. */
+    private fun read(): java.util.Properties? = java.util.Properties().takeIf { props ->
+        runCatching { if (file.exists()) file.reader(Charsets.UTF_8).use(props::load) }.isSuccess
     }
 
     private fun key(loginId: String, type: String) = "$type.${loginId.lowercase()}"
 }
 
-/** 예전 판이 남긴 이어하기 기록(작업·목록 파일)을 지운다. 지금 판은 쓰지 않는다. 없으면 아무 일도 없다. */
+/**
+ * 예전 판이 남긴 기록을 지운다. 지금 판은 쓰지 않는다. 없으면 아무 일도 없다.
+ * 이어하기 기록(작업·목록 파일)과, 없앤 디시콘 자동 답글의 OpenAI 키 파일(보안 저장소가 없는 OS에서 평문으로 두던 것).
+ */
 fun deleteOldTaskRecords(root: File = DesktopPaths.appDataDir) {
-    listOf("delete_tasks.json", "delete_tasks.json.tmp").forEach { File(root, it).delete() }
+    listOf("delete_tasks.json", "delete_tasks.json.tmp", "openai_key", "openai_key.tmp").forEach { File(root, it).delete() }
     File(root, "delete_task_queues").deleteRecursively()
+}
+
+/**
+ * 없앤 디시콘 자동 답글의 OpenAI 키를 윈도우 자격 증명에서 지운다(없으면 아무 일도 없다).
+ * 맥은 키체인이 이유 모를 허락 창을 띄울 수 있어 지우지 않는다(키체인 안은 암호화돼 있다).
+ */
+internal fun deleteOldOpenAiKey(store: DesktopCredentialStore, mac: Boolean = System.getProperty("os.name").lowercase().contains("mac")) {
+    if (!mac) runCatching { store.deleteOldOpenAiKey() }
 }
 
 /**

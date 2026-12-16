@@ -162,13 +162,21 @@ fun DeleteProgressCard(
             }
         }
         resultCounts == null -> null
-        resultCounts.failed > 0 -> {
-            val reasons = runResult?.failures?.takeIf { it.total > 0 }?.let { f ->
-                listOf("네트워크" to f.network, "디시 거절" to f.refused, "캡챠" to f.captcha)
-                    .filter { it.second > 0 }.joinToString("") { " · ${it.first} ${formatCompactNumber(it.second)}개" }
-            } ?: ""
-            // 360dp에서도 "19개"의 "개"만 다음 줄로 떨어졌다. 낱말 단위로 줄을 바꾼다.
-            uiColors.danger to AnnotatedString("못 지움 ${formatCompactNumber(resultCounts.failed)}개$reasons".keepWords())
+        // 목록을 읽지 못해 건너뛴 갤러리가 있으면 "모두 처리했어요" 대신 주황 글로 알리고, 못 지움이 있으면 그 아래 줄에 붙인다.
+        resultCounts.failed <= 0 && (runResult?.unreadGalleries ?: 0) > 0 ->
+            uiColors.warning to buildAnnotatedString { withStyle(SpanStyle(color = uiColors.warningText)) { append(unreadGalleriesLine(runResult!!.unreadGalleries)) } }
+        resultCounts.failed > 0 -> uiColors.danger to buildAnnotatedString {
+            append("못 지움 ${formatCompactNumber(resultCounts.failed)}개".keepWords())
+            // 이유는 다음 줄에 숫자만 둔다("네트워크 12 · 디시 거절 7"). 한 줄에 이으면 줄 끝 "·"·외톨이 "7개"가 생겼다.
+            runResult?.failures?.takeIf { it.total > 0 }?.let { f ->
+                append("\n")
+                append(listOf("네트워크" to f.network, "디시 거절" to f.refused, "캡챠" to f.captcha)
+                    .filter { it.second > 0 }.joinToString(" ·\u00A0") { "${it.first} ${formatCompactNumber(it.second)}".keepWords() })
+            }
+            runResult?.unreadGalleries?.takeIf { it > 0 }?.let {
+                append("\n")
+                withStyle(SpanStyle(color = uiColors.warningText)) { append(unreadGalleriesLine(it)) }
+            }
         }
         else -> uiColors.success to AnnotatedString("모두 처리했어요")
     }
@@ -435,7 +443,7 @@ private fun GalleryResultRow(log: String, uiColors: UiColors) {
         Text(buildAnnotatedString {
             result.split(" · ").forEachIndexed { i, part ->
                 if (i > 0) append(" · ")
-                if (part.startsWith("못 지움")) withStyle(SpanStyle(color = uiColors.danger)) { append(part) } else append(part)
+                if (part.startsWith("못 지움") || part == com.dccleaner.app.runtime.UNREADABLE_GALLERY_RESULT) withStyle(SpanStyle(color = uiColors.danger)) { append(part) } else append(part)
             }
         }, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
     }
@@ -515,3 +523,6 @@ fun progressCountText(itemCounts: Pair<Int, Int>?, galleriesDone: Int, galleries
 
 private fun formatCompactNumber(value: Int): String =
     value.toString().reversed().chunked(3).joinToString(",").reversed()
+
+/** 끝 화면 맨 위 줄의 건너뛴 갤러리 안내(알림·로그는 [com.dccleaner.app.model.unreadGalleriesNote]). */
+private fun unreadGalleriesLine(count: Int): String = "갤러리 ${count}개는 목록을 못 읽어 건너뛰었어요".keepWords()

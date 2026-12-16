@@ -47,6 +47,11 @@ actual object ResultFiles {
         runCatching { dir?.let { File(it, name).delete(); File(it, "$name.tmp").delete() } }
     }
 
+    @Synchronized
+    actual fun list(prefix: String): List<String> = runCatching {
+        dir?.listFiles { f -> f.isFile && f.name.startsWith(prefix) && !f.name.endsWith(".tmp") }?.map { it.name }?.sorted()
+    }.getOrNull().orEmpty()
+
     /** [prefix]로 시작하는 파일을 모두 지운다(로그아웃 때 그 기능의 계정별 결과를 지우는 데 쓴다). */
     @Synchronized
     actual fun deleteAll(prefix: String) {

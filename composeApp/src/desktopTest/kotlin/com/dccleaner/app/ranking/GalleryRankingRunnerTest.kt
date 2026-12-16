@@ -97,7 +97,7 @@ class GalleryRankingRunnerTest {
         it is GalleryRankingState.Running && it.progress.stage == CrawlProgress.Stage.COMMENTS
     }
 
-    /** 다 만들면 파일에 두고, 비어 있을 때 되살리고, 새로 만들기·취소(로그아웃)·새 시작이면 지운다. 깨진 파일은 되살리지 않고 지운다. */
+    /** 다 만들면 파일에 두고, 비어 있을 때 되살리고, 새로 만들기·취소(로그아웃)·실패면 지운다. 만드는 중엔 지난 결과를 남긴다. 깨진 파일은 되살리지 않고 지운다. */
     @Test fun keepsFinishedResultInAFile() {
         val savedDir = ResultFiles.dir
         val dir = Files.createTempDirectory("ranking").toFile()
@@ -124,11 +124,23 @@ class GalleryRankingRunnerTest {
             GalleryRankingRunner.cancel()
             assertFalse(file.exists(), "로그아웃(취소)은 파일도 지운다")
 
-            file.writeText(text)
+            file.writeText("지난 결과")
+            commentGate = CountDownLatch(1)
             assertTrue(GalleryRankingRunner.start(request))
-            assertFalse(file.exists(), "새로 시작하면 지난 결과를 지운다")
-            awaitState { it !is GalleryRankingState.Running }
-            GalleryRankingRunner.cancel()
+            awaitCommentStage()
+            assertEquals("지난 결과", file.readText(), "만드는 중엔 지난 결과를 남긴다(도중에 프로세스가 죽어도 남게)")
+            commentGate.countDown()
+            assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running })
+            assertTrue(GalleryRankingStore.decode(file.readText()) != null, "새 결과가 나오면 바꾼다")
+            GalleryRankingRunner.reset()
+
+            file.writeText(text)
+            down = true
+            assertTrue(GalleryRankingRunner.start(request))
+            assertIs<GalleryRankingState.Failed>(awaitState { it !is GalleryRankingState.Running })
+            assertFalse(file.exists(), "실패하면 지난 결과를 지운다")
+            down = false
+            GalleryRankingRunner.reset()
 
             file.writeText(text.substring(0, text.length / 2))
             GalleryRankingRunner.restoreSaved()

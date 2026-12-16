@@ -157,7 +157,13 @@ sealed interface MyRecapState {
      */
     data class Done(
         val userId: String, val recap: MyRecap, val run: Int = 0, val detailSeconds: Long? = null,
-        val dcconImages: Map<String, ByteArray> = emptyMap(), val openSummary: Boolean = false, val afterQuick: Boolean = false
+        val dcconImages: Map<String, ByteArray> = emptyMap(), val openSummary: Boolean = false, val afterQuick: Boolean = false,
+        /** 지금 합쳐 보는 다른 계정 리캡([others] 전부 또는 없음). 있으면 [recap]은 합친 것이고 이 계정 것만은 [own]. */
+        val merged: List<KeptRecap> = emptyList(), val own: MyRecap = recap,
+        /** 이 기기에 남겨 둔 다른 계정 리캡과, 이 계정을 남겨 두었는지·남긴 숫자가 지금 리캡과 다른지(다시 만들었을 때). */
+        val others: List<KeptRecap> = emptyList(), val kept: Boolean = false, val keptStale: Boolean = false,
+        /** 남겨 둔 이 계정 숫자(남기지 않았으면 null). */
+        val keptCopy: MyRecap? = null
     ) : MyRecapState {
         /** 로그인 없이 넣은 갤로그로 만든 것([MyRecap.owner]가 있다). */
         val guest: Boolean get() = recap.owner != null
@@ -204,8 +210,11 @@ fun recapEstimateSeconds(posts: Int, comments: Int): Long? {
 
 
 
+/** 테스트용 오늘(없으면 기기 날짜). */
+internal var recapTodayForTest: LocalDate? = null
+
 /** 오늘(한국 시간). */
-internal fun recapToday(): LocalDate = RecapHost.today()
+internal fun recapToday(): LocalDate = recapTodayForTest ?: RecapHost.today()
 
 private const val LOG_TAG = "MyRecap"
 
@@ -259,6 +268,12 @@ object MyRecapRunner {
         /** 지금 실행의 PC 잠자기 막기. 다른 작업을 기다리는 동안은 놓는다. */
         @Volatile var awake: AwakeHold? = null
         var quick: MyRecap? = null
+
+        /**
+         * 진행 막대 분모: 빠른 리캡이 센 글·댓글 수. 며칠 뒤 이어 채우면 기간 끝([to])이 늘어 그사이 쓴 줄까지 읽으므로
+         * 빠른 리캡과 끝날이 같을 때만 쓴다(아니면 읽은 날짜로 어림한다).
+         */
+        fun expected(): Int? = quick?.takeIf { it.to == to }?.total
         /** 빠른 리캡 화면의 열쇠([MyRecapState.Loading.view]). */
         var view = 0
         val posts = RecapCursor()
@@ -411,7 +426,7 @@ object MyRecapRunner {
         val runId = ++run
         set(runId, MyRecapState.Loading(s.userId, posts = !s.posts.done, reached = null, found = s.posts.entries.size + s.comments.entries.size,
             postWeight = s.postWeight, calendar = if (s.calendarTried) null else 0 to (s.to.month.number - s.from.month.number + 1),
-            quick = s.quick, view = s.view, expected = s.quick?.total, guest = s.guest))
+            quick = s.quick, view = s.view, expected = s.expected(), guest = s.guest))
         job = scope.launch {
             // 앞 실행이 커서를 다 놓은 뒤에 읽는다(멈춘 직후 다시 눌러도 두 실행이 같은 커서를 만지지 않게).
             previous?.cancelAndJoin()
@@ -471,7 +486,7 @@ object MyRecapRunner {
         if (runId != run) return
         MyRecapStore.save(s.userId, done.recap, done.dcconImages)
         // 빠른 리캡 화면([Session.view])은 같은 실행 번호라, 새 번호로 바꿔 화면이 새 카드부터 다시 그려지게 한다(실행은 여기서 끝난다).
-        _state.value = done.copy(run = ++run)
+        _state.value = withKept(done.copy(run = ++run), merge = false)
         if (session === s) session = null
     }
 
@@ -605,7 +620,7 @@ object MyRecapRunner {
         val posts = type == "posting"
         s.stage = if (posts) "글 목록" else "댓글 목록"
         var last = MyRecapState.Loading(s.userId, posts, reached = cursor.oldest, found = foundBefore + cursor.entries.size,
-            postWeight = s.postWeight, expected = s.quick?.total, quick = s.quick, view = s.view, guest = s.guest)
+            postWeight = s.postWeight, expected = s.expected(), quick = s.quick, view = s.view, guest = s.guest)
         set(runId, last)
         // 기다린 시간이 속도에 섞이지 않게 기다린 뒤엔 처음부터 잰다.
         var waits = 0
@@ -696,6 +711,7 @@ object MyRecapRunner {
     fun discard(userId: String) {
         val guest = _state.value.guest
         cancel()
+        // 이 기기에 남겨 둔 것은 그대로(직접 남긴 것이라 지우기는 목록에서만, 다시 만든 숫자로 바꾸는 것도 직접).
         if (guest) MyRecapStore.deleteGuest() else MyRecapStore.delete(userId)
     }
 
@@ -709,9 +725,7 @@ object MyRecapRunner {
         val saved = MyRecapStore.loadGuest() ?: return
         if (onlyFor != null && !saved.userId.equals(onlyFor, ignoreCase = true)) return
         if (saved.recap.from != recapRange(today).first) return MyRecapStore.deleteGuest()
-        val r = saved.recap
-        _state.value = MyRecapState.Done(saved.userId, r, ++run, dcconImages = saved.dcconImages, openSummary = !r.detailed,
-            detailSeconds = if (r.detailed) null else recapEstimateSeconds(r.posts, r.comments) ?: 1)
+        _state.value = restoredDone(saved)
     }
 
     /**
@@ -722,10 +736,9 @@ object MyRecapRunner {
     fun restore(userId: String, today: LocalDate = recapToday()) {
         if (_state.value != MyRecapState.Idle) return
         val saved = MyRecapStore.load(userId) ?: return
+        // 1월 초에 12월 중순까지 만든 리캡도 지우지 않고 되살린다(기간 줄·"N일 중"이 저장된 끝날로 나온다, 사용자 확인 전).
         if (saved.recap.from != recapRange(today).first) return MyRecapStore.delete(userId)
-        val r = saved.recap
-        _state.value = MyRecapState.Done(saved.userId, r, ++run, dcconImages = saved.dcconImages, openSummary = !r.detailed,
-            detailSeconds = if (r.detailed) null else recapEstimateSeconds(r.posts, r.comments) ?: 1)
+        _state.value = restoredDone(saved)
     }
 
     /**
@@ -746,6 +759,60 @@ object MyRecapRunner {
             MyRecapState.Idle -> return
         }
         if (!owner.equals(userId, ignoreCase = true) || (s as? MyRecapState.Failed)?.loginExpired == true) cancel()
+    }
+
+    /** 저장된 리캡의 결과 화면(남긴 다른 계정과 합쳐 보고 있었으면 합친 것으로, 빠른 리캡만 있으면 요약부터). */
+    private fun restoredDone(saved: SavedRecap): MyRecapState.Done {
+        val r = saved.recap
+        return withKept(MyRecapState.Done(saved.userId, r, ++run, dcconImages = saved.dcconImages, openSummary = !r.detailed,
+            detailSeconds = if (r.detailed) null else recapEstimateSeconds(r.posts, r.comments) ?: 1), merge = saved.merged)
+    }
+
+    /**
+     * [done]에 이 기기의 남긴 리캡을 채운다: 다른 계정 목록, 이 계정을 남겼는지, [merge]면 다른 계정 전부와 합친 숫자.
+     * 로그인 없이 만든 것·빠른 리캡은 합치지 않는다.
+     */
+    private fun withKept(done: MyRecapState.Done, merge: Boolean, today: LocalDate = recapToday()): MyRecapState.Done {
+        if (done.guest || !done.own.detailed) return done.copy(recap = done.own, merged = emptyList(), others = emptyList(), kept = false, keptStale = false, keptCopy = null)
+        val all = KeptRecaps.all(today)
+        val others = all.filterNot { it.userId.equals(done.userId, ignoreCase = true) }
+        val mine = all.firstOrNull { it.userId.equals(done.userId, ignoreCase = true) }?.recap
+        val merged = if (merge) others else emptyList()
+        return done.copy(recap = if (merged.isEmpty()) done.own else mergeRecaps(done.own.trimmed(), merged.map { it.recap }),
+            merged = merged, others = others, kept = all.size != others.size,
+            // 글·댓글 수가 달라졌을 때만(다른 날 다시 만들면 끝날·쉰 기간만 달라 늘 "달라요"가 되지 않게).
+            keptStale = mine != null && (mine.posts != done.own.posts || mine.comments != done.own.comments), keptCopy = mine)
+    }
+
+    /** 지금 계정 리캡을 이 기기에 남겨 둔다([nickname]은 다른 계정 화면의 목록 이름). 남기지 못했으면(가득 참·쓰기 실패) false. */
+    @JvmSync
+    fun keepThis(nickname: String): Boolean {
+        val done = _state.value as? MyRecapState.Done ?: return false
+        if (!KeptRecaps.keep(done.userId, nickname, done.own)) return false
+        val next = withKept(done, merge = done.merged.isNotEmpty()).copy(openSummary = true)
+        _state.value = next
+        // 써졌어도 다시 읽을 때 걸러졌으면(기간이 막 끝남 등) 남지 않은 것.
+        return next.kept && !next.keptStale
+    }
+
+    /** 남겨 둔 리캡 하나를 지운다(지금 계정이든 다른 계정이든). 합쳐 보던 계정이면 합친 숫자에서도 빠진다. */
+    @JvmSync
+    fun unkeep(userId: String) {
+        KeptRecaps.unkeep(userId)
+        val done = _state.value as? MyRecapState.Done ?: return
+        val next = withKept(done, merge = done.merged.isNotEmpty()).copy(openSummary = true)
+        // 합칠 계정이 하나도 안 남으면 다시 켤 때도 이 계정만 보이게.
+        if (done.merged.isNotEmpty() && next.merged.isEmpty()) MyRecapStore.save(done.userId, done.own, done.dcconImages, merged = false)
+        _state.value = next
+    }
+
+    /** 남겨 둔 다른 계정 리캡과 합쳐 보기 / 이 계정만 보기. 다시 켜도 그대로 보이게 파일에 적는다. */
+    @JvmSync
+    fun showMerged(on: Boolean) {
+        val done = _state.value as? MyRecapState.Done ?: return
+        if (done.guest || !done.own.detailed) return
+        MyRecapStore.save(done.userId, done.own, done.dcconImages, merged = on)
+        _state.value = withKept(done, merge = on).copy(openSummary = true)
     }
 
     /** 테스트용: 상태를 바로 넣는다. */

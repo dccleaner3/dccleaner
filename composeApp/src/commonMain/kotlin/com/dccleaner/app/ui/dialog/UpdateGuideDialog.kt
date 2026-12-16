@@ -27,7 +27,8 @@ fun UpdateGuideDialog(uiColors: UiColors, onOpenInstall: () -> Unit, onOpenPictu
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
                     "아래 버튼으로 설치 파일을 열어요",
-                    "주소창 왼쪽 메뉴 버튼 → Userscripts → Install을 눌러요",
+                    "주소창 왼쪽 메뉴 버튼에서 Userscripts를 눌러요",
+                    "노란 줄을 누르고 Install을 눌러요",
                     "이 탭으로 돌아와 새로고침해요"
                 ).forEachIndexed { i, step ->
                     Row {

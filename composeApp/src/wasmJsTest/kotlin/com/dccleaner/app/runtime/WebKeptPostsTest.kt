@@ -34,11 +34,12 @@ class WebKeptPostsTest {
 
     @Test fun restrictedSnapshotRoundTripsAndDropsEmptyGalleries() {
         val snapshot = RestrictedSnapshot("task-1", listOf(RestrictedGallery("g1", "갤1", listOf("1", "2")), RestrictedGallery("g2", "갤2", emptyList())),
-            mapOf("g1" to true, "*" to false))
+            mapOf("g1" to true, "*" to false), loginId = "me1")
         val back = decodeWebRestricted(encodeWebRestricted(snapshot))!!
         assertEquals("task-1", back.owner)
         assertEquals(listOf(RestrictedGallery("g1", "갤1", listOf("1", "2"))), back.galleries)
         assertEquals(mapOf("g1" to true, "*" to false), back.answers)
+        assertEquals("me1", back.loginId)
         assertEquals(RestrictedSnapshot(), decodeWebRestricted(encodeWebRestricted(RestrictedSnapshot())))
         assertNull(decodeWebRestricted("깨짐"))
         assertNull(decodeWebRestricted(null))

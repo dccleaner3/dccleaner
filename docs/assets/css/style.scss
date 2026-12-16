@@ -69,9 +69,10 @@
   &:hover { border-color: #0366d6; color: #0366d6; text-decoration: none; }
 }
 
-// 맨 위 움직이는 장면(앱 화면 녹화). 크기를 미리 잡아 글이 밀리지 않게 한다.
+// 맨 위 예시 영상(앱 화면 녹화, 누르면 재생). 크기를 미리 잡아 글이 밀리지 않게 한다.
 .markdown-body .demo { margin: 28px 0; text-align: center; }
-.markdown-body .demo-frame { max-width: 320px; margin: 0 auto; }
+.markdown-body .demo-frame { position: relative; max-width: 320px; margin: 0 auto; }
+.markdown-body .demo-frame > video { display: block; width: 100%; height: auto; }
 .markdown-body .demo-video {
   display: block;
   width: 100%;
@@ -80,7 +81,6 @@
   border: 1px solid #e1e4e8;
   border-radius: 24px;
   background: #f2f2f7;
-  cursor: pointer;
 }
 .markdown-body .demo figcaption { margin-top: 10px; color: #586069; font-size: 14px; line-height: 1.5; }
 .markdown-body .demo-tag {
@@ -94,17 +94,30 @@
   line-height: 1.8;
   vertical-align: 1px;
 }
-.markdown-body .demo-toggle {
-  display: block;
-  min-height: 44px;
-  margin: 8px auto 0;
-  padding: 4px 16px;
-  border: 1px solid #e1e4e8;
-  border-radius: 999px;
-  background: #fff;
-  color: #586069;
-  font-size: 13px;
+// 멈춰 있을 때 가운데 큰 재생 버튼(재생 바는 브라우저 기본이라 아래쪽은 가리지 않는다).
+.markdown-body .demo-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 72px;
+  height: 72px;
+  margin: -36px 0 0 -36px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
   cursor: pointer;
+  &::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    margin: -14px 0 0 -8px;
+    border-style: solid;
+    border-width: 14px 0 14px 24px;
+    border-color: transparent transparent transparent #fff;
+  }
+  &:hover { background: rgba(0, 0, 0, 0.7); }
+  &[hidden] { display: none; }
 }
 
 // 자주 묻는 질문은 접어 두고, 펼치면 질문마다 이어서 읽는다.

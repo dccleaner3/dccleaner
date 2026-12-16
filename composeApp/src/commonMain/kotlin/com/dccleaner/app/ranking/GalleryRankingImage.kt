@@ -477,10 +477,10 @@ private fun layoutCloud(words: List<Pair<String, Int>>, pen: Pen): List<CloudWor
     return out
 }
 
-/** [days]가 1이면 그대로, 아니면 하루 평균(10개 미만은 소수 한 자리). 0은 −, 0이 아닌데 0.1로 안 올라가면 '0.1개 미만'. */
-private fun countValue(count: Int, days: Int): String {
+/** [days]가 null이면 그대로, 아니면 하루 평균(10개 미만은 소수 한 자리). 0은 −, 0이 아닌데 0.1로 안 올라가면 '0.1개 미만'. */
+private fun countValue(count: Int, days: Double?): String {
     if (count == 0) return "−"
-    if (days == 1) return "${grouped(count.toLong())}개"
+    if (days == null) return "${grouped(count.toLong())}개"
     val v = count.toDouble() / days
     if (v < 0.05) return "0.1개 미만"
     return if (v >= 10) "${grouped(v.roundToLong())}개" else (fixed(v, 1) + "개").replace(".0개", "개")
@@ -488,9 +488,9 @@ private fun countValue(count: Int, days: Int): String {
 
 /** 하루면 그날 값. 기간이면 [perDay]일 때 하루 평균, 아니면 기간 합계. */
 private fun GalleryRankingResult.value(user: RankedUser, sort: RankingSort, perDay: Boolean): String {
-    val days = if (perDay) dates.days else 1
+    val days = if (perDay && !dates.isSingleDay) averageDays else null
     return when (sort) {
-        RankingSort.TIME -> if (days == 1) formatMinutes(user.activityMinutes) else activityValue(user)
+        RankingSort.TIME -> if (days == null) formatMinutes(user.activityMinutes) else activityValue(user)
         RankingSort.POST -> countValue(user.posts, days)
         RankingSort.COMMENT -> countValue(user.comments, days)
         RankingSort.RECEIVED -> countValue(user.received, days)

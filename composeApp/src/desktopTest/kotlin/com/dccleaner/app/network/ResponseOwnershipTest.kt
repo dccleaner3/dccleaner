@@ -81,6 +81,24 @@ class ResponseOwnershipTest {
         } finally { client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll() }
     }
 
+    /** 삭제 확인 재전송은 1초씩 띄운다(12-15 승인). 캡챠 대기 중 한 번 시도(deletePostOnce)도 확인 단계(최대 3번 요청)에서 끝난다. */
+    @Test fun confirmationResendsAreSpacedAndBounded(): Unit = runBlocking {
+        val sentAt = mutableListOf<Long>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            synchronized(sentAt) { sentAt += System.nanoTime() / 1_000_000 }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body("""{"result":"confirm","msg":"확인이 필요합니다"}""".toResponseBody()).build()
+        }.build()
+        val cleaner = Cleaner()
+        Cleaner::class.java.getDeclaredField("client").apply { isAccessible = true }.set(cleaner, client)
+        try {
+            val result = withTimeout(10_000) { cleaner.deletePostOnce("question-1", "posting", deleteQuestionPosts = true) }
+            assertIs<com.dccleaner.app.model.DeleteResult.Excluded>(result)
+            assertEquals(3, sentAt.size)
+            sentAt.zipWithNext { a, b -> assertTrue(b - a >= com.dccleaner.app.runtime.CONFIRM_RESEND_DELAY_MILLIS, "$sentAt") }
+        } finally { client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll() }
+    }
+
     @Test fun earlyReturnsCloseUnconsumedBodies(): Unit = runBlocking {
         val closed = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -99,7 +117,7 @@ class ResponseOwnershipTest {
         val cleaner = Cleaner()
         Cleaner::class.java.getDeclaredField("client").apply { isAccessible = true }.set(cleaner, client)
         try {
-            assertEquals(-1, cleaner.getPageCount("chosen", "posting"))
+            assertEquals(PAGE_COUNT_BLOCKED, cleaner.getPageCount("chosen", "posting"))
             assertEquals(1, closed.get())
             assertEquals(PostListResult.Blocked, cleaner.getPostList("chosen", "posting", 1))
             assertEquals(2, closed.get())

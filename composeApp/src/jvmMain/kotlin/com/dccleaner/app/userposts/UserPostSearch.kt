@@ -90,6 +90,9 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
                 }) { send(request) }
         } catch (e: GallogBlockedException) {
             throw UserPostSearchException(gallogBlockedRetryMessage(e.leftMillis))
+        } catch (e: IOException) {
+            // 한 쪽만 빈 응답(첫 화면은 정상, GallogWork)은 막힘이 아니다: 못 받은 것으로 두고 requireFetched가 다시 받는다.
+            Fetched(0, null)
         }
     }
 

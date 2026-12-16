@@ -56,6 +56,22 @@ class SupabaseProxyCleanerBackendTest {
     }
 
     @Test
+    fun eventsCarryDevicePlatform(): Unit = runBlocking {
+        val backend = backend(MemoryStorage(token = "r1")) { if ("/auth/" in it.url.encodedPath) 200 to session("r2") else 201 to "" }
+
+        backend.logEvent("proxy_start_success", mapOf("delete_type" to "posting"))
+        val deadline = System.currentTimeMillis() + 5_000
+        while (requests.none { it.url.encodedPath == "/rest/v1/events" } && System.currentTimeMillis() < deadline) Thread.sleep(20)
+
+        val sent = Json.parseToJsonElement(Buffer().also { requests.last { it.url.encodedPath == "/rest/v1/events" }.body!!.writeTo(it) }.readUtf8()).jsonObject
+        val props = sent["props"]!!.jsonObject
+        assertEquals("proxy_start_success", sent["name"]!!.jsonPrimitive.content)
+        assertEquals("posting", props["delete_type"]!!.jsonPrimitive.content)
+        // PC 시험에서는 그 OS 이름, 아이폰판은 "ios"(WebProxyCleaner).
+        assertTrue(props["platform"]!!.jsonPrimitive.content in setOf("android", "windows", "macos", "other"))
+    }
+
+    @Test
     fun purchaseActivityIsReadWithoutAccountAndDropsMalformedRows(): Unit = runBlocking {
         val storage = MemoryStorage()
         val backend = backend(storage) {

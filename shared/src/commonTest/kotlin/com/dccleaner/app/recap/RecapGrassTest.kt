@@ -13,6 +13,16 @@ import kotlin.test.assertTrue
 /** 1년 잔디: 날짜 → (주, 요일), 수 → 농도 단계. */
 class RecapGrassTest {
     private fun d(y: Int, m: Int, day: Int) = LocalDate(y, m, day)
+    private fun recapPercentSample(activeDays: Int, to: LocalDate) = buildCalendarRecap(
+        (0 until activeDays).associate { d(2026, 1, 1).plus(it, DateTimeUnit.DAY) to RecapDay(1, 0) }, d(2026, 1, 1), to)
+
+    @Test fun activeDaysPercentReaches100OnlyWhenEveryDayIsUsed() {
+        val year = recapPercentSample(activeDays = 348, to = d(2026, 12, 15))
+        assertEquals(349, recapPeriodDays(year))
+        assertEquals(99L, recapActiveDaysPercent(year))
+        assertEquals(100L, recapActiveDaysPercent(recapPercentSample(activeDays = 349, to = d(2026, 12, 15))))
+        assertEquals(50L, recapActiveDaysPercent(recapPercentSample(activeDays = 5, to = d(2026, 1, 10))))
+    }
 
     @Test fun januaryFirstSitsOnItsWeekdayInTheFirstColumn() {
         // 2026-01-01은 목요일, 2025-01-01은 수요일, 2024-01-01은 월요일.

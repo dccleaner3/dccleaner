@@ -90,6 +90,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -717,7 +718,9 @@ fun FastChargeSheet(
             onStartDelete = onStartDelete, pendingCount = pendingCount, countsKnown = countsKnown,
             modifier = Modifier.fillMaxWidth())
     } else {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !busy })
+        // busy를 State로 읽는다. 값을 바로 잡으면 busy가 바뀔 때마다 새 시트 상태가 만들어져 시트가 내려갔다 올라온다.
+        val currentBusy by rememberUpdatedState(busy)
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !currentBusy })
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, sheetGesturesEnabled = false, dragHandle = SheetTopSpacer,
             containerColor = uiColors.card) {
             // 바텀시트는 스스로 스크롤하지 않는다. 본문은 시트 안에서 스크롤하고 결제 버튼은 늘 아래에 보인다.
@@ -914,7 +917,7 @@ private fun PrimaryButton(text: String, uiColors: UiColors, enabled: Boolean = t
 
 @Composable
 private fun SecondaryButton(text: String, uiColors: UiColors, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
         Text(text, color = uiColors.textSecondary, fontWeight = FontWeight.Medium)
     }
 }

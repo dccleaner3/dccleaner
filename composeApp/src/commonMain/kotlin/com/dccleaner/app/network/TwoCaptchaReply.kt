@@ -16,3 +16,12 @@ internal fun twoCaptchaKeyCheckResult(httpCode: Int, body: String): Boolean? {
 }
 
 private val TWOCAPTCHA_CODE = Regex("[A-Z][A-Z0-9_]*")
+
+/** 2Captcha가 잔액 0·키 오류로 답했는지(다시 풀어도 같다). [text]는 2Captcha 답이나 그 답을 담은 오류 글자. */
+internal fun twoCaptchaAccountProblem(text: String?): Boolean =
+    text != null && listOf("ERROR_ZERO_BALANCE", "ERROR_KEY_DOES_NOT_EXIST", "ERROR_WRONG_USER_KEY").any { it in text }
+
+/** 2Captcha가 토큰을 주지 않아 삭제 요청을 보내지 않았다(삭제 결과 Error 글자, "captcha"가 들어 있어 캡챠 오류로 다뤄진다). */
+const val CAPTCHA_TOKEN_MISSING = "captcha required: no 2captcha token"
+/** 같은 경우인데 2Captcha가 잔액 0·키 오류로 답했다. 엔진은 그 작업에서 2Captcha를 끄고 직접 풀게 한다. */
+const val CAPTCHA_ACCOUNT_PROBLEM = "captcha required: 2captcha balance or key"

@@ -336,7 +336,6 @@ internal class GalleryRankingCrawler(
         onProgress: (CrawlProgress) -> Unit,
         limit: Semaphore = Semaphore(REQUEST_LIMIT)
     ) = coroutineScope {
-        val now = kstNow()
         pace.cleared()
         repeat(REQUEST_LIMIT) {
             launch(deleteEngineDispatcher) {
@@ -344,7 +343,8 @@ internal class GalleryRankingCrawler(
                 while (isActive) {
                     val page = targets.next() ?: break
                     val text = limit.withPermit { postForm(gallery, page.no, page.page) }
-                    val comments = parseComments(text, now, page.no)
+                    // 연도 없는 댓글 시각("01.01 00:05")은 받을 때 시각으로 푼다: 12월 31일 밤에 시작해 자정을 넘기면 새해 댓글이 된다.
+                    val comments = parseComments(text, kstNow(), page.no)
                     // 받는 사이 취소됐다면 버려진 집계에 더하지 않는다.
                     ensureActive()
                     comments.forEachIndexed { i, comment -> onComment(comment, commentOrder(page.target, page.page, i)) }
@@ -599,7 +599,10 @@ internal class GalleryRankingCrawler(
 
         internal fun parseListPage(html: String): List<RankingPost> = RankingHtml.listPage(html)
 
-        /** 끌올된 글(아래 글보다 번호가 작은데 위에 있는 글)과 페이지 끝의 동떨어진 옛 글을 뺀다. */
+        /**
+         * 끌올된 글(아래 글보다 번호가 작은데 위에 있는 글)과 페이지 끝의 동떨어진 옛 글을 뺀다. 끝 글은 번호와 시각이 둘 다
+         * 동떨어질 때만 뺀다: 글이 많이 지워진 구간 뒤의 진짜 글은 번호만 멀고 시각은 이어진다.
+         */
         internal fun removeBumpedPosts(posts: List<RankingPost>): List<RankingPost> {
             val kept = ArrayList<RankingPost>()
             var maxBelow = Long.MIN_VALUE
@@ -613,7 +616,11 @@ internal class GalleryRankingCrawler(
             val gaps = kept.dropLast(1).zipWithNext { a, b -> a.no - b.no }.filter { it > 0 }
             if (gaps.size < 5) return kept
             val boundaryGap = kept[kept.size - 2].no - kept.last().no
-            return if (boundaryGap > gaps.average() * 10) kept.dropLast(1) else kept
+            if (boundaryGap <= gaps.average() * 10) return kept
+            val seconds = kept.dropLast(1).zipWithNext { a, b -> a.time.utcSeconds() - b.time.utcSeconds() }.map { it.coerceAtLeast(0) }
+            val boundarySeconds = kept[kept.size - 2].time.utcSeconds() - kept.last().time.utcSeconds()
+            // 시각은 분 단위로 같은 글이 많아 평균이 0에 가까울 수 있어 1시간 아래는 이어진 것으로 본다.
+            return if (boundarySeconds >= 3_600 && boundarySeconds > seconds.average() * 10) kept.dropLast(1) else kept
         }
 
         internal fun parseComments(text: String, now: LocalDateTime, postNo: Long = 0): List<RankingComment> {

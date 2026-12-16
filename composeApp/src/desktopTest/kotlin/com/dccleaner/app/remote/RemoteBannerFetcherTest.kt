@@ -2,7 +2,9 @@ package com.dccleaner.app.remote
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class RemoteBannerFetcherTest {
     @Test
@@ -23,6 +25,15 @@ class RemoteBannerFetcherTest {
         )
 
         assertEquals(expected, banner?.text)
+    }
+
+    @Test
+    fun hidesBannerOnVersionsAfterMaxVersion() {
+        val banner = RemoteBannerFetcher.parse("""{"enabled":true,"id":"v","text":"새 버전","maxVersion":"3.0.0"}""")!!
+        assertTrue(banner.showsOn("3.0.0"))
+        assertTrue(banner.showsOn("2.13.0"))
+        assertFalse(banner.showsOn("3.0.1"))
+        assertTrue(RemoteBannerFetcher.parse("""{"enabled":true,"id":"a","text":"공지"}""")!!.showsOn("9.9.9"))
     }
 
     @Test

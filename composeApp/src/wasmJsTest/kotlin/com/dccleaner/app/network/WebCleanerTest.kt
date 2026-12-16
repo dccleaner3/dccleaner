@@ -157,6 +157,16 @@ class WebCleanerTest {
         assertEquals(listOf(0L, 10_000L, 20_000L, 30_000L, 40_000L), times)
     }
 
+    /** 삭제 확인 재전송은 1초씩 띄우고(앱과 같음), 한 번 시도(deletePostOnce)도 확인 단계 3번 요청에서 끝난다. */
+    @Test fun confirmationResendsAreSpacedAndBounded() = runTest {
+        val sentAt = mutableListOf<Long>()
+        val c = WebCleaner("me1", get = { WebReply(200, "", it) },
+            post = { url, _ -> sentAt += testScheduler.currentTime; WebReply(200, "{\"result\":\"confirm\",\"msg\":\"m\"}", url) },
+            cookie = { "c" }, today = { TODAY })
+        assertTrue(c.deletePostOnce("1", "posting", deleteQuestionPosts = true) is DeleteResult.Excluded)
+        assertEquals(listOf(0L, 1_000L, 2_000L), sentAt)
+    }
+
     @Test fun restrictedPostsAreConfirmedOnlyWhenAsked() = runTest {
         val fake = FakeGallog().apply { posts.getValue("posting") += FakeGallog.Post("20", "2026.01.01", "g1", "갤1", restricted = true) }
         val c = fake.cleaner()
@@ -194,6 +204,25 @@ class WebCleanerTest {
         assertEquals(false, c.check2CaptchaKeyWith(WebReply(200, "ERROR_WRONG_USER_KEY", "")))
     }
 
+    /** 토큰을 못 받으면 삭제 요청을 보내지 않는다. 잔액 0·키 오류면 그렇다고 알린다(엔진이 그 작업에서 2Captcha를 끈다). */
+    @Test fun noTokenSendsNoDeleteAndTellsABalanceOrKeyError() = runTest {
+        val fake = FakeGallog().apply { posts.getValue("posting") += FakeGallog.Post("5", "2026.01.01", "g1", "갤1") }
+        var reply = WebReply(200, "ERROR_ZERO_BALANCE", "")
+        val c = fake.cleaner(cross = { reply })
+        c.restore2CaptchaKey("KEY")
+        assertEquals(DeleteResult.Error(CAPTCHA_ACCOUNT_PROBLEM), c.deletePost("5", "posting", solveCaptcha = true))
+        reply = WebReply(200, "ERROR_CAPTCHA_UNSOLVABLE", "")
+        assertEquals(DeleteResult.Error(CAPTCHA_TOKEN_MISSING), c.deletePost("5", "posting", solveCaptcha = true))
+        assertTrue(fake.deleteForms.isEmpty())
+    }
+
+    /** 쪽 수 403은 막힘(다시 받지 않음)으로, 다른 실패는 -1로(앱과 같음). */
+    @Test fun aBlockedPageCountIsTold() = runTest {
+        fun answering(status: Int) = WebCleaner("me1", get = { WebReply(status, "", it) }, cookie = { "c" }, today = { TODAY })
+        assertEquals(PAGE_COUNT_BLOCKED, answering(403).getPageCount("", "posting"))
+        assertEquals(-1, answering(500).getPageCount("", "posting"))
+    }
+
     @Test fun listAndPageCountAndGalleriesReadTheGallogLikeTheApp() = runTest {
         val fake = FakeGallog().apply {
             pageSize = 2
@@ -216,7 +245,7 @@ class WebCleanerTest {
         fake.loggedOut = true
         assertEquals(GallListResult.SessionExpired, c.getGallList("posting"))
         assertEquals(PostListResult.Failed, c.getPostList("", "posting", 1))
-        assertEquals(-1, c.getPageCount("", "posting"))
+        assertEquals(PAGE_COUNT_LOGGED_OUT, c.getPageCount("", "posting"))
     }
 
     // ----- 엔진까지 붙여 웹 판 일반 삭제를 끝까지 돌린다(가짜 갤로그, 가상 시간). -----

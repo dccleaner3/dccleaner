@@ -46,6 +46,18 @@ enum class RankingPeriod(val label: String, val unit: String) {
 /** 범위에 든 날 수(양끝 포함). */
 val ClosedRange<LocalDate>.days: Int get() = (endInclusive.toEpochDay() - start.toEpochDay() + 1).toInt()
 
+/**
+ * 하루 평균을 낼 때 나눌 날 수. 오늘이 낀 기간(이번 주·달·해)은 오늘을 [now]까지 지난 시간만큼만 센다(사용자 2026-12-15).
+ * 하루짜리는 평균을 내지 않아 그대로 1.
+ */
+internal fun averageDays(dates: ClosedRange<LocalDate>, now: LocalDateTime): Double {
+    val days = dates.days.toDouble()
+    if (dates.isSingleDay || dates.endInclusive != now.date) return days
+    // 자정 직후에도 0으로 나누지 않게 1분은 센다.
+    val todayMinutes = (now.hour * 60 + now.minute).coerceAtLeast(1)
+    return days - 1 + todayMinutes / (24 * 60.0)
+}
+
 /** 하루짜리만 그날의 타임라인·평균 댓글·말버릇을 보여 준다(autoM과 같다). */
 val ClosedRange<LocalDate>.isSingleDay: Boolean get() = start == endInclusive
 
@@ -264,7 +276,9 @@ data class GalleryRankingResult(
     val summary: GallerySummary = GallerySummary(),
     val popular: PopularPosts = PopularPosts(),
     /** 글 제목에 많이 나온 말(말, 그 말이 나온 글 수). 많은 순. */
-    val keywords: List<Pair<String, Int>> = emptyList()
+    val keywords: List<Pair<String, Int>> = emptyList(),
+    /** 하루 평균의 나눗수([averageDays]). 만든 때 정해 두어 나중에 다시 열어도 같은 값이다. */
+    val averageDays: Double = dates.days.toDouble()
 ) {
     val byTime: List<RankedUser> get() = users(RankingSort.TIME)
     val byPost: List<RankedUser> get() = users(RankingSort.POST)
@@ -330,7 +344,9 @@ internal object GalleryRankingAggregator {
      */
     class Accumulator(
         private val dates: ClosedRange<LocalDate>,
-        genericNicks: Set<String>
+        genericNicks: Set<String>,
+        /** 수집을 시작한 때. 하루 평균의 오늘 몫은 이 시각까지로 센다(수집이 자정을 넘겨도 요청한 기간 그대로). */
+        private val startedAt: LocalDateTime = kstNow()
     ) {
         private val start = dates.start.atStartOfDay()
         private val end = dates.endInclusive.plusDays(1).atStartOfDay()
@@ -659,7 +675,8 @@ internal object GalleryRankingAggregator {
                 commentsSkipped = skipComments,
                 summary = summary,
                 popular = popularPosts(),
-                keywords = topKeywords()
+                keywords = topKeywords(),
+                averageDays = averageDays(dates, startedAt)
             )
         }
     }

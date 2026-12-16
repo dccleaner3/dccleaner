@@ -21,6 +21,7 @@ fun decodeRestrictedSnapshot(json: String): RestrictedSnapshot? = runCatching {
         owner = read.owner,
         galleries = (read.galleries ?: emptyList()).filter { it.key != null && it.key.isNotEmpty() && it.postNumbers != null && it.postNumbers.isNotEmpty() }
             .map { it.copy(name = it.name ?: it.key) },
-        answers = read.answers ?: emptyMap()
+        answers = read.answers ?: emptyMap(),
+        loginId = read.loginId
     )
 }.getOrNull()

@@ -43,9 +43,11 @@ class ExecutionSafetyTest {
                 "getPostUrl" -> "https://example.invalid/${args[0]}"
                 "getPostDetails" -> if ((args[0] as String).endsWith(post.postNo)) firstPostDetails else PostDetails(0, 0, 0)
                 "getPostWriterUid" -> if ((args[0] as String).endsWith(post.postNo)) null else "test-user"
-                "getPostList" -> if (args.isNullOrEmpty()) queue.toList() else {
+                // 엔진은 readPostList(인터페이스 기본 구현, 프록시는 기본 구현을 부르지 않는다)로 읽는다.
+                "getPostList", "readPostList" -> if (args.isNullOrEmpty()) queue.toList() else {
                     val posts = if ((args[2] as Int) > 1) emptyList() else posts.filterNot { it.postNo in successfulDeletes }
                     PostListResult.Success(posts.map { it.postNo }, matched, posts.size, posts)
+                        .let { if (method.name == "readPostList") com.dccleaner.app.network.GallogListRead(it) else it }
                 }
                 "exportCollectedPosts" -> posts.filter { it.postNo in (args[0] as List<*>) }
                 "importCollectedPosts" -> {
@@ -173,12 +175,15 @@ class ExecutionSafetyTest {
                     awaitIdle(engine)
                     assertTrue(engine.isCompleted.value)
                     assertEquals(listOf("post-2"), fake.deleted)
-                    // 원글을 못 읽은 댓글은 남김이 아니라 못 지움(원글 확인 필요)이다. 글 조건을 못 본 글은 지금처럼 남김.
+                    // 원글을 못 읽은 댓글·글을 못 연 글은 남김이 아니라 못 지움(원글·조건 확인 필요)이다.
+                    // 글은 열었는데 기준 값이 없으면 지금처럼 남김.
                     val unreadComment = filteredTask.deleteType == "comment"
-                    val line = if (unreadComment) "삭제 완료 (삭제 1개 · 못 지움 1개)" else "삭제 완료 (삭제 1개 · 남김 1개)"
+                    val unread = unreadComment || details == null
+                    val line = if (unread) "삭제 완료 (삭제 1개 · 못 지움 1개)" else "삭제 완료 (삭제 1개 · 남김 1개)"
                     assertTrue(engine.deleteLog.value.any { line in it }, "${engine.deleteLog.value}")
-                    assertEquals(DeleteItemCounts(1, 1, failed = if (unreadComment) 1 else 0), engine.itemCounts.value)
+                    assertEquals(DeleteItemCounts(1, 1, failed = if (unread) 1 else 0), engine.itemCounts.value)
                     if (unreadComment) assertEquals(setOf("post-1"), engine.runResult.value!!.failures.postChecks.keys)
+                    else if (unread) assertEquals(setOf("post-1"), engine.runResult.value!!.failures.countChecks.keys)
                 }
             }
         }
@@ -343,6 +348,39 @@ class ExecutionSafetyTest {
         }
     }
 
+    /**
+     * 2Captcha 잔액 0·키 오류(엔진에는 CAPTCHA_ACCOUNT_PROBLEM으로 온다)는 첫 실패에 알리고 그 작업에서 2Captcha를 끈다:
+     * 3번 다시 풀지 않고, 다음 캡챠도 2Captcha로 풀지 않고 직접 풀게 한다. 키를 다시 넣으면 다시 쓴다.
+     */
+    @Test fun aTwoCaptchaBalanceOrKeyErrorTurnsTwoCaptchaOffForTheTask() = runBlocking {
+        withEngine(Fake(outcome = DeleteResult.Error("captcha required"), posts = twoPosts)) { engine, fake ->
+            val solved = CopyOnWriteArrayList<String>()
+            engine.setCleaner(object : CleanerPort by fake.cleaner {
+                override suspend fun deletePost(postNo: String, postType: String,
+                    solveCaptcha: Boolean, deleteQuestionPosts: Boolean): DeleteResult {
+                    if (!solveCaptcha) return DeleteResult.Error("captcha required")
+                    solved += postNo
+                    return DeleteResult.Error(com.dccleaner.app.network.CAPTCHA_ACCOUNT_PROBLEM)
+                }
+            })
+            engine.startTask(task().copy(twoCaptchaApiKey = "test-key"))
+            awaitCaptcha(engine)
+            assertEquals(listOf("post-1"), solved.toList(), "잔액·키 오류에 다시 풀기")
+            assertFalse(engine.isTwoCaptchaConfigured.value)
+            assertTrue(engine.deleteLog.value.any { TWO_CAPTCHA_ACCOUNT_NOTICE in it }, "${engine.deleteLog.value}")
+            engine.stopDeletion()
+        }
+    }
+
+    @Test fun twoCaptchaAccountProblemsAreTheBalanceAndKeyErrorsOnly() {
+        assertTrue(com.dccleaner.app.network.twoCaptchaAccountProblem("ERROR_ZERO_BALANCE"))
+        assertTrue(com.dccleaner.app.network.twoCaptchaAccountProblem("ERROR_KEY_DOES_NOT_EXIST"))
+        assertTrue(com.dccleaner.app.network.twoCaptchaAccountProblem("ERROR_WRONG_USER_KEY"))
+        assertFalse(com.dccleaner.app.network.twoCaptchaAccountProblem("ERROR_CAPTCHA_UNSOLVABLE"))
+        assertFalse(com.dccleaner.app.network.twoCaptchaAccountProblem("Timeout 180 seconds reached"))
+        assertFalse(com.dccleaner.app.network.twoCaptchaAccountProblem(null))
+    }
+
     /** 2Captcha 뒤 로그인이 풀린 답이면 평소 로그인 풀림처럼 연속 3번에서 멈춘다(캡챠 화면이 아니라). */
     @Test fun loginLossAfter2CaptchaStopsLikeOtherLoginLoss() = runBlocking {
         val threePosts = listOf(CollectedPost("post-1"), CollectedPost("post-2"), CollectedPost("post-3"))
@@ -359,7 +397,7 @@ class ExecutionSafetyTest {
             awaitIdle(engine)
             assertFalse(engine.isCompleted.value)
             assertEquals(listOf("post-1", "post-2", "post-3"), solved.toList(), "newest=$newest")
-            assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, engine.stopReason.value)
+            assertEquals(LOGIN_LOST_STOP_MESSAGE, engine.stopReason.value)
             assertFalse(engine.showCaptchaDialog.value)
         }
     }

@@ -28,6 +28,7 @@ import com.dccleaner.app.model.*
 import com.dccleaner.app.model.dccleanerUiColors
 import com.dccleaner.app.network.Cleaner
 import com.dccleaner.app.network.CleanerLogSink
+import com.dccleaner.app.network.LOGIN_UNREACHABLE_MESSAGE
 import com.dccleaner.app.network.GuestbookUserListFetcher
 import com.dccleaner.app.ranking.GalleryRankingService
 import com.dccleaner.app.service.ChargeReminder
@@ -76,7 +77,7 @@ import com.dccleaner.app.ui.guestbook.GuestbookTabContent
 import com.dccleaner.app.ui.ranking.clearGalleryRanking
 import com.dccleaner.app.ui.userposts.clearUserPostSearch
 import com.dccleaner.app.ui.recap.clearMyRecap
-import com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult
+import com.dccleaner.app.ui.guestbook.filterUnsentUsers
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -430,7 +431,6 @@ fun DcinsideScreen(
     // 버전 체크 관련 상태
     var latestVersion by remember { mutableStateOf<String?>(null) }
     var isCheckingVersion by remember { mutableStateOf(false) }
-    var lastVersionCheckAt by remember { mutableStateOf<Long?>(null) }
     var versionCheckRequest by remember { mutableStateOf(0) }
 
 
@@ -925,20 +925,11 @@ fun DcinsideScreen(
     }
 
     // GitHub Releases에서 최신 버전 가져오기: 켤 때, 그 뒤엔 앱으로 돌아올 때 1시간이 지났으면 다시.
+    // 확인은 화면 범위에서 돌려 다시 확인 신호(켜자마자 오는 ON_START 포함)가 끊지 않게 한다.
+    val versionScope = rememberCoroutineScope()
+    val versionRecheck = remember { com.dccleaner.app.update.ReleaseRecheck(versionScope) }
     LaunchedEffect(versionCheckRequest) {
-        if (isCheckingVersion || !ReleaseVersionChecker.shouldRecheck(lastVersionCheckAt, System.currentTimeMillis())) return@LaunchedEffect
-        lastVersionCheckAt = System.currentTimeMillis()
-        isCheckingVersion = true
-        try {
-            // 다시 확인이 실패하면 앞서 안 값을 그대로 둔다.
-            ReleaseVersionChecker.fetchLatestVersion()?.let { latestVersion = it }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w("DcinsideScreen", "Failed to fetch latest version: ${e.message}")
-        } finally {
-            isCheckingVersion = false
-        }
+        versionRecheck.request({ isCheckingVersion = it }) { latestVersion = it }
     }
 
 
@@ -1161,11 +1152,14 @@ fun DcinsideScreen(
     // 그 화면을 열면 이미 와 있던 알림을 지운다(결과가 화면에 있다).
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    LaunchedEffect(resumed, selectedTab) {
+    val loggedIn = loginInfo != null
+    LaunchedEffect(resumed, selectedTab, loggedIn) {
         if (!resumed) return@LaunchedEffect
         when (selectedTab) {
             RANKING_TAB -> GalleryRankingService.cancelResultNotification(appContext)
             RECAP_TAB -> com.dccleaner.app.recap.MyRecapService.cancelResultNotification(appContext)
+            0 -> if (loggedIn) DcCleanerNotifier(appContext).cancelDeletionResultNotifications(serviceTaskLoginId.ifBlank { loginInfo?.userId })
+            GUESTBOOK_TAB -> DcCleanerNotifier(appContext).cancelGuestbookNotification()
             3 -> DcCleanerNotifier(appContext).cancelChargeNotification()
             COMMENT_CLEANER_TAB -> DcCleanerNotifier(appContext).cancelCommentCleanerFailingNotification()
         }
@@ -1189,7 +1183,9 @@ fun DcinsideScreen(
             showErrorDialog = true
             return
         }
-        val types = if (deleteBoth) listOf("comment", "posting") else listOf(deleteType)
+        // 글+댓글인데 한쪽에 쓴 게 없으면 그 종류는 빼고 시작한다(막지 않는다).
+        val types = DeleteTaskStartValidator.typesToDelete(
+            if (deleteBoth) listOf("comment", "posting") else listOf(deleteType), ::gallListOf, loginInfo)
         for (type in types) {
             val selection = if (type == deleteType) selectedGallList else otherSelection()
             if (selection.isEmpty()) {
@@ -1264,7 +1260,8 @@ fun DcinsideScreen(
                     val success = cleaner.login(id, pw, mobile = developerMode)
                     if (!success) {
                         Log.w("DcinsideScreen", "로그인 실패 감지")
-                        errorMessage = "로그인에 실패했어요.\n아이디와 비밀번호를 확인해 주세요.\n디시인사이드 2단계 인증이 켜져 있으면 끄고 다시 시도해 주세요."
+                        errorMessage = if (cleaner.lastLoginUnreachable) LOGIN_UNREACHABLE_MESSAGE
+                            else "로그인에 실패했어요.\n아이디와 비밀번호를 확인해 주세요.\n디시인사이드 2단계 인증이 켜져 있으면 끄고 다시 시도해 주세요."
                         showErrorDialog = true
                         isLoggingIn = false
                         return@launch
@@ -1464,9 +1461,11 @@ fun DcinsideScreen(
                 coroutine.launch startDeletion@{
                     deletionSessionCheckJob = null
                     isCheckingDeletionSession = false
-                    val firstType = if (!deleteBoth) deleteType else if (commentFirst) "comment" else "posting"
-                    val secondType = otherTypeOf(firstType).takeIf { deleteBoth }
-                    val types = listOfNotNull(firstType, secondType)
+                    val preferredFirst = if (!deleteBoth) deleteType else if (commentFirst) "comment" else "posting"
+                    val types = DeleteTaskStartValidator.typesToDelete(
+                        listOfNotNull(preferredFirst, otherTypeOf(preferredFirst).takeIf { deleteBoth }), ::gallListOf, loginInfo)
+                    val firstType = types.first()
+                    val secondType = types.getOrNull(1)
                     if (!types.all(::phaseHasCompleteMap)) {
                         errorMessage = "갤러리 목록을 불러온 뒤 다시 시도해 주세요."
                         showErrorDialog = true
@@ -1622,13 +1621,7 @@ fun DcinsideScreen(
             onGuestbookFailCountChange = { },
             onFilterGuestbookCachedUsers = { userIds ->
                 val cachedUserIds = guestbookSentUserCache.loadUserIds(cleaner.getUserId())
-                withContext(Dispatchers.Default) {
-                    val userIdsToSend = userIds.filterNot(cachedUserIds::contains)
-                    GuestbookCacheFilterResult(
-                        userIdsToSend = userIdsToSend,
-                        skippedCount = userIds.size - userIdsToSend.size
-                    )
-                }
+                withContext(Dispatchers.Default) { filterUnsentUsers(userIds, cachedUserIds) }
             },
             onClearGuestbookCachedUsers = {
                 guestbookSentUserCache.clear(cleaner.getUserId()).also { cleared ->

@@ -125,9 +125,17 @@ internal fun renderRecapImage(
         val name = recap.owner ?: nickname
         pen.text(if (name.isNullOrBlank()) "나의 ${year}년 디시" else "${name}님의 ${year}년 디시", PAD, 84f, 68f, Strong,
             bold = true, maxWidth = INNER, shrink = true)
-        // 날짜 범위만(사용자 2026-12-10: 기준 문구는 뺌).
-        pen.text("${recap.from.month.number}월 ${recap.from.day}일 – ${recap.to.month.number}월 ${recap.to.day}일",
-            PAD, 176f, 32f, Strong, maxWidth = INNER, shrink = true)
+        // 날짜 범위만(사용자 2026-12-10: 기준 문구는 뺌). 여러 계정을 합쳤으면 맨 앞에 굵게 밝힌다
+        // (사용자 2026-12-16: 디시에 올렸을 때 한 계정 기록으로 읽히지 않게, 칸 배치는 그대로).
+        val dates = "${recap.from.month.number}월 ${recap.from.day}일 – ${recap.to.month.number}월 ${recap.to.day}일"
+        if (recap.accounts > 1) {
+            // 흰 배지로 감싸 훑어봐도 눈에 띄게(파란 바탕 배지는 묻혔음, 읽기 시험 2026-12-16), 날짜는 그 오른쪽.
+            val badge = "계정 ${recap.accounts}개를 합친 리캡"
+            val badgeW = pen.width(badge, 32f, bold = true) + 40f
+            drawRoundRect(Strong, Offset(PAD, 166f), Size(badgeW, 60f), CornerRadius(30f))
+            pen.text(badge, PAD + 20f, 176f, 32f, Bottom, bold = true)
+            pen.text(dates, PAD + badgeW + 20f, 176f, 32f, Strong, maxWidth = INNER - badgeW - 20f, shrink = true)
+        } else pen.text(dates, PAD, 176f, 32f, Strong, maxWidth = INNER, shrink = true)
 
         // 올해의 나: 칭호·이유·가장 많이 쓴 날
         var y = 252f

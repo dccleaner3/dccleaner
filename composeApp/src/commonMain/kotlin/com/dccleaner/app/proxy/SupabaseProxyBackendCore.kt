@@ -69,6 +69,8 @@ abstract class SupabaseProxyBackendCore(
     protected abstract fun isoInstant(epochMillis: Long): String
     /** 하루 횟수에 붙이는 플랫폼. 서버 허용 목록과 같은 값이어야 한다. */
     protected abstract val funnelPlatform: String
+    /** 초고속 이벤트에 붙이는 기기 종류. 이벤트 칸은 허용 목록이 없어 아이폰을 따로 적을 수 있다. */
+    protected open val eventPlatform: String get() = funnelPlatform
     /** Returns null only when no token was ever saved; throws when secure storage can't be read. */
     protected open suspend fun readRefreshToken(): String? = withContext(ioDispatcher) { storage.readRefreshToken() }
     protected open suspend fun writeRefreshToken(token: String) = withContext(ioDispatcher) { storage.writeRefreshToken(token) }
@@ -240,7 +242,7 @@ abstract class SupabaseProxyBackendCore(
             runCatching {
                 send("rest/v1/events", buildJsonObject {
                     put("name", name)
-                    put("props", JsonObject(props.mapValues { JsonPrimitive(it.value) }))
+                    put("props", JsonObject((props + ("platform" to eventPlatform)).mapValues { JsonPrimitive(it.value) }))
                 }, prefer = "return=minimal")
             }
         }

@@ -71,8 +71,11 @@ internal class RandomGallery(val dates: ClosedRange<LocalDate>, val posts: List<
             return RandomGallery(dates, posts, comments)
         }
 
-        fun fingerprint(result: GalleryRankingResult): String =
-            sha256Hex(result.toString().encodeToByteArray()).take(16)
+        fun fingerprint(result: GalleryRankingResult): String {
+            // 지난 기간이라 하루 평균 나눗수는 날 수 그대로다. 그 칸이 생기기 전에 만든 기준값과 비교하려고 글자에서 뺀다.
+            assertEquals(result.dates.days.toDouble(), result.averageDays)
+            return sha256Hex(result.toString().replace(", averageDays=${result.averageDays})", ")").encodeToByteArray()).take(16)
+        }
 
         val DAY = LocalDate(2026, 10, 17).let { it..it }
         val WEEK = LocalDate(2026, 10, 12)..LocalDate(2026, 10, 18)

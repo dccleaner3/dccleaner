@@ -589,6 +589,24 @@ class GalleryRankingTest {
     }
 
     @Test
+    fun keepsRealPostAfterDeletedGapAtPageBottom() {
+        // 1분마다 번호 1씩 오르는 글 8개 + 맨 아래 글. 번호만 멀면(지워진 구간) 남기고, 시각도 동떨어지면(옛 글) 뺀다.
+        val top = (0 until 8).map { i -> post(1000L - i, "n", "u", at(12, 30 - i)) }
+        val afterDeletions = top + post(500, "n", "u", at(12, 21))
+        assertEquals(500L, GalleryRankingCrawler.removeBumpedPosts(afterDeletions).last().no)
+        val strayOld = top + post(500, "n", "u", at(9, 0))
+        assertEquals(993L, GalleryRankingCrawler.removeBumpedPosts(strayOld).last().no)
+    }
+
+    @Test
+    fun commentYearFollowsTheClockAfterMidnight() {
+        // 12월 31일 밤에 시작했어도 자정 뒤 받은 쪽은 그때 시각으로 풀어 새해 댓글이 된다.
+        val afterMidnight = LocalDateTime(2027, 1, 1, 0, 10)
+        assertEquals(LocalDateTime(2027, 1, 1, 0, 5), GalleryRankingCrawler.commentTime("01.01 00:05:00", afterMidnight))
+        assertEquals(LocalDateTime(2026, 12, 31, 23, 59), GalleryRankingCrawler.commentTime("12.31 23:59:00", afterMidnight))
+    }
+
+    @Test
     fun parsesCommentsAndInfersYear() {
         val now = LocalDateTime(2026, 1, 2, 9, 0)
         val json = """{"comments":[

@@ -4,6 +4,7 @@ import com.dccleaner.app.ui.dialog.buildProxyCleanerApplicationMessage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ProxyCleanerTest {
@@ -165,6 +166,43 @@ class ProxyCleanerTest {
     }
 
     @Test
+    fun galleryHintDependsOnHowManyGalleriesAreSent() {
+        fun config(posts: Int, comments: Int? = null) = TEST_JOB_CONFIG.copy(
+            galleries = List(posts) { "g$it" },
+            followUp = comments?.let { ProxyFollowUp("comment", List(it) { n -> "c$n" }, false, 5) }
+        )
+        // 빈 목록은 전체 갤러리라 안내가 없다.
+        assertNull(config(0).galleryHint())
+        assertNull(config(49).galleryHint())
+        assertEquals(ProxyGalleryHint.SuggestAll, config(50).galleryHint())
+        assertEquals(ProxyGalleryHint.SuggestAll, config(0, comments = 2_000).galleryHint())
+        assertEquals(ProxyGalleryHint.TooMany, config(2_001).galleryHint())
+        assertEquals(ProxyGalleryHint.TooMany, config(10, comments = 2_001).galleryHint())
+    }
+
+    @Test
+    fun longGalleryNamesHitTheSizeLimitBeforeTheCount() {
+        // 글·댓글 함께: 목록이 두 번 들어간다. 1,000개 × 약 35바이트면 한 벌(약 35KB)은 한도 안, 두 벌은 50KB를 넘는다.
+        val names = List(1_000) { "아주긴마이너갤러리_${it.toString().padStart(4, '0')}" }
+        val both = TEST_JOB_CONFIG.copy(galleries = names, followUp = ProxyFollowUp("comment", names, false, 5))
+        assertEquals(ProxyGalleryHint.TooMany, both.galleryHint())
+        assertEquals(ProxyGalleryHint.SuggestAll, both.copy(followUp = null).galleryHint())
+        // 지금 판 서버(20KB)가 거절하면 같은 안내.
+        assertEquals(proxyStartErrorMessage("invalid_config", TEST_JOB_CONFIG.copy(galleries = List(501) { "g$it" })),
+            proxyStartErrorMessage("invalid_config", both.copy(followUp = null)))
+    }
+
+    @Test
+    fun oldServerRefusingManyGalleriesSaysWhy() {
+        val many = TEST_JOB_CONFIG.copy(galleries = List(501) { "g$it" })
+        assertEquals("갤러리를 너무 많이 골랐어요 · 전부 고르면 제한이 없어요", proxyStartErrorMessage("invalid_config", many))
+        assertEquals(proxyCleanerErrorMessage("invalid_config"),
+            proxyStartErrorMessage("invalid_config", TEST_JOB_CONFIG.copy(galleries = List(500) { "g$it" })))
+        assertEquals(proxyCleanerErrorMessage("job_rate_limit"), proxyStartErrorMessage("job_rate_limit", many))
+        assertEquals("갤러리를 너무 많이 골랐어요\n전부 고르면 제한이 없어요", PROXY_TOO_MANY_GALLERIES_MESSAGE)
+    }
+
+    @Test
     fun serverErrorCodesHaveKoreanMessages() {
         val generic = proxyCleanerErrorMessage("unknown")
         listOf(
@@ -231,4 +269,12 @@ private val TEST_PRICING = ProxyCleanerPricing(
         ProxyCleanerPricingTier(50_001, null, 0.35)
     ),
     kakaoOpenChatUrl = "https://open.kakao.com/o/test"
+)
+
+private val TEST_JOB_CONFIG = ProxyJobConfig(
+    galleries = emptyList(), deleteNewestFirst = false, deleteQuestionPosts = false, recommendFilterEnabled = false,
+    minRecommendToKeep = 1, commentFilterEnabled = false, minCommentToKeep = 1, viewFilterEnabled = false, minViewToKeep = 1,
+    postContentFilterEnabled = false, postContentRegex = "", commentContentFilterEnabled = false, commentContentRegex = "",
+    myPostFilterEnabled = false, dcconOnlyFilterEnabled = false, dateFilterEnabled = false, minPostAgeDays = 5,
+    excludedPostNumbers = emptyList(), recordGuestbookLog = false
 )

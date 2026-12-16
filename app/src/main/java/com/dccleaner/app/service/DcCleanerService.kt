@@ -240,9 +240,27 @@ class DcCleanerService : Service() {
         val initialNotice = ongoingNotice(runningWork())
             ?: OngoingNotice("디시클리너", "작업을 준비하는 중", OngoingNotice.INDETERMINATE, "")
         val id = ongoingNotificationId(initialNotice)
-        startForegroundSpecialUse(id, notifier.createOngoingNotification(initialNotice))
-        if (id != ongoingId) notifier.cancel(ongoingId)
-        ongoingId = id
+        val started = try {
+            startForegroundSpecialUse(id, notifier.createOngoingNotification(initialNotice))
+            true
+        } catch (error: Exception) {
+            // Android 12+는 앱이 뒤에 있을 때(시스템이 다시 살린 경우 등) 포그라운드 시작을 막는다. 앱이 죽지 않게 한다.
+            serviceScope.launch { logManager.addLog("Service", "포그라운드 시작 실패: ${error.javaClass.simpleName}") }
+            false
+        }
+        // 이미 포그라운드로 일하는 중이면 그대로 이어 간다(멈추면 돌던 삭제가 끊긴다). 아니면 끝낸다.
+        if (!started && !foregroundStarted) {
+            // 다시 살아난 경우(intent == null)는 위에서 멈춤 알림을 이미 보냈다. 멈추기 명령이면 알릴 게 없다.
+            if (startingAction.value != null) notifier.showInterruptionNotification(engine.getCurrentTaskLoginId(), "작업이 멈췄어요",
+                "작업을 시작하지 못했어요. 앱에서 다시 시작해 주세요.")
+            startingAction.value = null
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (started) {
+            if (id != ongoingId) notifier.cancel(ongoingId)
+            ongoingId = id
+        }
         foregroundStarted = true
         startNotificationUpdates()
 

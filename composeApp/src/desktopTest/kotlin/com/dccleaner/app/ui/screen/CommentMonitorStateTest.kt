@@ -112,6 +112,24 @@ class CommentMonitorStateTest {
         assertEquals(AppliedCommentCleaner(loadSavedCommentMonitor(prefs), 0, 4, 2), state.applied)
     }
 
+    @Test fun wordLinesWithRulePrefixesStayWords() {
+        // 단어 칸에 "닉:"·"유저:"·"IP:"·"디시콘:"으로 시작하는 줄을 써도 사람·디시콘 규칙이 되지 않고 그 글자를 찾는다. "정규식:"만 따로.
+        val rules = commentCleanerRules("닉:광고봇\n유저:abc1234\nIP:39.7\n디시콘:aaa111\n단어:x\n정규식:홍보\\d+\n광고",
+            listOf("", "", ""), emptyList(), emptyList())
+        val split = com.dccleaner.app.network.CommentRules(rules)
+        fun comment(text: String, id: String = "", nick: String = "", ip: String = "", con: String? = null) =
+            com.dccleaner.app.network.MonitoredPostComment("1", text, id, nick, ip, listOfNotNull(con?.let { com.dccleaner.app.network.DcconRef(it) }))
+        assertFalse(split.matches(comment("안녕", nick = "광고봇")))
+        assertFalse(split.matches(comment("안녕", id = "abc1234")))
+        assertFalse(split.matches(comment("안녕", nick = "ㅇㅇ", ip = "39.7")))
+        assertFalse(split.matches(comment("", con = "aaa111")))
+        assertTrue(split.matches(comment("저는 닉:광고봇 입니다")))
+        assertTrue(split.matches(comment("단어:x")))
+        assertFalse(split.matches(comment("x")))
+        assertTrue(split.matches(comment("홍보12")))
+        assertTrue(split.matches(comment("광고")))
+    }
+
     @Test fun blockedListsSurviveOddNames() {
         val dccons = listOf(BlockedDccon("a", "탭\t줄\n바꿈"))
         assertEquals(listOf(BlockedDccon("a", "탭 줄 바꿈")), decodeDccons(encodeDccons(dccons)))

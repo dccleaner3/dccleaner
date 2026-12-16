@@ -115,6 +115,16 @@ class WebGuestbookTest {
         assertEquals(emptySet(), cache.load("other"))
     }
 
+    // 기록을 못 읽으면 아무도 거르지 않은 채 보내지 말고 막는다(이미 보낸 사람에게 다시 보내지 않게).
+    @Test fun unreadableSentRecordBlocksFiltering() = runTest {
+        val cache = WebGuestbookSent(read = { error("못 읽음") }, write = { _, _ -> true }, remove = { true })
+        val gb = com.dccleaner.app.web.WebGuestbook(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default), cache)
+        val e = assertFailsWith<IllegalStateException> { gb.filterCached("me1", listOf("a")) }
+        assertEquals("보낸 기록을 확인하지 못했어요", e.message)
+        // 개수 표시는 0으로 둔다.
+        assertEquals(emptySet(), cache.load("me1"))
+    }
+
     /** 앱 안드로이드 guestbook_stop_trace와 같게: 보내기 시작에 남기고 끝까지 가면 지운다(페이지가 닫혀 멈춘 것만 남는다). */
     @Test fun stopTraceIsLeftOnlyWhileSending() = runTest {
         val saved = mutableListOf<com.dccleaner.app.runtime.StopTrace?>()

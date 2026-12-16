@@ -12,6 +12,8 @@ import com.dccleaner.app.runtime.StopTrace
 import com.dccleaner.app.runtime.StopTraceSink
 import com.dccleaner.app.runtime.clearsUsersAfterSend
 import com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult
+import com.dccleaner.app.ui.guestbook.filterUnsentUsers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -31,8 +33,17 @@ internal class WebGuestbookSent(
 ) {
     private fun key(senderId: String) = "dcc-guestbook-sent:" + senderId.lowercase()
 
-    /** 못 읽으면 빈 기록(거를 사람 없음). */
+    /** 못 읽으면 빈 기록(개수 표시용). 거를 때는 [loadOrThrow]: 빈 기록으로 거르면 이미 보낸 사람에게 다시 보낸다. */
     suspend fun load(senderId: String): Set<String> = runCatching { stored(senderId) }.getOrDefault(emptySet())
+
+    /** 못 읽으면 던진다(앱 GuestbookSentUserCache.loadUserIds처럼 보내기 전에 막는다). 취소는 그대로 던진다. */
+    suspend fun loadOrThrow(senderId: String): Set<String> = try {
+        stored(senderId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw IllegalStateException("보낸 기록을 확인하지 못했어요", e)
+    }
 
     private suspend fun stored(senderId: String): Set<String> =
         if (senderId.isBlank()) emptySet() else read(key(senderId)).orEmpty().lines().map { it.trim() }.filter { it.isNotBlank() }.toHashSet()
@@ -77,9 +88,7 @@ internal class WebGuestbook(
     }
 
     suspend fun filterCached(senderId: String, userIds: List<String>): GuestbookCacheFilterResult {
-        val cached = sent.load(senderId)
-        val toSend = userIds.filterNot(cached::contains)
-        return GuestbookCacheFilterResult(userIdsToSend = toSend, skippedCount = userIds.size - toSend.size)
+        return filterUnsentUsers(userIds, sent.loadOrThrow(senderId))
     }
 
     suspend fun clearCached(senderId: String): Boolean = sent.clear(senderId).also { if (it) cachedUserCount = 0 }
@@ -132,7 +141,10 @@ internal class WebGuestbook(
 /** 받는 사람 명단 링크 읽기(앱 GuestbookUserListFetcher.fetch와 같은 검사·말). 다른 사이트라 Userscripts 요청으로 받는다. */
 internal suspend fun fetchGuestbookUserList(
     url: String,
-    request: suspend (String) -> WebReply = { webCrossRequest("GET", it, mapOf("Accept" to "text/plain,text/html,*/*")) }
+    // User-Agent는 앱 GuestbookUserListFetcher.USER_AGENT와 같은 이름(명단 사이트가 같은 손님으로 본다).
+    request: suspend (String) -> WebReply = {
+        webCrossRequest("GET", it, mapOf("Accept" to "text/plain,text/html,*/*", "User-Agent" to "DCCleaner"))
+    }
 ): String {
     val trimmed = url.trim()
     val scheme = trimmed.substringBefore("://", "").lowercase()

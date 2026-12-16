@@ -28,6 +28,7 @@ import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.dccleaner.app.runtime.CONFIRM_RESEND_DELAY_MILLIS
 import com.dccleaner.app.runtime.GallogBlockedException
 import com.dccleaner.app.runtime.GallogWork
 import com.dccleaner.app.runtime.REGEX_SYNTAX
@@ -49,6 +50,9 @@ object NoOpCleanerDebugLogger : CleanerDebugLogger {
 }
 
 /** 로그 파일에 남길 아이디는 앞 두 글자만. */
+/** 디시에 연결하지 못해 로그인이 실패했을 때(오프라인 등). 비밀번호를 확인하라고 하지 않는다. */
+const val LOGIN_UNREACHABLE_MESSAGE = "디시인사이드에 연결하지 못했어요.\n인터넷 연결을 확인한 뒤 다시 시도해 주세요."
+
 internal fun maskIdForLog(id: String): String = id.take(2) + "***"
 
 fun interface CleanerLogSink {
@@ -637,9 +641,14 @@ class Cleaner private constructor(
             .also { if (it == null) logSink?.addLog("Cleaner", "모바일 로그인 후 PHPSESSID를 받지 못함") }
     }
 
+    /** 마지막 [login]이 디시에 연결하지 못해 실패했는지(비밀번호가 틀린 것과 다르게 알린다). */
+    @Volatile var lastLoginUnreachable = false
+        private set
+
     suspend fun login(userId: String, userPw: String, mobile: Boolean = false): Boolean =
         loginMutex.withLock {
             withContext(Dispatchers.IO) {
+                lastLoginUnreachable = false
                 val trimmedUserId = userId.trim()
                 val normalizedUserId = trimmedUserId.lowercase()
                 clearSession()
@@ -700,6 +709,7 @@ class Cleaner private constructor(
                     throw e
                 } catch (e: Exception) {
                     clearAuthenticationState()
+                    lastLoginUnreachable = e is IOException
                     logSink?.addLog("Cleaner", "로그인 예외: ${e.message}")
                     return@withContext false
                 }
@@ -772,12 +782,14 @@ class Cleaner private constructor(
                 debugLogger.d("Cleaner", "Captcha response received: ${captchaResponse?.length ?: 0} chars")
                 logSink?.addLog("Cleaner", "캡챠 응답 수신: ${captchaResponse?.length ?: 0}자")
 
-                if (!captchaResponse.isNullOrEmpty()) {
-                    formData["g-recaptcha-response"] = captchaResponse
-                    logSink?.addLog("Cleaner", "캡챠 토큰 추가됨")
-                } else {
-                    logSink?.addLog("Cleaner", "캡챠 해결 실패 - 응답 없음")
+                if (captchaResponse.isNullOrEmpty()) {
+                    // 토큰 없이 보내면 디시는 캡챠를 다시 요구할 뿐이다. 보내지 않고 까닭(잔액·키 문제인지)만 돌려준다.
+                    logSink?.addLog("Cleaner", "캡챠 해결 실패 - 응답 없음, 삭제 요청을 보내지 않음")
+                    return@withContext DeleteResult.Error(
+                        if (twoCaptchaAccountProblem(lastTwoCaptchaError)) CAPTCHA_ACCOUNT_PROBLEM else CAPTCHA_TOKEN_MISSING)
                 }
+                formData["g-recaptcha-response"] = captchaResponse
+                logSink?.addLog("Cleaner", "캡챠 토큰 추가됨")
             }
 
             debugLogger.d("Cleaner", "Delete form data prepared for post $postNo: ${formData.keys}")
@@ -843,6 +855,8 @@ class Cleaner private constructor(
                                     formData.forEach { (key, value) -> add(key, value) }
                                 }.build()
                                 logSink?.addLog("Cleaner", "선제 삭제 확인이 거부되어 기존 방식으로 재시도 - postNo: $postNo")
+                                // 확인 단계는 글마다 이 두 번(선제 확인 빼기·확인 넣기)뿐이라 재시도를 안 하는 deletePostOnce도 여기서 끝난다.
+                                delay(CONFIRM_RESEND_DELAY_MILLIS)
                                 continue
                             }
 
@@ -853,6 +867,7 @@ class Cleaner private constructor(
                                         formData.forEach { (key, value) -> add(key, value) }
                                     }.build()
                                     logSink?.addLog("Cleaner", "질문글 삭제 확인 후 재시도 - postNo: $postNo")
+                                    delay(CONFIRM_RESEND_DELAY_MILLIS)
                                     continue
                                 }
                                 logSink?.addLog("Cleaner", "삭제 확인이 필요한 항목 제외 - postNo: $postNo, msg: $msg")
@@ -942,12 +957,12 @@ class Cleaner private constructor(
             try {
                 val request = buildRequest(gallogUrl)
                 val html = execute(request).use { response ->
-                    if (!response.isSuccessful) return@withContext -1
+                    if (!response.isSuccessful) return@withContext if (response.code == 403) PAGE_COUNT_BLOCKED else -1
                     response.body.string()
                 }
                 val doc = Jsoup.parse(html)
                 when (gallogListPage(doc, html)) {
-                    GallogListPage.UNREADABLE -> return@withContext -1
+                    GallogListPage.UNREADABLE -> return@withContext if (gallogLoggedOut(doc)) PAGE_COUNT_LOGGED_OUT else -1
                     GallogListPage.PAST_END -> return@withContext 1
                     GallogListPage.LIST -> Unit
                 }
@@ -989,6 +1004,9 @@ class Cleaner private constructor(
         page: Int,
         cachePostData: Boolean
     ): PostListResult = readGallogList(gno, postType, page, cachePostData).result
+
+    override suspend fun readPostList(gno: String, postType: String, page: Int): GallogListRead =
+        readGallogList(gno, postType, page, cachePostData = true)
 
     override suspend fun readRecapList(type: String, page: Int): GallogListRead = readGallogList("", type, page, cachePostData = false)
 
@@ -1506,8 +1524,12 @@ class Cleaner private constructor(
             }
         }
 
+    /** 마지막 2Captcha 풀기 실패의 글자(라이브러리 예외: 2Captcha 답 `ERROR_…` 등). 잔액·키 문제를 가린다. */
+    @Volatile private var lastTwoCaptchaError: String? = null
+
     suspend fun solveCaptchaInternal(pageUrl: String): String? =
         withContext(Dispatchers.IO) {
+            lastTwoCaptchaError = null
             logSink?.addLog("Cleaner", "2Captcha 해결 시작 - ${pageUrl.substringAfterLast('/')}")  // 주소엔 아이디가 들어 있다
             try {
                 val solver = TwoCaptcha(twocaptchaKey)
@@ -1531,6 +1553,7 @@ class Cleaner private constructor(
                 throw e
             } catch (e: Exception) {
                 logSink?.addLog("Cleaner", "2Captcha 해결 실패: ${e.message}")
+                lastTwoCaptchaError = e.message
                 debugLogger.e("Cleaner", "2Captcha solve failed", e)
                 return@withContext null
             }

@@ -231,6 +231,8 @@ jobs:
           test "$(ls dist/*.msi | wc -l)" -eq 1
           test "$(ls dist/*-macos-arm64.zip | wc -l)" -eq 1
           test -s dist/dccleaner.user.js && test -s dist/dccleaner.meta.js && test -s dist/dccleaner-body.tar
+          # Only the three apps go on the release page. The userscript stays in this run's release-userscript artifact,
+          # which publish-userscript fetches when the release is published (users install it from the userscript branch).
           files=(dist/*.apk dist/*-macos-arm64.zip dist/*.msi)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             # Re-run on the same tag: replace the files of a DRAFT only, keeping notes edited by hand.
@@ -239,15 +241,15 @@ jobs:
               echo "Release $GITHUB_REF_NAME is already published; not replacing its files." >&2
               exit 1
             fi
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
             # New files have new hashes: point the VirusTotal links in the current notes at them.
             gh release view "$GITHUB_REF_NAME" --json body --jq .body > "$RUNNER_TEMP/notes-current.md"
-            python3 .github/scripts/virustotal-links.py "$RUNNER_TEMP/notes-current.md" "$RUNNER_TEMP/notes.md" "${files[@]}"
+            python3 .github/scripts/virustotal-links.py "$RUNNER_TEMP/notes-current.md" "$RUNNER_TEMP/notes.md" "${files[@]}" dist/dccleaner.user.js
             gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
           else
             # VirusTotal links in the notes point at these exact files; upload them to VirusTotal to fill the results.
-            python3 .github/scripts/virustotal-links.py .github/release-notes.md "$RUNNER_TEMP/notes.md" "${files[@]}"
-            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            python3 .github/scripts/virustotal-links.py .github/release-notes.md "$RUNNER_TEMP/notes.md" "${files[@]}" dist/dccleaner.user.js
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --draft --verify-tag \
               --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
           fi
 
@@ -260,6 +262,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Push the userscript of this release
         env:
@@ -273,7 +276,15 @@ jobs:
             exit 0
           fi
           mkdir pub && cd pub
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p dccleaner.user.js -p dccleaner.meta.js -p dccleaner-body.tar
+          # The userscript of the newest successful build of this tag (its artifact; artifacts last 90 days).
+          # Releases up to 3.0.0 carried the files as release assets instead.
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch "$TAG" --event push --status success \
+            --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$run" ] && gh run download "$run" --repo "$GITHUB_REPOSITORY" -n release-userscript; then
+            echo "Userscript from build run $run"
+          else
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p dccleaner.user.js -p dccleaner.meta.js -p dccleaner-body.tar
+          fi
           tar -xf dccleaner-body.tar
           version=${TAG#v}
           grep -qE "^// @version[[:space:]]+$version$" dccleaner.meta.js || { echo "dccleaner.meta.js is not version $version" >&2; exit 1; }
@@ -294,7 +305,7 @@ jobs:
             commit -q -m "Userscript $TAG"
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           # Tag first: installers on the branch must never point at a body that is not there yet. Never moved once made
-          # (a re-run finds it already there: the published release files cannot change, so it holds the same bodies).
+          # (a re-run finds it already there and checks it holds the same bodies).
           if [ -z "$(git ls-remote --tags "$remote" "refs/tags/userscript-$TAG")" ]; then
             git push "$remote" "HEAD:refs/tags/userscript-$TAG"
           else

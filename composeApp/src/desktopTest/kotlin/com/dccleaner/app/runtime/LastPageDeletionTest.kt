@@ -48,6 +48,44 @@ class LastPageDeletionTest {
         return controller
     }
 
+    /**
+     * 추천 조건을 보려고 글을 못 연 글은 못 지움으로 남고, "못 지운 것 다시 시도"는 그 글을 다시 열어 같은 조건으로 고른다:
+     * 남길 글이면 지우지 않고(남김), 지울 글이면 지우고, 또 못 열면 다시 못 지움.
+     */
+    @Test fun retryReopensPostsWhoseCountsCouldNotBeRead() = runBlocking {
+        for (answer in listOf("keep", "delete", "unreadable")) {
+            val fake = gallog(3)
+            fake.details = { no -> if (no == "99") null else PostDetails(0, 0, 0) }
+            val c = run(fake) { startDeletion(listOf("g"), it, mapOf("g" to "갤"), recordGuestbookLog = false,
+                recommendFilterEnabled = true, minRecommendToKeep = 3) }
+            try {
+                assertEquals(listOf("98", "100"), fake.deletes.toList(), answer)
+                fake.details = { when (answer) { "keep" -> PostDetails(7, 0, 0); "delete" -> PostDetails(1, 0, 0); else -> null } }
+                c.startTask(assertNotNull(c.runResult.value?.retryTask("")))
+                awaitStopped(c)
+                assertTrue(c.isCompleted.value, answer)
+                val result = assertNotNull(c.runResult.value)
+                when (answer) {
+                    "keep" -> {
+                        assertEquals(listOf("98", "100"), fake.deletes.toList())
+                        assertEquals(emptyList(), result.failures.postNumbers)
+                        assertEquals(1, result.counts.kept)
+                    }
+                    "delete" -> {
+                        assertEquals(listOf("98", "100", "99"), fake.deletes.toList())
+                        assertEquals(emptyList(), result.failures.postNumbers)
+                    }
+                    else -> {
+                        assertEquals(listOf("98", "100"), fake.deletes.toList())
+                        assertEquals(listOf("99"), result.failures.postNumbers)
+                        assertEquals(setOf("99"), result.failures.countChecks.keys)
+                    }
+                }
+                assertTrue(fake.attempts.count { it == "99" } <= 1, "${fake.attempts}")
+            } finally { c.close() }
+        }
+    }
+
     @Test fun deletesOldestFirstAcrossPagesStartingFromTheLastPage() = runBlocking {
         val fake = gallog(8)
         val controller = run(fake)
@@ -81,7 +119,7 @@ class LastPageDeletionTest {
                 assertEquals(if (negate) listOf("95") else listOf("97", "100"), fake.deletes.toList(), "negate=$negate")
             } finally { c.close() }
         }
-        // 추천 3개 이상이면 남김. 글을 못 열면(null) 남긴다.
+        // 추천 3개 이상이면 남김. 글을 못 열면(null) 지우지 않고 못 지움("조건 확인 필요")으로 센다.
         gallog(6).let { fake ->
             fake.details = { no -> when (no) { "99" -> PostDetails(5, 0, 0); "96" -> null; else -> PostDetails(0, 0, 0) } }
             val c = run(fake) { startDeletion(listOf("g"), it, mapOf("g" to "갤"), recordGuestbookLog = false,
@@ -89,6 +127,10 @@ class LastPageDeletionTest {
             try {
                 assertTrue(c.isCompleted.value)
                 assertEquals(listOf("95", "97", "98", "100"), fake.deletes.toList())
+                val failures = c.runResult.value?.failures
+                assertEquals(listOf("96"), failures?.postNumbers)
+                assertEquals(setOf("96"), failures?.countChecks?.keys)
+                assertEquals(1, c.runResult.value?.counts?.failed)
             } finally { c.close() }
         }
         // 내 글에 단 댓글만. 원글을 못 읽은 댓글은 지우지 않는다.
@@ -152,11 +194,11 @@ class LastPageDeletionTest {
     }
 
     @Test fun aNetworkStopThenARestartDeletesOnlyWhatIsLeftAndNeverTheKeptOnes() = runBlocking {
-        // 9개 중 98·94는 제목 조건에 안 맞아 남긴다. 두 번째 목록 요청(2쪽)에서 끊긴다.
+        // 9개 중 98·94는 제목 조건에 안 맞아 남긴다. 두 번째 목록 요청(2쪽)에서 끊긴다(다시 받기까지 모두 실패).
         val fake = gallog(9)
         fake.texts = (92..100).associate { "$it" to if (it == 98 || it == 94) "남길 글" else "지울 글" }
         var calls = 0
-        fake.onList = { ++calls != 2 }
+        fake.onList = { ++calls !in 2..2 + LIST_READ_RETRIES }
         val start: DccleanerTaskController.(String) -> Unit = {
             startDeletion(listOf("g"), it, mapOf("g" to "갤"), recordGuestbookLog = false, postContentFilterEnabled = true, postContentRegex = "지울")
         }

@@ -64,3 +64,17 @@
 }
 </script>
 {% endif %}
+
+<script>
+// 예시 영상은 누를 때만 재생한다. 가운데 재생 버튼은 멈춰 있을 때만 보인다(재생 바는 브라우저 기본).
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('.demo-play').forEach(function (button) {
+    var video = button.parentNode.querySelector('video');
+    function sync() { button.hidden = !video.paused; }
+    button.addEventListener('click', function () { video.play(); });
+    video.addEventListener('play', sync);
+    video.addEventListener('pause', sync);
+    sync();
+  });
+});
+</script>

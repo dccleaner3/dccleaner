@@ -36,6 +36,7 @@ interface CleanerPort {
      */
     suspend fun deletePostOnce(postNo: String, postType: String, deleteQuestionPosts: Boolean): DeleteResult =
         deletePost(postNo, postType, solveCaptcha = false, deleteQuestionPosts = deleteQuestionPosts)
+    /** 목록 쪽 수. 못 읽으면 -1, 로그인이 풀린 목록이면 [PAGE_COUNT_LOGGED_OUT], 403이면 [PAGE_COUNT_BLOCKED]. */
     suspend fun getPageCount(gno: String, postType: String): Int
     suspend fun getPostList(
         gno: String,
@@ -43,6 +44,9 @@ interface CleanerPort {
         page: Int,
         cachePostData: Boolean = true
     ): PostListResult
+    /** [getPostList]와 같고 못 받은 까닭(로그인 풀림·갤로그 막힘)도 준다. 삭제 엔진이 다시 받을지·무엇이라 알릴지 정한다. */
+    suspend fun readPostList(gno: String, postType: String, page: Int): GallogListRead =
+        GallogListRead(getPostList(gno, postType, page))
     suspend fun getPostDetails(postUrl: String): PostDetails?
     suspend fun getPostWriterUid(postUrl: String): String?
     suspend fun recordCleanerRunGuestbookLog(
@@ -51,3 +55,8 @@ interface CleanerPort {
         onProgress: (String) -> Unit = {}
     ): Boolean
 }
+
+/** [CleanerPort.getPageCount]: 로그인이 풀린 목록이 왔다(다시 받아도 같다). */
+const val PAGE_COUNT_LOGGED_OUT = -2
+/** [CleanerPort.getPageCount]: 403(막힘). 목록 쪽 [com.dccleaner.app.model.PostListResult.Blocked]처럼 다시 받지 않는다. */
+const val PAGE_COUNT_BLOCKED = -3

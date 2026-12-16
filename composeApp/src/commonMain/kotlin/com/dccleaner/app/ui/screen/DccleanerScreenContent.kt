@@ -1,10 +1,12 @@
 package com.dccleaner.app.ui.screen
 
+import com.dccleaner.app.remote.showsOn
 import com.dccleaner.app.ui.recap.MyRecapContent
 import com.dccleaner.app.ui.recap.keepMyRecapOnlyFor
 import com.dccleaner.app.ui.recap.myRecapBadge
 import com.dccleaner.app.ui.recap.myRecapVisible
 import com.dccleaner.app.ui.recap.myRecapWork
+import com.dccleaner.app.ui.recap.keptMyRecapCount
 import com.dccleaner.app.ui.recap.setMyRecapFastBusy
 import com.dccleaner.app.ui.proxy.FastReviewPrompt
 import androidx.compose.material.icons.filled.Check
@@ -94,6 +96,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalWindowInfo
 import com.dccleaner.app.ui.shared.helpPage
 import com.dccleaner.app.ui.shared.LocalPinnedBottomBar
 import com.dccleaner.app.ui.shared.PinnedBottomBarHost
@@ -170,6 +173,9 @@ import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
 import com.dccleaner.app.model.RestrictedGallery
 import com.dccleaner.app.ui.dialog.RestrictedPostDialog
 import com.dccleaner.app.model.proxyGalleryScope
+import com.dccleaner.app.model.ProxyGalleryHint
+import com.dccleaner.app.model.PROXY_TOO_MANY_GALLERIES_MESSAGE
+import com.dccleaner.app.model.galleryHint
 import com.dccleaner.app.model.proxyBandText
 import com.dccleaner.app.model.shouldShowFinishedJob
 import com.dccleaner.app.platform.currentTimeMillis
@@ -548,6 +554,8 @@ fun DccleanerScreenContent(
     var showTwoCaptchaSetup by remember { mutableStateOf(false) }
     // 로그아웃하면 멈추거나 지워지는 것. 있으면 로그아웃 전에 묻는 창을 띄운다.
     var logoutLossLines by remember { mutableStateOf<List<String>?>(null) }
+    /** 로그아웃 창의 이 기기에 남겨 둔 리캡 수. */
+    var logoutKeptRecaps by remember { mutableStateOf(0) }
     var showAppInfo by remember { mutableStateOf(false) }
     var proxyConsentVisible by remember { mutableStateOf(false) }
     var proxyPasswordVisible by remember { mutableStateOf(false) }
@@ -563,6 +571,10 @@ fun DccleanerScreenContent(
     var fastChargeSheet by remember { mutableStateOf<FastChargeEntry?>(null) }
     // 충전하기를 눌렀는데 남은 삭제 개수를 아직 몰라 읽는 중([openFastCharge]).
     var chargeChecking by remember { mutableStateOf(false) }
+    // 충전 시트가 "금액 확인 중"에 닫혔다(뒤로 가기·Esc). 신청은 서버에 남기되 신청 창·카카오톡은 열지 않는다([requestCharge]).
+    var chargeSheetClosedBusy by remember { mutableStateOf(false) }
+    // 초고속이 지운 것 중 지금 로그인 정보(글·댓글 수)에 아직 안 빠진 개수([tallyFastDeleted]). 계정 수에서 뺀다.
+    var fastDeleted by remember { mutableStateOf<FastDeletedTally?>(null) }
     var showProxyCredits by remember(state.loginInfo?.userId) { mutableStateOf(false) }
     val creditsVisible = state.selectedTab == 3 || showProxyCredits
     val openUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
@@ -699,17 +711,25 @@ fun DccleanerScreenContent(
                 if (state.deleteBoth) "${deleteTypeLabel(type)}을 지울 갤러리를 먼저 골라 주세요." else "삭제할 갤러리를 먼저 골라 주세요."
             return
         }
+        val config = state.toProxyJobConfig()
+        // 시작 창이 버튼을 막지만, 창이 열린 사이 갤러리 목록이 바뀌었을 때를 위해 한 번 더 본다.
+        if (config.galleryHint() == ProxyGalleryHint.TooMany) {
+            proxyMessage = "초고속 삭제를 시작하지 못했어요" to PROXY_TOO_MANY_GALLERIES_MESSAGE
+            return
+        }
         coroutineScope.launch {
-            val result = controller.submit(state.proxyFirstDeleteType(), state.toProxyJobConfig(), proxyUserId, password)
+            val result = controller.submit(state.proxyFirstDeleteType(), config, proxyUserId, password)
             (result as? ProxyStartResult.Failed)?.message?.let { proxyMessage = "초고속 삭제를 시작하지 못했어요" to it }
         }
     }
 
+    // 비밀번호 창에서 받은 비밀번호(이 계정). 로그인 때 비밀번호보다 먼저 쓴다.
+    // 로그아웃하면 잊는다(같은 아이디로 다시 로그인해도 그때 비밀번호를 쓴다).
+    var proxyPassword by remember(state.loginInfo?.userId) { mutableStateOf<String?>(null) }
     fun continueProxyStart() {
-        when {
-            state.pw.isNotBlank() -> launchProxyStart(state.pw)
-            else -> proxyPasswordVisible = true
-        }
+        // 직전 작업이 로그인 실패로 끝났으면(비밀번호를 바꾼 사람) 같은 비밀번호로 또 실패하지 않게 다시 묻는다.
+        val known = (proxyPassword ?: state.pw).takeIf { it.isNotBlank() && proxyCleaner?.lastJobLoginFailed != true }
+        if (known != null) launchProxyStart(known) else proxyPasswordVisible = true
     }
 
     fun beginProxyStart() {
@@ -745,7 +765,10 @@ fun DccleanerScreenContent(
     fun requestCharge(kakaoUrl: String, requestedCount: Int, openKakao: Boolean = false, shownWon: Int? = null) {
         val controller = proxyCleaner ?: return
         coroutineScope.launch {
+            chargeSheetClosedBusy = false
             val (purchase, error) = controller.createPurchase(requestedCount)
+            // 기다리는 사이 시트를 닫았으면 창·카카오톡을 열지 않는다(신청은 충전 탭 "충전 이어서 하기"로 남는다).
+            if (chargeSheetClosedBusy) { chargeSheetClosedBusy = false; return@launch }
             if (purchase == null || controller.userCode == null) {
                 proxyMessage = "충전을 시작하지 못했어요" to error.orEmpty()
                 return@launch
@@ -810,7 +833,10 @@ fun DccleanerScreenContent(
     }
     // 초고속·2Captcha 금액과 충전 개수는 늘 계정 전체 글·댓글 수 기준(잔고는 충전 탭·금액 계산이 뺀다, 사용자 2026-11-26).
     // 넘기기로 연 시작 창이 떠 있는 동안은 멈추기 전 개수(넘기기 창·시작 창·충전 금액이 같은 수를 보인다).
-    val accountCounts = handOffCounts ?: state.accountCountsNow()
+    val accountCounts = handOffCounts ?: state.accountCountsNow().let { counts ->
+        // 초고속이 지운 만큼은 로그인 정보를 새로 받을 때까지 빼 둔다(안 빼면 잔고 소진 직후 충전 개수가 그만큼 많다).
+        fastDeleted?.takeIf { it.login === state.loginInfo }?.let { fastBudgetCounts(counts.first, counts.second, it.unreflected) } ?: counts
+    }
     // 로그아웃하면 세션이 지워져 돌던 삭제가 깨진다. 먼저 끝내거나 중단하게 한다.
     // 그 밖에 멈추거나 지워지는 것(방명록·갤창랭킹·반고닉 글 찾기)이 있으면 한 번 묻는다. 더보기와 리캡(로그인 풀림)에서 쓴다.
     val requestLogout: () -> Unit = {
@@ -820,7 +846,10 @@ fun DccleanerScreenContent(
             val lines = workLossLines(guestbookSending = state.guestbookIsSending, ranking = galleryRankingWork(), userPosts = userPostSearchWork(),
                 recap = myRecapWork(),
                 guestbookDraft = state.guestbookUserListText.isNotBlank() || state.guestbookMessageText.isNotBlank())
-            if (lines.isEmpty()) actions.onLogoutClick() else logoutLossLines = lines
+            // 이 기기에 남겨 둔 리캡은 로그아웃해도 남아서, 있으면 창에서 알린다(사용자 2026-12-16).
+            val kept = keptMyRecapCount()
+            if (lines.isEmpty() && kept == 0) actions.onLogoutClick() else { logoutLossLines = lines; logoutKeptRecaps = kept }
+
         }
     }
     /** 삭제 중 초고속으로 바꿀 수 없는 이유([canOfferHandOff]가 false인 경우). */
@@ -838,23 +867,40 @@ fun DccleanerScreenContent(
     fun fastKakaoUrl() = proxyCleaner?.pricing?.kakaoOpenChatUrl?.takeIf { it.isConfiguredKakaoOpenChatUrl() }
     /** 같은 개수로 충전하면 이어 쓰는 충전 신청(만료가 가깝거나 가격이 바뀐 신청은 새로 만들어지므로 없는 것으로 본다). */
     fun pendingCharge() = proxyCleaner?.reusablePurchase()
+    // 충전을 누른 자리(탭·삭제 화면·충전 창). 가격을 받는 사이 다른 데로 옮겼으면 늦게 시트·충전 탭을 띄우지 않는다.
+    val chargePlace by rememberUpdatedState(listOf(state.selectedTab, state.deleteUiActive, state.showDeleteProgressDialog,
+        state.showCaptchaDialog, state.showDeleteConfirmDialog, showProxyCredits, state.loginInfo?.userId))
     fun openFastCharge() {
         val controller = proxyCleaner ?: return
+        // 앱을 켤 때 가격 파일을 못 받았으면 지금 다시 받는다(못 받으면 그대로 충전 탭으로 가 오류를 보인다).
+        if (controller.pricing == null) {
+            if (chargeChecking) return
+            chargeChecking = true
+            val place = chargePlace
+            coroutineScope.launch {
+                try { controller.loadPricing() } finally { chargeChecking = false }
+                if (chargePlace != place) return@launch
+                if (controller.pricing != null) openFastCharge() else openCredits()
+            }
+            return
+        }
         val kakaoReady = fastKakaoUrl() != null
         // 남은 삭제 개수를 못 읽은 채 시트를 열면 이미 남은 개수가 있어도 계정 전체를 충전하라고 보인다. 잠깐 읽고 모자란 만큼으로 연다.
         // 못 읽으면 열지 않는다. 기다리는 동안 충전 탭의 버튼은 "확인 중"이다.
         if (kakaoReady && controller.balance == null) {
             if (chargeChecking) return
             chargeChecking = true
+            val place = chargePlace
             coroutineScope.launch {
                 val read = try { controller.ensureBalance() } finally { chargeChecking = false }
+                // 읽는 사이 다른 데로 옮겼으면 늦게 시트를 띄우지 않는다(가격 다시 받기와 같게).
+                if (chargePlace != place) return@launch
                 if (read) openFastCharge() else proxyMessage = BALANCE_CHECK_FAILED
             }
             return
         }
         val overDeleteScreen = state.deleteUiActive || state.showDeleteProgressDialog || state.showCaptchaDialog || state.showDeleteConfirmDialog ||
             showProxyCredits
-        if (kakaoReady && pendingCharge() != null) controller.countStep(FunnelStep.CHARGE_RESUME)
         when (val entry = fastChargeEntry(kakaoReady, overDeleteScreen)) {
             FastChargeEntry.CHARGE_TAB -> openCredits()
             FastChargeEntry.SHEET, FastChargeEntry.DIALOG -> fastChargeSheet = entry
@@ -937,7 +983,7 @@ fun DccleanerScreenContent(
             fastPriceNote = proxyCleaner?.let {
                 resumeNote ?: fastShortText(current == DeleteMethod.FAST, count, it.balance, fastBalanceChecked(), fastProgress || fastRunning())
             },
-            onFastPriceNote = resumeNote?.let { { openFastCharge() } },
+            onFastPriceNote = resumeNote?.let { { proxyCleaner?.countStep(FunnelStep.CHARGE_RESUME); openFastCharge() } },
             // 삭제 중 화면은 엔진이 실제로 키를 쓰는지만 본다(쓰면 2Captcha "사용 중").
             twoCaptchaPriceWon = twoCaptchaPriceWon(count),
             twoCaptchaNeedsCheck = current != DeleteMethod.TWO_CAPTCHA &&
@@ -972,7 +1018,7 @@ fun DccleanerScreenContent(
             chargeChecking = chargeChecking,
             onShowPendingCharge = { purchase ->
                 proxyCleaner.countStep(FunnelStep.CHARGE_RESUME)
-                val kakaoUrl = proxyCleaner.pricing?.kakaoOpenChatUrl
+                val kakaoUrl = fastKakaoUrl()
                 if (kakaoUrl != null) { chargedCount = null; chargeRequest = purchase to kakaoUrl }
                 else proxyMessage = "가격 정보를 불러오지 못했어요" to "새로고침한 뒤 다시 시도해 주세요."
             },
@@ -1034,7 +1080,17 @@ fun DccleanerScreenContent(
         }
         // 일반 삭제가 돌지 않으면 물을 게 없다. 나중에 시작한 일반 삭제에 예전 충전으로 묻지 않게 지운다.
         LaunchedEffect(handOffOffer, state.isDeleting) { if (!state.isDeleting) handOffOffer = null }
+        // 이 계정 작업을 한 번은 읽은 뒤에만 센다(읽기 전의 "작업 없음"을 믿으면 앱을 다시 켠 사람의 도는 작업을 새 작업으로 본다).
+        val tallyJob = proxyCleaner.job.takeIf { proxyCleaner.jobForCurrentAccount }
+        val tallyReady = state.loginInfo != null && proxyCleaner.accountId != null && proxyCleaner.checkedAccountId == proxyCleaner.accountId &&
+            proxyCleaner.jobForCurrentAccount
+        LaunchedEffect(state.loginInfo, tallyReady, tallyJob?.id, tallyJob?.deletedCount) {
+            if (tallyReady) fastDeleted = tallyFastDeleted(fastDeleted, state.loginInfo, tallyJob?.id, tallyJob?.deletedCount ?: 0)
+        }
         LaunchedEffect(Unit) { proxyCleaner.loadPricing() }
+        // 처음에 가격 파일을 못 받았으면 앱·창으로 돌아올 때 다시 받는다.
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        LaunchedEffect(windowFocused) { if (windowFocused && proxyCleaner.pricingFailed) proxyCleaner.loadPricing() }
         // 중단 뒤 정산 대기 중일 때도 계속 갱신해야 정산 결과와 잔고가 화면에 반영된다.
         LaunchedEffect(proxyCleaner.job?.id, proxyCleaner.anyJobActive, proxyCleaner.job?.needsSettlement) {
             if (proxyCleaner.anyJobActive || proxyCleaner.job?.needsSettlement == true) proxyCleaner.pollActiveJob()
@@ -1167,7 +1223,7 @@ fun DccleanerScreenContent(
                     if (state.loginInfo != null) {
                         // 업데이트 뒤 "새로고침" 띠가 떠 있는 동안은 "다시 설치해 주세요" 같은 공지와 말이 엇갈려 숨긴다.
                         remoteBanner
-                            ?.takeUnless { it.id == dismissedBannerId || updateOpened }
+                            ?.takeUnless { it.id == dismissedBannerId || updateOpened || !it.showsOn(state.currentVersion) }
                             ?.let { banner ->
                                 RemoteBannerCard(
                                     banner = banner,
@@ -1492,9 +1548,16 @@ fun DccleanerScreenContent(
 
             if (!showProxyCredits) SnackbarHost(hostState = snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter))
             logoutLossLines?.let { lines ->
+                val kept = logoutKeptRecaps
                 WorkLossDialog(state.uiColors, title = "로그아웃할까요?", lines = lines, confirmLabel = "로그아웃",
-                    onConfirm = { logoutLossLines = null; actions.onLogoutClick() }, onDismiss = { logoutLossLines = null })
+                    onConfirm = { logoutLossLines = null; actions.onLogoutClick() }, onDismiss = { logoutLossLines = null },
+                    // 지우는 버튼은 두지 않는다(사용자 2026-12-16: 합치려고 로그아웃하는 길이라 잘못 누르면 남긴 리캡을 잃는다. 지우기는 다른 계정 리캡의 목록에서).
+                    note = "이 기기에 남겨 둔 리캡 ${kept}개는 그대로 남아요".keepWords().takeIf { kept > 0 })
             }
+            // 앞에서부터 보내므로 보낸 수 뒤가 안 보낸 사람이다. 화면이 다시 만들어져 명단을 잊었으면(개수가 다르면) null(버튼 숨김).
+            // 연달아 실패해 멈췄으면 실패한 사람도 남기고, 이 명단을 복사한다(사용자 2026-12-15).
+            val guestbookKeep = guestbookKeepIds(lastGuestbookIds, state.guestbookProgressDone, state.guestbookProgressTotal,
+                state.guestbookFailedIds, autoStopped = state.guestbookAutoStopReason != null)
             ScreenDialogs(
                 captchaHidden = captchaHidden,
                 onCaptchaHiddenChange = { hidden -> captchaHiddenEpisode = if (hidden) state.captchaEpisode else null },
@@ -1504,14 +1567,16 @@ fun DccleanerScreenContent(
                 onShowTwoCaptchaSetupChange = { showTwoCaptchaSetup = it },
                 coroutineScope = coroutineScope,
                 snackbarHostState = snackbarHostState,
-                proxySummary = proxyCleaner?.let { controller -> state.proxyStartSummary(controller, accountCounts) },
+                // 시작 창에서만 쓴다. 갤러리 안내가 설정 JSON 크기를 재므로 창이 닫혀 있으면 만들지 않는다.
+                proxySummary = proxyCleaner?.takeIf { state.showDeleteConfirmDialog }
+                    ?.let { controller -> state.proxyStartSummary(controller, accountCounts) },
                 useProxy = dialogUseProxy.value,
                 onConfirmProxyStart = ::beginProxyStart,
                 onOpenCredits = proxyCleaner?.let { { openFastCharge() } },
                 progressMethodPicker = { MethodPicker(deleting = true) },
-                // 앞에서부터 보내므로 보낸 수 뒤가 안 보낸 사람이다. 화면이 다시 만들어져 명단을 잊었으면(개수가 다르면) 버튼을 숨긴다.
-                onKeepUnsentGuestbook = lastGuestbookIds.takeIf { it.size == state.guestbookProgressTotal }?.let { ids -> {
-                    actions.onGuestbookUserListTextChange(ids.drop(state.guestbookProgressDone).joinToString("\n"))
+                guestbookKeepList = guestbookKeep,
+                onKeepUnsentGuestbook = guestbookKeep?.let { ids -> {
+                    actions.onGuestbookUserListTextChange(ids.joinToString("\n"))
                     actions.onCloseGuestbookProgress()
                     actions.onTabChange(GUESTBOOK_TAB)
                 } },
@@ -1600,6 +1665,7 @@ fun DccleanerScreenContent(
                     userId = proxyUserId,
                     onConfirm = { password ->
                         proxyPasswordVisible = false
+                        proxyPassword = password
                         launchProxyStart(password)
                     },
                     onDismiss = {
@@ -1679,7 +1745,7 @@ fun DccleanerScreenContent(
                             balance = proxyCleaner.balance ?: 0L,
                             busy = proxyCleaner.isCreatingPurchase,
                             onCharge = { count, won -> requestCharge(kakaoUrl, count, openKakao = true, shownWon = won) },
-                            onDismiss = { fastChargeSheet = null },
+                            onDismiss = { if (proxyCleaner.isCreatingPurchase) chargeSheetClosedBusy = true; fastChargeSheet = null },
                             asDialog = entry == FastChargeEntry.DIALOG,
                             dismissLabel = fastChargeDismissLabel(state.isDeleting, methodShown(true)),
                             // 잔고로 계정 전체를 지울 수 있으면 충전 뒤 "삭제 시작하기"와 같은 길로 보낸다(시트는 닫는다).
@@ -2006,6 +2072,7 @@ private fun ScreenDialogs(
     onAddComments: () -> Unit,
     /** 일반 삭제 진행·캡챠 화면의 "어떻게 지울까요" 3줄. */
     progressMethodPicker: @Composable () -> Unit = {},
+    guestbookKeepList: List<String>? = null,
     onKeepUnsentGuestbook: (() -> Unit)? = null,
     onRetryFailedGuestbook: (() -> Unit)? = null,
     /** 시작 창에서 남은 삭제 개수를 못 읽었을 때 다시 읽는다. */
@@ -2112,7 +2179,11 @@ private fun ScreenDialogs(
             onOpenGallog = actions.onOpenGallogForCaptcha,
             onClose = { onCaptchaHiddenChange(true) },
             onStop = actions.onStopDeleteRequest,
-            methodPicker = progressMethodPicker
+            methodPicker = progressMethodPicker,
+            // 이번 작업에서 2Captcha가 잔액·키 문제로 꺼졌으면 그 말을 먼저 보인다.
+            // 로그에서는 상수 그대로 찾고, 화면에는 상황을 말하는 글로 보인다.
+            note = "2Captcha 잔액·키 확인이 필요해요"
+                .takeIf { !state.isTwoCaptchaConfigured && state.displayedDeleteLog.any { com.dccleaner.app.runtime.TWO_CAPTCHA_ACCOUNT_NOTICE in it } }
         )
     }
     if (showTwoCaptchaSetup) {
@@ -2154,7 +2225,8 @@ private fun ScreenDialogs(
                 failedIds = state.guestbookFailedIds,
                 onRetryFailed = onRetryFailedGuestbook,
                 failReasons = state.guestbookFailReasons,
-                autoStopReason = state.guestbookAutoStopReason
+                autoStopReason = state.guestbookAutoStopReason,
+                keepIds = guestbookKeepList
             )
         }
     }
@@ -2165,6 +2237,7 @@ private fun String.toCount(): Int = filter(Char::isDigit).toIntOrNull() ?: 0
 private fun errorDialogTitle(errorMessage: String): String =
     when {
         errorMessage.startsWith("로그인에 실패") -> "로그인 실패"
+        errorMessage.startsWith("디시인사이드에 연결하지") -> "연결 실패"
         else -> "오류"
     }
 
@@ -2381,6 +2454,31 @@ private fun DccleanerScreenState.itemProgressCounts(): Pair<Int, Int>? {
     return (itemCounts.deleted + itemCounts.skipped) to total
 }
 
+/** 초고속이 지운 것 중 [login](로그인 정보, 같은 객체인 동안)의 글·댓글 수에 아직 안 빠진 개수. [seen]은 [jobId] 작업의 마지막으로 본 지운 수. */
+internal data class FastDeletedTally(val login: Any?, val jobId: String?, val seen: Int, val unreflected: Long)
+
+/**
+ * 이 계정 작업([jobId]·지운 수 [deleted], 없으면 null)을 볼 때마다 부른다. 처음 보거나 로그인 정보를 새로 받았으면 지금까지 지운 것은
+ * 그 수에 이미 빠졌다고 보고 0부터, 그 뒤 늘어난 만큼과 그 뒤 새로 시작한 작업이 지운 것은 모두 더한다(새로고침을 못 해 두 작업이 이어져도 쌓인다).
+ */
+internal fun tallyFastDeleted(prev: FastDeletedTally?, login: Any?, jobId: String?, deleted: Int): FastDeletedTally = when {
+    prev == null || prev.login !== login -> FastDeletedTally(login, jobId, deleted, 0)
+    jobId == null -> prev
+    jobId != prev.jobId -> FastDeletedTally(login, jobId, deleted, prev.unreflected + deleted)
+    else -> prev.copy(seen = deleted, unreflected = prev.unreflected + (deleted - prev.seen).coerceAtLeast(0))
+}
+
+/**
+ * 방명록을 그만둔 뒤 받는 사람 칸에 남길 명단(보낸 순서 그대로). 앞에서부터 보내므로 [done] 뒤가 안 보낸 사람이고,
+ * 연달아 실패해 멈췄으면([autoStopped]) 실패한 사람([failedIds], 막아 둔 사람 뺌)도 남긴다(사용자 2026-12-15).
+ * 화면이 다시 만들어져 명단을 잊었으면(개수가 다르면) null.
+ */
+internal fun guestbookKeepIds(sentIds: List<String>, done: Int, total: Int, failedIds: List<String>, autoStopped: Boolean): List<String>? {
+    if (sentIds.size != total) return null
+    val failed = if (autoStopped) failedIds.toSet() else emptySet()
+    return sentIds.filterIndexed { i, id -> i >= done || id in failed }
+}
+
 /** 시작 창의 삭제 대상 수: 로그인 때 받은 글·댓글 수 합과, 갤러리 일부·조건 때문에 실제로는 더 적을 수 있는지. */
 private val DccleanerScreenState.targetTypes: List<String>
     get() = if (deleteBoth) listOf("posting", "comment") else listOf(deleteType)
@@ -2445,7 +2543,8 @@ private fun DccleanerScreenState.proxyStartSummary(controller: ProxyCleanerContr
         pricing = controller.pricing,
         // 3줄·충전 탭과 같은 계정 전체 기준. 견적은 잔고를 뺀 개수로 [ProxyStartSummary.chargeQuote]가 계산한다.
         chargePostCount = chargeCounts.first,
-        chargeCommentCount = chargeCounts.second
+        chargeCommentCount = chargeCounts.second,
+        galleryHint = toProxyJobConfig().galleryHint()
     )
 }
 

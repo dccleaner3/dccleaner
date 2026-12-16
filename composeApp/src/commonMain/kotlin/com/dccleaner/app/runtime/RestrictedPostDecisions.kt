@@ -19,6 +19,8 @@ class RestrictedPostDecisions {
     private val names = mutableMapOf<String, String>()
     private val origin = mutableMapOf<String, String>() // 글 번호 → 갤러리
     private var owner: String? = null
+    /** 질문이 나온 계정. */
+    private var loginId: String? = null
     private val _pending = MutableStateFlow(emptyList<RestrictedGallery>())
     /** 답을 기다리는 갤러리(만난 순서). */
     val pending: StateFlow<List<RestrictedGallery>> = _pending.asStateFlow()
@@ -27,15 +29,22 @@ class RestrictedPostDecisions {
     val snapshot: StateFlow<RestrictedSnapshot> = _snapshot.asStateFlow()
 
     @JvmSync fun reset() {
-        answers.clear(); saved.clear(); names.clear(); origin.clear(); owner = null; publish()
+        answers.clear(); saved.clear(); names.clear(); origin.clear(); owner = null; loginId = null; publish()
     }
 
-    /** 다른 작업이 시작되면 비운다. 같은 작업이나 [keep](다음 단계·저장분 작업)이면 그대로 둔다. */
-    @JvmSync fun claim(taskId: String, keep: Boolean) {
-        if (!keep && taskId != owner) reset()
+    /** 다른 작업이 시작되면 비운다. 같은 작업이나 [keep](다음 단계·저장분 작업)이면 그대로 두되, 다른 계정의 작업이면 늘 비운다. */
+    @JvmSync fun claim(taskId: String, keep: Boolean, loginId: String) {
+        if (!keep && taskId != owner || !belongsTo(loginId) && this.loginId != null) reset()
         owner = taskId
+        this.loginId = loginId
         publish()
     }
+
+    /** 질문이 [id] 계정에서 나왔는지(대소문자 무시). 계정을 모르는 질문(예전 저장분)은 아니다. */
+    @JvmSync fun belongsTo(id: String?): Boolean = id != null && loginId?.equals(id, ignoreCase = true) == true
+
+    /** 저장분·답이 하나도 없으면 true. */
+    @JvmSync fun isEmpty(): Boolean = saved.isEmpty() && answers.isEmpty()
 
     /** 갤러리에 따로 한 답이 먼저다. "다시 묻지 않기"는 아직 답하지 않은 갤러리에만 적용한다. */
     private fun answerOf(key: String): Boolean? = answers[key] ?: answers[RESTRICTED_ALL_GALLERIES]
@@ -84,6 +93,9 @@ class RestrictedPostDecisions {
     /** 저장해 둔 질문을 되살린다(앱·안드로이드 서비스가 다시 뜰 때). 이미 질문이나 답이 있으면 그대로 둔다. */
     @JvmSync fun restore(snapshot: RestrictedSnapshot) {
         if (saved.isNotEmpty() || answers.isNotEmpty()) return
+        // 계정이 적히지 않은 예전 저장분은 어느 계정 글 번호인지 몰라 버린다(다시 만나면 다시 묻는다).
+        if (snapshot.loginId.isNullOrEmpty()) return
+        loginId = snapshot.loginId
         answers.putAll(snapshot.answers)
         snapshot.galleries.forEach { g -> g.postNumbers.forEach { record(g.key, g.name, it) } }
         // 질문이 나온 작업 id도 되살린다(그 작업의 다음 단계·저장분 작업이 지우지 않게).
@@ -101,6 +113,6 @@ class RestrictedPostDecisions {
     private fun publish() {
         val galleries = saved.map { (key, posts) -> RestrictedGallery(key, names[key] ?: key, posts.toList()) }
         _pending.value = galleries.filter { answerOf(it.key) == null }
-        _snapshot.value = RestrictedSnapshot(owner, galleries, answers.toMap())
+        _snapshot.value = RestrictedSnapshot(owner, galleries, answers.toMap(), loginId)
     }
 }

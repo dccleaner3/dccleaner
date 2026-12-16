@@ -2,8 +2,10 @@ package com.dccleaner.app.model
 
 import androidx.compose.runtime.Immutable
 import com.dccleaner.app.platform.currentPlatform
+import com.dccleaner.app.proxy.toJson
 
 const val PROXY_BALANCE_EXHAUSTED_MESSAGE = "충전된 삭제 개수를 모두 사용해 작업을 멈췄습니다"
+const val PROXY_LOGIN_FAILED_MESSAGE = "로그인에 실패했습니다. 아이디와 비밀번호를 확인해 주세요."
 /** 러너가 글·댓글을 함께(동시에) 지울 때 current_gallery에 보내는 세부 상태. 화면은 이 문구로 합친 진행인지 안다. */
 const val PROXY_CONCURRENT_DETAIL = "게시글·댓글 함께 삭제 중"
 const val PROXY_CONCURRENT_COMMENTS_LEFT_DETAIL = "게시글 완료 · 남은 댓글 삭제 중"
@@ -252,6 +254,42 @@ fun proxyGalleryScope(selectedGalleries: List<String>, availableGalleries: Colle
     if (availableGalleries.isNotEmpty() && selectedGalleries.toSet() == availableGalleries.toSet()) emptyList()
     else selectedGalleries
 
+/** 초고속 작업이 받는 갤러리 이름 수 한도. 빈 목록(전체)은 제한 없음. */
+const val PROXY_MAX_GALLERIES = 2_000
+/** 개수([PROXY_MAX_GALLERIES])·크기([PROXY_MAX_CONFIG_BYTES]) 어느 쪽에 걸려도 같은 안내라 숫자를 약속하지 않는다. */
+const val PROXY_TOO_MANY_GALLERIES_MESSAGE = "갤러리를 너무 많이 골랐어요\n전부 고르면 제한이 없어요"
+/**
+ * 서버 설정 크기 한도(60,000)보다 낮춰 둔 값. 글·댓글 함께 지우면 갤러리 목록이 두 번 들어가 이름이 길면 개수보다 먼저 걸린다.
+ * 서버는 jsonb 크기로 재서 글자 바이트보다 조금 클 수 있어, 앱이 통과시킨 것을 서버가 거절하지 않게 여유를 둔다.
+ */
+const val PROXY_MAX_CONFIG_BYTES = 50_000
+/** 한도를 올리기 전 서버가 받던 갤러리 수·설정 크기. 그 서버는 넘으면 invalid_config로 거절한다. */
+private const val OLD_SERVER_MAX_GALLERIES = 500
+private const val OLD_SERVER_MAX_CONFIG_BYTES = 20_000
+/** 갤러리를 이만큼 넘게 골라 일부만 지우면 시작 창에 "전부 고르면 더 빨리 지워요"를 띄운다. */
+private const val SUGGEST_ALL_GALLERIES_FROM = 50
+
+private val ProxyJobConfig.galleryScopes: List<List<String>> get() = listOfNotNull(galleries, followUp?.galleries)
+
+// shortcut: 서버는 jsonb 크기(pg_column_size)로 재서 보내는 JSON 글자 바이트와 조금 다를 수 있다. 한도 근처에서 거절되면 여유를 둔다.
+private val ProxyJobConfig.jsonBytes: Int get() = toJson().toString().encodeToByteArray().size
+
+enum class ProxyGalleryHint { TooMany, SuggestAll }
+
+/** 시작 창의 갤러리 안내. 보내는 목록이 비면 전체라 안내가 없다. [TooMany]면 시작하지 않는다. */
+fun ProxyJobConfig.galleryHint(): ProxyGalleryHint? = when {
+    galleryScopes.any { it.size > PROXY_MAX_GALLERIES } || jsonBytes > PROXY_MAX_CONFIG_BYTES -> ProxyGalleryHint.TooMany
+    galleryScopes.any { it.size >= SUGGEST_ALL_GALLERIES_FROM } -> ProxyGalleryHint.SuggestAll
+    else -> null
+}
+
+/** 시작 거절 문구. 한도를 올리기 전 서버는 갤러리가 많으면 invalid_config만 보내 그때를 따로 알린다. */
+fun proxyStartErrorMessage(code: String, config: ProxyJobConfig): String =
+    if (code == "invalid_config" &&
+        (config.galleryScopes.any { it.size > OLD_SERVER_MAX_GALLERIES } || config.jsonBytes > OLD_SERVER_MAX_CONFIG_BYTES))
+        "갤러리를 너무 많이 골랐어요 · 전부 고르면 제한이 없어요"
+    else proxyCleanerErrorMessage(code)
+
 fun proxyCleanerErrorMessage(code: String): String = knownProxyCleanerErrorMessage(code)
     ?: if (code.startsWith("permission denied")) "초고속 삭제 서버가 아직 준비 중이에요. 잠시 후 다시 시도해 주세요."
     else "초고속 삭제 요청에 실패했어요. 잠시 후 다시 시도해 주세요."
@@ -304,7 +342,7 @@ fun proxyJobMessage(message: String, error: Boolean = false): String = when (val
     "작업 소유권이 변경되어 중단했습니다.", "사용자가 중단했습니다.", "사용자 취소",
     "서버 연결이 불안정해 작업을 잠시 멈췄습니다.", "작업 시간 한도를 초과했습니다.",
     "삭제 조건 또는 암호화된 계정 정보가 올바르지 않습니다.", "서버 오류로 중단되었습니다.",
-    "로그인에 실패했습니다. 아이디와 비밀번호를 확인해 주세요.",
+    PROXY_LOGIN_FAILED_MESSAGE,
     "서버 캡챠 설정 오류입니다.", "서버 캡챠 설정 오류입니다. 운영자에게 문의해 주세요.",
     "갤러리 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
     "삭제 응답을 확인하지 못했습니다.", "삭제 작업이 중단되었습니다.", "캡챠 재시도 한도를 초과했습니다.",

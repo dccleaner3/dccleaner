@@ -161,7 +161,8 @@ fun CaptchaKeyCard(
             OutlinedTextField(
                 value = twocaptchaKey,
                 onValueChange = {
-                    onTwocaptchaKeyChange(it)
+                    // 붙여 넣을 때 딸려 온 앞뒤 공백·줄바꿈은 키가 아니다.
+                    onTwocaptchaKeyChange(it.trim())
                     onTwocaptchaValidChange(null)
                 },
                 label = { Text("2Captcha API 키") },
@@ -188,7 +189,10 @@ fun CaptchaKeyCard(
                     if (twocaptchaKey.isNotBlank()) {
                         coroutine.launch {
                             onIsCheckingTwocaptchaChange(true)
-                            val success = onValidateTwocaptchaKey(twocaptchaKey)
+                            // 예전에 공백째 저장된 키도 고쳐 저장한다.
+                            val key = twocaptchaKey.trim()
+                            if (key != twocaptchaKey) onTwocaptchaKeyChange(key)
+                            val success = onValidateTwocaptchaKey(key)
                             onTwocaptchaValidChange(success)
                             onIsCheckingTwocaptchaChange(false)
 

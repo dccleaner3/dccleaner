@@ -18,6 +18,10 @@ actual object ResultFiles {
 
     private fun dropsOnFailedWrite(name: String) = name.startsWith("recap_") || name == GalleryRankingStore.FILE
     actual fun delete(name: String) { runCatching { localStorage.removeItem(KEY + name) } }
+    actual fun list(prefix: String): List<String> = runCatching {
+        (0 until localStorage.length).mapNotNull { localStorage.key(it) }.filter { it.startsWith(KEY + prefix) }.map { it.removePrefix(KEY) }.sorted()
+    }.getOrNull().orEmpty()
+
     actual fun deleteAll(prefix: String) {
         runCatching {
             (0 until localStorage.length).mapNotNull { localStorage.key(it) }.filter { it.startsWith(KEY + prefix) }.forEach(localStorage::removeItem)

@@ -6,7 +6,7 @@ faq:
   - q: "디시클리너는 무료인가요?"
     a: "네, 프로그램은 무료 오픈소스예요. 2Captcha 자동 해결을 쓰면 해당 서비스 비용은 별도로 들어요. 초고속 삭제는 선택형 유료 기능이에요."
   - q: "iPhone에서도 쓸 수 있나요?"
-    a: "네. iPhone은 앱 없이 사파리에서 무료로 써요([설치 방법](./iphone.html)). 설치가 어렵다면 [초고속 삭제(유료)](./help.html#ultra-iphone)를 신청하면 서버가 대신 지워 드려요."
+    a: "네. iPhone은 사파리에서 무료로 써요. 무료 앱 Userscripts에 디시클리너를 넣으면 돼요([설치 방법](./iphone.html)). 설치가 어렵다면 [초고속 삭제(유료)](./help.html#ultra-iphone)를 신청하면 서버가 대신 지워 드려요."
   - q: "로그인 정보는 안전한가요?"
     a: "아이디·비밀번호는 로그인할 때 디시인사이드로만 보내고, 로그인 정보 저장을 켜면 기기 보안 저장소에만 저장해요. 앱에서 초고속 삭제를 쓰면 별도 동의 후 AES-256으로 암호화해 보내고, 작업이 끝나면 바로 폐기해요. [소스 코드](https://github.com/dccleaner3/dccleaner)에서 직접 확인할 수 있어요."
   - q: "디시 탈퇴 전에 글·댓글을 전부 지울 수 있나요?"
@@ -24,11 +24,11 @@ faq:
 # 디시클리너 (디시 클리너)
 
 **디시클리너는 내 디시인사이드 게시글과 댓글을 원하는 것만 골라 한번에 지워요.** 디시 글 일괄삭제·댓글 일괄삭제, 갤로그 정리부터 탈퇴 전 갤로그 전체 삭제까지 한 앱으로 해요.
-모바일(Android)과 PC(Windows·macOS)에서 쓰는 무료 오픈소스 갤로그 클리너예요.
+모바일(Android·iOS)과 PC(Windows·macOS)에서 쓰는 무료 오픈소스 갤로그 클리너예요.
 
-[디시클리너 최신 버전 다운로드](https://github.com/dccleaner3/dccleaner/releases){: .cta} <span class="platforms">Android · Windows · macOS · 무료 · [소스 코드 공개](https://github.com/dccleaner3/dccleaner)</span>
+[디시클리너 최신 버전 다운로드](https://github.com/dccleaner3/dccleaner/releases){: .cta} <span class="platforms">Android · Windows · macOS · [iOS](./iphone.html) · 무료 · [소스 코드 공개](https://github.com/dccleaner3/dccleaner)</span>
 
-아이폰은 [사파리에서 바로 써요](./iphone.html). 설치나 실행이 막히면 [설치 도움말](./help.html#install)을 확인하세요.
+아이폰은 [사파리에 설치해 써요](./iphone.html). 설치나 실행이 막히면 [설치 도움말](./help.html#install)을 확인하세요.
 
 {% include demo-video.html name="delete" caption="조건을 고르고 시작하면 지운 개수가 올라가요" label="디시클리너 클리너 화면에서 게시글에 추천 수 조건을 넣고 삭제를 시작하자 지움·남김·못 지움 개수가 올라가는 예시 영상" %}
 
@@ -45,7 +45,7 @@ faq:
 - **댓글 필터**: 내 글에 단 댓글, 디시콘 댓글, 정한 단어나 패턴이 들어간 댓글만 고를 수 있어요.
 - **기간 조건**: 정한 일수보다 오래된 글과 댓글만 지워요.
 - **다시 시작하면 멈춘 곳부터**: 앱 종료나 네트워크 오류로 멈춰도 다시 시작하면 멈춘 곳부터 지워요. 고른 갤러리와 조건은 앱이 기억해요.
-- **백그라운드 실행**: Android에서는 화면을 꺼도 계속 지워요.
+- **백그라운드 실행**: Android에서는 화면을 꺼도 계속 지워요. PC는 앱을 켜 두면 되고, iPhone은 사파리를 켜 둬야 해요.
 - **캡챠**: 직접 풀거나 2Captcha로 자동 해결해요. 삭제 중에 키를 넣어도 바로 적용돼요. ([도움말](./help.html#captcha-auto-running))
 
 ### 초고속 삭제 (유료)

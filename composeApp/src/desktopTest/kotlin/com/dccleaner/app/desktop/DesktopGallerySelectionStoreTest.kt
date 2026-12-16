@@ -27,6 +27,17 @@ class DesktopGallerySelectionStoreTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun unreadableFileIsNotOverwritten() {
+        val root = Files.createTempDirectory("dccleaner-gallery-selection-bad").toFile()
+        try {
+            val file = File(root, "gallery_selection.properties")
+            val broken = "posting.other=c\nposting.bad=\\uZZZZ\n" // 깨진 유니코드 이스케이프는 Properties.load가 거절한다.
+            file.writeText(broken)
+            DesktopGallerySelectionStore(file).save("tester", "posting", listOf("a"))
+            assertEquals(broken, file.readText())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun oldTaskRecordsAreRemoved() {
         val root = Files.createTempDirectory("dccleaner-old-records").toFile()
         try {
@@ -34,8 +45,10 @@ class DesktopGallerySelectionStoreTest {
             File(root, "delete_task_queues/task_pages").mkdirs()
             File(root, "delete_task_queues/task.json").writeText("[]")
             File(root, "kept_posts.tsv").writeText("x")
+            File(root, "openai_key").writeText("sk-old")
             deleteOldTaskRecords(root)
             assertFalse(File(root, "delete_tasks.json").exists())
+            assertFalse(File(root, "openai_key").exists())
             assertFalse(File(root, "delete_task_queues").exists())
             assertEquals("x", File(root, "kept_posts.tsv").readText())
         } finally { root.deleteRecursively() }

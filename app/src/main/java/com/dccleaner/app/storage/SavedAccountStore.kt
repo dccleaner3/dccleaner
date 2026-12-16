@@ -3,6 +3,7 @@ package com.dccleaner.app.storage
 import android.content.Context
 import android.util.Log
 import com.dccleaner.app.model.SavedAccount
+import com.dccleaner.app.model.hasSameId
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
@@ -22,7 +23,7 @@ fun getSavedAccounts(context: Context): List<SavedAccount>? = try {
 @Synchronized
 fun addSavedAccount(context: Context, account: SavedAccount): List<SavedAccount>? {
     val accounts = getSavedAccounts(context)?.toMutableList() ?: return null
-    accounts.removeAll { it.id == account.id }
+    accounts.removeAll { it.hasSameId(account.id) }
     accounts.add(0, account)
     return accounts.takeIf { writeSavedAccounts(context, it) }
 }
@@ -30,7 +31,7 @@ fun addSavedAccount(context: Context, account: SavedAccount): List<SavedAccount>
 @Synchronized
 fun removeSavedAccount(context: Context, accountId: String): List<SavedAccount>? {
     val accounts = getSavedAccounts(context)?.toMutableList() ?: return null
-    accounts.removeAll { it.id == accountId }
+    accounts.removeAll { it.hasSameId(accountId) }
     return accounts.takeIf { writeSavedAccounts(context, it) }
 }
 

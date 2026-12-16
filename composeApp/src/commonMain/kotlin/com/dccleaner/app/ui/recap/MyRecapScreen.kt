@@ -105,7 +105,11 @@ import com.dccleaner.app.recap.kindLabel
 import com.dccleaner.app.recap.recapBreakText
 import com.dccleaner.app.recap.recapBusiestDayLine
 import com.dccleaner.app.recap.recapNumberRows
+import com.dccleaner.app.recap.recapActiveDaysPercent
 import com.dccleaner.app.recap.recapPeriodDays
+import com.dccleaner.app.recap.KeptRecap
+import com.dccleaner.app.recap.KeptRecaps
+import com.dccleaner.app.recap.RECAP_KEEP_MAX
 import com.dccleaner.app.recap.recapFillSeconds
 import com.dccleaner.app.recap.recapGuestbookLine
 import com.dccleaner.app.recap.recapImageLocks
@@ -170,6 +174,12 @@ internal val STORY_COLORS = listOf(
 fun clearMyRecap() = MyRecapRunner.clear()
 
 fun keepMyRecapOnlyFor(userId: String) = MyRecapRunner.keepOnlyFor(userId)
+
+/** 이 기기에 남겨 둔 리캡 수(로그아웃해도 남는다는 걸 알릴 때). 리캡 기간이 끝났으면 지우고 0. */
+fun keptMyRecapCount(): Int = KeptRecaps.all(recapToday()).size
+
+/** 앱을 켤 때: 리캡 기간이 끝났으면 남겨 둔 리캡을 지운다. */
+fun dropClosedKeptMyRecaps() = KeptRecaps.dropIfClosed(recapToday())
 
 fun setMyRecapFastBusy(busy: Boolean) = MyRecapRunner.setFastBusy(busy)
 
@@ -752,10 +762,12 @@ private fun storyCards(
         Spacer(Modifier.weight(1f))
         StoryBig("${n(r.total)}개", compact = compact)
         StoryLine("글 ${n(r.posts)}개 · 댓글 ${n(r.comments)}개")
+        // 숫자가 왜 큰지 바로 아래에(합친 계정).
+        if (r.accounts > 1) StoryNote("계정 ${r.accounts}개를 합쳤어요", Modifier.padding(top = 4.dp))
         Spacer(Modifier.weight(1f))
         // 쓴 날·연속은 다음 장 잔디에(같은 줄이 두 번 나오지 않게). 잔디가 없을 때만 여기.
         if (r.daily.isEmpty()) {
-            StoryNote("${n(r.activeDays)}일 활동 · ${n(recapPeriodDays(r))}일 중 ${(r.activeDays * 100.0 / recapPeriodDays(r)).roundToLong()}%")
+            StoryNote("${n(r.activeDays)}일 활동 · ${n(recapPeriodDays(r))}일 중 ${recapActiveDaysPercent(r)}%")
             if (r.longestStreak >= 2) StoryNote("가장 길게는 ${n(r.longestStreak)}일 연속")
         }
         recapGuestbookLine(r)?.let { StoryNote(it) }
@@ -768,7 +780,7 @@ private fun storyCards(
         // 낮은 카드 + 큰 글씨는 숫자 아래 줄 글자를 한 단계 줄인다(두 줄로 꺾이지 않아 아래 줄까지 카드 안에 들게, 잔디 폭은 그대로).
         val tight = compact && LocalDensity.current.fontScale > 1f
         StoryBig("${n(r.activeDays)}일", small = compact, compact = compact, modifier = Modifier.padding(top = if (compact) 8.dp else 0.dp))
-        val share = "${n(recapPeriodDays(r))}일 중 ${(r.activeDays * 100.0 / recapPeriodDays(r)).roundToLong()}%"
+        val share = "${n(recapPeriodDays(r))}일 중 ${recapActiveDaysPercent(r)}%"
         StoryLine((if (r.longestStreak >= 2) "$share · 최장 ${n(r.longestStreak)}일 연속" else share).keepWords(),
             if (tight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(if (compact) 8.dp else 20.dp))
@@ -1194,6 +1206,9 @@ private fun Summary(
                     color = uiColors.primary, textAlign = TextAlign.Center)
             }
 
+            // 다른 계정과 합치기(사용자 2026-12-16): 로그인해 다 만든 자세한 리캡에서만(빠른 리캡·읽는 중·로그인 없이 만든 것은 숨김).
+            if (filling == null && !done.guest && done.own.detailed && done.own.total > 0) MergeCard(uiColors, done, nickname)
+
             // 맨 아래 보조 동작은 갤창랭킹 "어떻게 셌나요?"처럼 회색 글자로(위 카드 버튼·고정 버튼보다 낮게). 누르면 한 번 묻는다.
             TextButton(onClick = start, modifier = Modifier.fillMaxWidth()) { Text("리캡 새로 만들기", color = uiColors.textSecondary) }
         }
@@ -1251,6 +1266,95 @@ private fun FillCard(uiColors: UiColors, state: MyRecapState.Loading, timer: Rec
             TextButton(onClick = { askStop = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("그만 읽기") }
         }
         stopWarning?.let { Text(it.keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.warningText) }
+    }
+}
+
+/**
+ * 다른 계정과 합치기(사용자 2026-12-16): "이 계정 리캡 남겨 두기"로 이 계정 리캡을 로그아웃해도 남기고, 다른 계정 리캡에서
+ * 남겨 둔 계정들을 "합쳐서 보기". 계정마다 "목록에서 빼기"(글을 지우는 앱이라 "지우기"는 내 글 삭제로 읽힌다).
+ */
+@Composable
+private fun MergeCard(uiColors: UiColors, done: MyRecapState.Done, nickname: String) {
+    var note by remember { mutableStateOf<ResultNote?>(null) }
+    var removing by remember { mutableStateOf<KeptRecap?>(null) }
+    var replacing by remember { mutableStateOf(false) }
+    val keep = {
+        note = if (MyRecapRunner.keepThis(nickname)) null
+            else if (done.others.size >= RECAP_KEEP_MAX) ResultNote("${RECAP_KEEP_MAX}개까지 남길 수 있어요. 안 쓰는 리캡을 지워 주세요", failed = true)
+            else ResultNote("남기지 못했어요. 다시 시도해 주세요", failed = true)
+    }
+    RecapCard(uiColors) {
+        Text("다른 계정과 합치기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        // 방금 한 일(지움·못 남김)의 안내는 제목 바로 아래, 설명 자리에(아래에 두면 칸이 길어지고 눈에 덜 띈다).
+        // 남겨 둔 숫자(지금과 다를 때)는 안내가 있어도 늘 보인다.
+        val stale = done.keptCopy?.takeIf { done.keptStale }?.let { "남겨 둔 것: ${recapCounts(it)}" to uiColors.textSecondary }
+        val hint = ("남겨 두면 다른 계정 리캡과 한\u00A0장으로 합쳐 볼 수 있어요" to uiColors.textSecondary).takeIf { !done.kept && done.others.isEmpty() }
+        listOfNotNull(note?.let { it.text to it.color(uiColors) }, stale ?: hint.takeIf { note == null }).forEach { (text, color) ->
+            Text(text.keepWords(), style = MaterialTheme.typography.bodyMedium, color = color, modifier = Modifier.padding(top = 4.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        MergeRow("지금 계정", listOfNotNull(recapCounts(done.own),
+            "남겨\u00A0둠".takeIf { done.kept && !done.keptStale }).joinToString(" · "), uiColors,
+            onRemove = if (done.kept) ({ removing = KeptRecap(done.userId, "지금 계정", done.own) }) else null)
+        done.others.forEach { other ->
+            HorizontalDivider(color = uiColors.outline)
+            MergeRow(other.nickname.ifBlank { "이름 없는 계정" }, recapCounts(other.recap), uiColors, onRemove = { removing = other })
+        }
+        Spacer(Modifier.height(12.dp))
+        // 합칠 계정이 있으면 합쳐 보기가 먼저(남기기가 위에 있으면 "먼저 눌러야 하나?"로 읽힌다).
+        if (done.others.isNotEmpty()) {
+            if (done.merged.isNotEmpty()) OutlinedButton(onClick = { MyRecapRunner.showMerged(false) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(12.dp)) { Text("이 계정만 보기") }
+            else Button(onClick = { MyRecapRunner.showMerged(true) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary), shape = RoundedCornerShape(12.dp)) {
+                Text("계정 ${done.others.size + 1}개 합쳐서 보기")
+            }
+        }
+        when {
+            !done.kept || done.keptStale -> {
+                if (done.others.isNotEmpty()) Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { if (done.keptStale) replacing = true else keep() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
+                    // 다시 만들어 숫자가 달라졌으면 직접 바꿔 남긴다(글을 지운 뒤 다시 만들면 줄어든 숫자라 저절로 덮지 않는다).
+                    Text(when {
+                        done.keptStale -> "지금 숫자로 바꿔 남기기"
+                        done.others.isNotEmpty() -> "이 계정도 남겨 두기"
+                        else -> "이 계정 리캡 남겨 두기"
+                    })
+                }
+            }
+            done.others.isEmpty() -> Text("다른 계정으로 로그인해 리캡을 만들면 합칠 수 있어요".keepWords(),
+                style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+        }
+    }
+    // 남겨 둔 숫자는 되돌릴 수 없으니 바꾸기 전에 한 번 묻는다(글을 지운 뒤 다시 만든 줄어든 숫자일 수 있다).
+    if (replacing) done.keptCopy?.let { old ->
+        ConfirmDialog(uiColors, "남겨 둔 리캡을 바꿀까요?",
+            "남겨 둔 ${recapCounts(old)}가 ${recapCounts(done.own)}로 바뀌어요",
+            confirm = "바꾸기", dismiss = "취소", onDismiss = { replacing = false }, onConfirm = { replacing = false; keep() })
+    }
+    removing?.let { target ->
+        val mine = target.userId.equals(done.userId, ignoreCase = true)
+        ConfirmDialog(uiColors, if (mine) "이 계정 리캡을 목록에서 뺄까요?" else "${target.nickname.ifBlank { "이 계정" }} 리캡을 목록에서 뺄까요?",
+            if (mine) "이 계정 리캡은 그대로 보이고, 로그아웃하면 지워져요" else "다시 합치려면 그 계정으로 로그인해 리캡을 다시 만들어야 해요",
+            confirm = "빼기", dismiss = "취소", onDismiss = { removing = null }, onConfirm = {
+                removing = null
+                MyRecapRunner.unkeep(target.userId)
+                note = ResultNote(if (mine) "이 계정 리캡을 목록에서 뺐어요" else "${target.nickname.ifBlank { "그 계정" }} 리캡을 목록에서 뺐어요")
+            })
+    }
+}
+
+private fun recapCounts(r: MyRecap) = "글 ${n(r.posts)}개 · 댓글 ${n(r.comments)}개"
+
+/** 계정 한 줄: 이름 · 글·댓글 수, 뺄 수 있으면 "목록에서 빼기". */
+@Composable
+private fun MergeRow(label: String, detail: String, uiColors: UiColors, onRemove: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail.keepWords(), style = MaterialTheme.typography.bodySmall.tabularNums, color = uiColors.textSecondary)
+        }
+        if (onRemove != null) TextButton(onClick = onRemove, modifier = Modifier.heightIn(min = 48.dp)) { Text("목록에서 빼기", color = uiColors.primary) }
     }
 }
 

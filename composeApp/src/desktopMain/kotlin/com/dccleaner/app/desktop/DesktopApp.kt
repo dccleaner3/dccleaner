@@ -62,6 +62,7 @@ import com.dccleaner.app.runtime.storedCommentCheckpoint
 import com.dccleaner.app.ui.screen.desktopCommentMonitorStorage
 import com.dccleaner.app.ui.screen.loadSavedCommentMonitor
 import com.dccleaner.app.network.CleanerLogSink
+import com.dccleaner.app.network.LOGIN_UNREACHABLE_MESSAGE
 import com.dccleaner.app.network.GalleryKinds
 import com.dccleaner.app.ui.screen.CommentDccons
 import com.dccleaner.app.network.GuestbookUserListFetcher
@@ -93,6 +94,7 @@ import com.dccleaner.app.runtime.GuestbookDrafts
 import com.dccleaner.app.runtime.KeepGuestbookDraft
 import com.dccleaner.app.runtime.clearsUsersAfterSend
 import com.dccleaner.app.runtime.guestbookResultNotice
+import com.dccleaner.app.storage.GuestbookSentRecorder
 import com.dccleaner.app.storage.GuestbookSentUserCache
 import com.dccleaner.app.runtime.validateDeletionRegex
 import com.dccleaner.app.update.ReleaseVersionChecker
@@ -103,7 +105,7 @@ import com.dccleaner.app.ui.userposts.clearUserPostSearch
 import com.dccleaner.app.ui.screen.DccleanerScreenActions
 import com.dccleaner.app.ui.screen.DccleanerScreenContent
 import com.dccleaner.app.ui.screen.DccleanerScreenState
-import com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult
+import com.dccleaner.app.ui.guestbook.filterUnsentUsers
 import com.dccleaner.app.ui.proxy.ProxyCleanerController
 import com.dccleaner.app.ui.proxy.CHARGE_REMINDER_DELAY_MILLIS
 import com.dccleaner.app.ui.proxy.CHARGE_REMINDER_MESSAGE
@@ -115,7 +117,6 @@ import com.dccleaner.app.ui.theme.DccleanerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -145,6 +146,7 @@ fun DesktopDccleanerApp(
     val credentialStore = remember {
         if (credentialStorageSupported()) runCatching { DesktopCredentialStore() }.getOrNull() else null
     }
+    LaunchedEffect(credentialStore) { credentialStore?.let { withContext(Dispatchers.IO) { deleteOldOpenAiKey(it) } } }
     val proxyStorage = remember { DesktopProxyCleanerStorage(credentialStore) }
     val proxyBackend = remember(proxyStorage) { SupabaseProxyCleanerBackend(proxyStorage) }
     val proxyCleaner = remember(proxyBackend) { ProxyCleanerController(proxyBackend, proxyStorage) }
@@ -154,6 +156,7 @@ fun DesktopDccleanerApp(
         GalleryKinds.storeFile = File(DesktopPaths.appDataDir, "gallery_kinds.tsv")
         // 리캡·갤창랭킹·반고닉 결과와 방명록 초안(PRIVACY.md).
         com.dccleaner.app.runtime.ResultFiles.dir = File(DesktopPaths.appDataDir, "results")
+        com.dccleaner.app.ui.recap.dropClosedKeptMyRecaps()
         KeptPosts.storeFile = File(DesktopPaths.appDataDir, "kept_posts.tsv")
         // 갤로그 막힘(남은 시각·예전 속도로 돌아감)을 앱을 다시 켜도 지킨다.
         GallogWork.storeFile = File(DesktopPaths.appDataDir, "gallog_block.txt")
@@ -771,21 +774,14 @@ fun DesktopDccleanerApp(
     }
 
     // 켤 때 한 번, 그 뒤엔 창으로 돌아올 때 1시간이 지났으면 다시(켜 둔 채 쓰는 PC도 새 버전을 알게).
-    var lastVersionCheckAt by remember { mutableStateOf<Long?>(null) }
+    // 확인은 화면 범위에서 돌려 확인 중에 포커스가 바뀌어도 끊기지 않게 한다.
+    var versionCheckStarted by remember { mutableStateOf(false) }
+    val versionScope = rememberCoroutineScope()
+    val versionRecheck = remember { com.dccleaner.app.update.ReleaseRecheck(versionScope) }
     LaunchedEffect(windowInfo.isWindowFocused) {
-        if (lastVersionCheckAt != null && !windowInfo.isWindowFocused) return@LaunchedEffect
-        if (isCheckingVersion || !ReleaseVersionChecker.shouldRecheck(lastVersionCheckAt, System.currentTimeMillis())) return@LaunchedEffect
-        lastVersionCheckAt = System.currentTimeMillis()
-        isCheckingVersion = true
-        try {
-            // 다시 확인이 실패하면 앞서 안 값을 그대로 둔다(처음 실패는 지금처럼 모름).
-            ReleaseVersionChecker.fetchLatestVersion()?.let { latestVersion = it }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        } finally {
-            isCheckingVersion = false
-        }
+        if (versionCheckStarted && !windowInfo.isWindowFocused) return@LaunchedEffect
+        versionCheckStarted = true
+        versionRecheck.request({ isCheckingVersion = it }) { latestVersion = it }
     }
     LaunchedEffect(serviceErrorMessage) {
         serviceErrorMessage?.let {
@@ -956,7 +952,9 @@ fun DesktopDccleanerApp(
             showErrorDialog = true
             return
         }
-        val types = if (deleteBoth) listOf("comment", "posting") else listOf(deleteType)
+        // 글+댓글인데 한쪽에 쓴 게 없으면 그 종류는 빼고 시작한다(막지 않는다).
+        val types = DeleteTaskStartValidator.typesToDelete(
+            if (deleteBoth) listOf("comment", "posting") else listOf(deleteType), ::gallListOf, loginInfo)
         for (type in types) {
             val selection = settingsOf(type).selection
             if (selection.isEmpty()) {
@@ -1035,7 +1033,8 @@ fun DesktopDccleanerApp(
                     isLoggingIn = true
                     val success = cleaner.login(id, pw, mobile = developerMode)
                     if (!success) {
-                        errorMessage = "로그인에 실패했어요.\n아이디와 비밀번호를 확인해 주세요.\n디시인사이드 2단계 인증이 켜져 있으면 끄고 다시 시도해 주세요."
+                        errorMessage = if (cleaner.lastLoginUnreachable) LOGIN_UNREACHABLE_MESSAGE
+                            else "로그인에 실패했어요.\n아이디와 비밀번호를 확인해 주세요.\n디시인사이드 2단계 인증이 켜져 있으면 끄고 다시 시도해 주세요."
                         showErrorDialog = true
                         isLoggingIn = false
                         return@launch
@@ -1260,8 +1259,11 @@ fun DesktopDccleanerApp(
                 coroutine.launch startDeletion@{
                     deletionSessionCheckJob = null
                     isCheckingDeletionSession = false
-                    val firstType = if (!deleteBoth) deleteType else if (commentFirst) "comment" else "posting"
-                    val types = if (deleteBoth) listOf(firstType, if (firstType == "posting") "comment" else "posting") else listOf(firstType)
+                    val preferredFirst = if (!deleteBoth) deleteType else if (commentFirst) "comment" else "posting"
+                    val types = DeleteTaskStartValidator.typesToDelete(
+                        if (deleteBoth) listOf(preferredFirst, if (preferredFirst == "posting") "comment" else "posting") else listOf(preferredFirst),
+                        ::gallListOf, loginInfo)
+                    val firstType = types.first()
                     if (types.any { !DeleteTaskStartValidator.hasCompleteGalleryMap(settingsOf(it).selection, gallListOf(it)) }) {
                         errorMessage = "갤러리 목록을 불러온 뒤 다시 시도해 주세요."
                         showErrorDialog = true
@@ -1331,8 +1333,9 @@ fun DesktopDccleanerApp(
             onAnswerRestricted = { gallery, delete ->
                 // 작업이 끝난 뒤의 삭제는 저장해 둔 글 번호만 지우는 새 작업으로 처리한다.
                 val targets = restrictedPending.filter { gallery == RESTRICTED_ALL_GALLERIES || it.key == gallery }
-                controller.answerRestricted(gallery, delete)
-                if (delete && !controller.isDeleting.value && targets.isNotEmpty()) {
+                // 다른 계정의 질문이었으면 버려지고 false: 저장분 작업을 시작하지 않는다.
+                val answered = controller.answerRestricted(gallery, delete)
+                if (answered && delete && !controller.isDeleting.value && targets.isNotEmpty()) {
                     runningPhases = emptyList()
                     showDeleteProgressDialog = true
                     deleteLog = emptyList()
@@ -1379,9 +1382,7 @@ fun DesktopDccleanerApp(
             onGuestbookSuccessCountChange = { guestbookSuccessCount = it },
             onGuestbookFailCountChange = { guestbookFailCount = it },
             onFilterGuestbookCachedUsers = { userIds ->
-                val cachedUserIds = guestbookSentUserCache.loadUserIds(cleaner.getUserId())
-                val userIdsToSend = userIds.filterNot(cachedUserIds::contains)
-                GuestbookCacheFilterResult(userIdsToSend = userIdsToSend, skippedCount = userIds.size - userIdsToSend.size)
+                filterUnsentUsers(userIds, guestbookSentUserCache.loadUserIds(cleaner.getUserId()))
             },
             onClearGuestbookCachedUsers = {
                 guestbookSentUserCache.clear(cleaner.getUserId()).also { cleared ->
@@ -1395,17 +1396,15 @@ fun DesktopDccleanerApp(
                 coroutine.launch {
                     // 디시가 성공이라고 답한 사람만 이 계정의 보낸 기록에 바로 적는다(앱이 꺼져도 남게).
                     val senderId = cleaner.getUserId()
+                    // 적지 못한 사람은 남겨 두었다가 다음 성공 때·끝날 때 다시 적는다(안드로이드·웹과 같다).
+                    val sentRecorder = GuestbookSentRecorder(guestbookSentUserCache, senderId)
                     try {
                         guestbookIsSending = true
                         val result = GuestbookExecutionRunner.run(
                             userIds = ids,
                             message = message,
                             send = cleaner::writeGuestbook,
-                            onResult = { userId, success ->
-                                if (success && senderId.isNotBlank()) {
-                                    withContext(NonCancellable) { guestbookSentUserCache.append(senderId, listOf(userId)) }
-                                }
-                            },
+                            onResult = sentRecorder::record,
                             // 보내는 중 로그아웃·계정이 바뀌면 멈춘다(다른 계정 이름으로 보내거나 기록이 어긋나지 않게).
                             shouldStop = { guestbookStopRequested.get() || cleaner.getUserId() != senderId }
                         ) { progress ->
@@ -1433,6 +1432,7 @@ fun DesktopDccleanerApp(
                     } catch (error: CancellationException) {
                         throw error
                     } finally {
+                        sentRecorder.flush()
                         guestbookIsSending = false
                     }
                 }

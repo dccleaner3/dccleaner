@@ -96,4 +96,21 @@ class DeleteTaskStartValidatorTest {
         assertEquals(listOf("a"), DeleteTaskStartValidator.selectionToSave(listOf("a"), list))
         assertEquals(emptyList(), DeleteTaskStartValidator.selectionToSave(emptyList(), list))
     }
+
+    /** 글+댓글에서 한쪽에 쓴 게 없으면(목록이 비고 내 정보도 0개) 그 종류를 빼고 시작한다. 모르면 빼지 않는다. */
+    @Test
+    fun bothKindsDropTheKindWithNothingWritten() {
+        val lists = mapOf("posting" to mapOf("a" to "A갤"), "comment" to emptyMap<String, String>())
+        val noComments = UserInfo("닉", "12", "0")
+        val both = listOf("comment", "posting")
+        assertEquals(listOf("posting"), DeleteTaskStartValidator.typesToDelete(both, lists::getValue, noComments))
+        // 댓글 수가 0이 아니면 목록을 못 받은 것일 수 있다: 빼지 않는다.
+        assertEquals(both, DeleteTaskStartValidator.typesToDelete(both, lists::getValue, UserInfo("닉", "12", "3")))
+        // 수를 모르면(못 읽음) 빼지 않는다.
+        assertEquals(both, DeleteTaskStartValidator.typesToDelete(both, lists::getValue, UserInfo("", "0", "0")))
+        assertEquals(both, DeleteTaskStartValidator.typesToDelete(both, lists::getValue, null))
+        // 하나만 고른 작업은 그대로, 둘 다 비면 그대로(고르라는 안내).
+        assertEquals(listOf("comment"), DeleteTaskStartValidator.typesToDelete(listOf("comment"), lists::getValue, noComments))
+        assertEquals(both, DeleteTaskStartValidator.typesToDelete(both, { emptyMap() }, UserInfo("닉", "0", "0")))
+    }
 }

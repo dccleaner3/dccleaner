@@ -18,8 +18,10 @@ import kotlinx.datetime.LocalDate
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
-/** 파일에서 되살린 리캡: 숫자와 많이 쓴 디시콘 그림(주소 → 파일). */
-internal data class SavedRecap(val userId: String, val recap: MyRecap, val dcconImages: Map<String, ByteArray>)
+/** 파일에서 되살린 리캡: 숫자와 많이 쓴 디시콘 그림(주소 → 파일), 이 기기에 남겨 둔 다른 계정 리캡과 합쳐 보고 있었는지. */
+internal data class SavedRecap(
+    val userId: String, val recap: MyRecap, val dcconImages: Map<String, ByteArray>, val merged: Boolean = false
+)
 
 private const val RECAP_FILE_VERSION = 1
 
@@ -35,10 +37,10 @@ internal object MyRecapStore {
     private val GUEST = ResultFiles.forAccount("recap", "-guest")
 
     /** [recap]의 [MyRecap.owner]가 있으면(로그인 없이 만든 것) 손님 파일로, 아니면 계정 파일로. */
-    fun save(userId: String, recap: MyRecap, images: Map<String, ByteArray>) {
+    fun save(userId: String, recap: MyRecap, images: Map<String, ByteArray>, merged: Boolean = false) {
         // 글자로 바꾸다 실패해도(메모리 부족 등) 다 만든 리캡은 화면에 그대로 둔다(파일만 건너뜀).
         if (userId.isNotBlank()) runCatching {
-            ResultFiles.write(if (recap.owner != null) GUEST else ResultFiles.forAccount("recap", userId), encodeRecap(userId, recap, images))
+            ResultFiles.write(if (recap.owner != null) GUEST else ResultFiles.forAccount("recap", userId), encodeRecap(userId, recap, images, merged))
         }
     }
 
@@ -69,8 +71,13 @@ internal object MyRecapStore {
 }
 
 @OptIn(ExperimentalEncodingApi::class)
-internal fun encodeRecap(userId: String, r: MyRecap, images: Map<String, ByteArray>): String = JsonObject(mapOf(
+internal fun encodeRecap(userId: String, r: MyRecap, images: Map<String, ByteArray>, merged: Boolean = false): String =
+    recapJson(userId, r, images, merged).toString()
+
+@OptIn(ExperimentalEncodingApi::class)
+internal fun recapJson(userId: String, r: MyRecap, images: Map<String, ByteArray>, merged: Boolean): JsonObject = JsonObject(mapOf(
     "v" to num(RECAP_FILE_VERSION),
+    "merged" to JsonPrimitive(merged),
     "user" to str(userId),
     "images" to JsonObject(images.mapValues { str(Base64.Default.encode(it.value)) }),
     "from" to str(r.from), "to" to str(r.to),
@@ -95,7 +102,7 @@ internal fun encodeRecap(userId: String, r: MyRecap, images: Map<String, ByteArr
     "busiestDayGallery" to (r.busiestDayGallery?.let(::galleryJson) ?: JsonNull),
     "daily" to JsonObject(r.daily.entries.associate { it.key.toString() to num(it.value) }),
     "owner" to str(r.owner)
-)).toString()
+))
 
 /** 파일 글자 → 리캡. 판이 다르거나 하나라도 못 읽으면 null(깨진 파일). */
 @OptIn(ExperimentalEncodingApi::class)
@@ -129,7 +136,8 @@ internal fun decodeRecap(text: String): SavedRecap? = runCatching {
         daily = o.getValue("daily").jsonObject.entries.associate { LocalDate.parse(it.key) to it.value.jsonPrimitive.int },
         owner = o.str("owner")
     )
-    SavedRecap(o.str("user")!!, recap, images)
+    // 남겨 둔 다른 계정과 합쳐 보고 있었는지(예전 파일엔 칸이 없다).
+    SavedRecap(o.str("user")!!, recap, images, o.obj("merged")?.jsonPrimitive?.boolean == true)
 }.onFailure { if (it.isOutOfMemory()) throw it }.getOrNull()
 
 private fun str(value: Any?): JsonElement = value?.let { JsonPrimitive(it.toString()) } ?: JsonNull

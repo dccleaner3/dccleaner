@@ -41,6 +41,28 @@ class DesktopCredentialStoreTest {
     }
 
     @Test
+    fun sameIdIgnoresCaseAndSurroundingSpaces() {
+        val backend = FakeBackend()
+        val store = DesktopCredentialStore(backend)
+        store.addAccount(SavedAccount(" Tester ", "old"))
+        store.addAccount(SavedAccount("other", "pw"))
+        store.addAccount(SavedAccount("tester", "new"))
+        assertEquals(listOf("tester" to "new", "other" to "pw"), store.getAccounts().map { it.id to it.password })
+        assertEquals(listOf("other"), store.removeAccount("TESTER").map { it.id })
+    }
+
+    @Test
+    fun oldOpenAiKeyIsDeletedOnlyOutsideMacAndOnlyThatEntry() {
+        val backend = FakeBackend()
+        backend.values["openai-api-key"] = "sk-old"
+        backend.values["2captcha-key"] = "keep"
+        deleteOldOpenAiKey(DesktopCredentialStore(backend), mac = true)
+        assertEquals("sk-old", backend.values["openai-api-key"]) // 맥은 키체인 허락 창이 뜰 수 있어 건드리지 않는다.
+        deleteOldOpenAiKey(DesktopCredentialStore(backend), mac = false)
+        assertEquals(mapOf("2captcha-key" to "keep"), backend.values.toMap())
+    }
+
+    @Test
     fun readFailureNeverOverwritesExistingAccounts() {
         val backend = FakeBackend()
         val store = DesktopCredentialStore(backend)

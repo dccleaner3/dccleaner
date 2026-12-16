@@ -9,6 +9,7 @@ import com.dccleaner.app.model.DeleteResult
 import com.dccleaner.app.model.DeleteTaskProgress
 import com.dccleaner.app.model.PostDetails
 import com.dccleaner.app.model.PostListResult
+import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
 import com.dccleaner.app.model.RESTRICTED_JOB_NAME
 import com.dccleaner.app.model.RETRY_FAILED_GALLERY
 import com.dccleaner.app.model.isNumbersOnlyJob
@@ -348,11 +349,11 @@ class DeleteResultFlowTest {
             c2.startPosting()
             awaitFinished(c2)
             assertFalse(c2.isCompleted.value)
-            assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, c2.stopReason.value)
+            assertEquals(LOGIN_LOST_STOP_MESSAGE, c2.stopReason.value)
         } finally { c2.close() }
     }
 
-    /** 추천 수를 보려고 글을 열지 못하면 남기되(지우지 않음) 실패로 세어 연달아 3번이면 멈춘다. 한 번은 남김으로 넘기고 계속한다. */
+    /** 추천 수를 보려고 글을 열지 못하면 지우지 않고 못 지움으로 세어 연달아 3번이면 멈춘다. 한 번은 못 지움으로 넘기고 계속한다. */
     @Test fun unreadableDetailsCountAsFailuresNotAsDeletions() = runBlocking {
         val once = FakeDc(listOf(Item("1", details = null), Item("2")))
         val c1 = controllerFor(once)
@@ -361,6 +362,7 @@ class DeleteResultFlowTest {
             awaitFinished(c1)
             assertTrue(c1.isCompleted.value)
             assertEquals(listOf("2" to "posting"), once.deletes)
+            assertEquals(listOf("1"), c1.runResult.value?.failures?.postNumbers)
         } finally { c1.close() }
         val broken = FakeDc(listOf("1", "2", "3", "4").map { Item(it, details = null) })
         val c2 = controllerFor(broken)
@@ -430,6 +432,44 @@ class DeleteResultFlowTest {
             second.restoreRestricted(assertNotNull(decodeRestrictedSnapshot(stored)))
             assertEquals(listOf("6"), second.restrictedPending.value.flatMap { it.postNumbers })
         } finally { second.close() }
+    }
+
+    /**
+     * 다른 계정으로 로그인한 뒤에는 앞 계정의 질문을 되살리지 않고, 답해도 저장분(앞 계정의 갤로그 번호)을 지우지 않는다.
+     * 되살린 뒤 다른 아이디로 다시 로그인한 경우(세션 만료 뒤)도 같다.
+     */
+    @Test fun restrictedQuestionsOfAnotherAccountAreDropped() = runBlocking {
+        val fake = FakeDc(listOf(Item("6", restricted = true)))
+        val first = controllerFor(fake)
+        val stored: String
+        try {
+            first.startPosting(minRecommend = -1)
+            awaitFinished(first)
+            stored = encodeRestrictedSnapshot(first.restrictedSnapshot.value)
+        } finally { first.close() }
+        val sentBefore = fake.deletes.size
+        val other = object : CleanerPort by fake { override fun getUserId() = "someone-else" }
+        // 다른 계정으로 로그인한 채 되살림
+        DccleanerTaskController(timing = DccleanerExecutionTiming.Immediate).also { it.setCleaner(other) }.let { c ->
+            try {
+                c.restoreRestricted(assertNotNull(decodeRestrictedSnapshot(stored)))
+                assertTrue(c.restrictedPending.value.isEmpty())
+                assertFalse(c.answerRestricted("g", true))
+                assertFalse(c.startDeletion(listOf("g"), "posting", mapOf("g" to "갤"), deleteQuestionPosts = true,
+                    recordGuestbookLog = false, restrictedPostNumbers = listOf("6")))
+            } finally { c.close() }
+        }
+        // 같은 계정으로 되살린 뒤 다른 아이디로 다시 로그인
+        controllerFor(fake).let { c ->
+            try {
+                c.restoreRestricted(assertNotNull(decodeRestrictedSnapshot(stored)))
+                assertEquals(listOf("6"), c.restrictedPending.value.flatMap { it.postNumbers })
+                c.setCleaner(other)
+                assertTrue(c.restrictedPending.value.isEmpty())
+                assertFalse(c.answerRestricted(RESTRICTED_ALL_GALLERIES, true))
+            } finally { c.close() }
+        }
+        assertEquals(sentBefore, fake.deletes.size, "다른 계정으로 저장분을 지움: ${fake.deletes}")
     }
 
     @Test fun numbersOnlyJobsAreRecognizedByTheirProgressName() {

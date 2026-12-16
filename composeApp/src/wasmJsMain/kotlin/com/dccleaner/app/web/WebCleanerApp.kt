@@ -640,7 +640,9 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
             showErrorDialog = true
             return
         }
-        val types = if (deleteBoth) listOf("comment", "posting") else listOf(deleteType)
+        // 글+댓글인데 한쪽에 쓴 게 없으면 그 종류는 빼고 시작한다(막지 않는다).
+        val types = DeleteTaskStartValidator.typesToDelete(
+            if (deleteBoth) listOf("comment", "posting") else listOf(deleteType), ::gallListOf, loginInfo)
         for (type in types) {
             val selection = settingsOf(type).selection
             if (selection.isEmpty()) {
@@ -890,8 +892,10 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
                             showDeleteConfirmDialog = false
                             deletionSessionCheckJob = null
                             isCheckingDeletionSession = false
-                            val firstType = if (!deleteBoth) deleteType else if (commentFirst) "comment" else "posting"
-                            val types = if (deleteBoth) listOf(firstType, otherTypeOf(firstType)) else listOf(firstType)
+                            val preferredFirst = if (!deleteBoth) deleteType else if (commentFirst) "comment" else "posting"
+                            val types = DeleteTaskStartValidator.typesToDelete(
+                                if (deleteBoth) listOf(preferredFirst, otherTypeOf(preferredFirst)) else listOf(preferredFirst), ::gallListOf, loginInfo)
+                            val firstType = types.first()
                             if (types.any { !DeleteTaskStartValidator.hasCompleteGalleryMap(settingsOf(it).selection, gallListOf(it)) }) {
                                 errorMessage = "갤러리 목록을 불러온 뒤 다시 시도해 주세요."
                                 showErrorDialog = true
@@ -971,7 +975,8 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
                             val starts = delete && !controller.isDeleting.value && targets.isNotEmpty()
                             // 다른 탭이 지우는 중이면 답하지 않고 질문을 남긴다(나중에 다시 답할 수 있게).
                             if (starts && blockedByOtherTab()) return@answer
-                            controller.answerRestricted(gallery, delete)
+                            // 다른 계정의 질문이었으면 버려지고 false: 저장분 작업을 시작하지 않는다.
+                            if (!controller.answerRestricted(gallery, delete)) return@answer
                             if (starts) {
                                 runningPhases = emptyList()
                                 showDeleteProgressDialog = true

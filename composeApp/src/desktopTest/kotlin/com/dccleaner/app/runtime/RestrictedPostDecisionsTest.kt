@@ -52,14 +52,14 @@ class RestrictedPostDecisionsTest {
     @Test
     fun sameTaskKeepsAnswersAndUndoneDeletesAreAskedAgain() {
         val d = RestrictedPostDecisions()
-        d.claim("job1", keep = false)
+        d.claim("job1", keep = false, "me")
         d.record("a", "에이", "1")
         d.answer("a", delete = true)
-        d.claim("job1", keep = false) // 같은 작업 이어하기
+        d.claim("job1", keep = false, "me") // 같은 작업 이어하기
         assertTrue(d.allows("a"))
         d.reopenUndone() // 끝났는데 못 지움 → 다시 묻는다
         assertEquals(listOf("a"), d.pending.value.map { it.key })
-        d.claim("job2", keep = false) // 다른 작업
+        d.claim("job2", keep = false, "me") // 다른 작업
         assertTrue(d.pending.value.isEmpty())
         assertFalse(d.allows("a"))
     }
@@ -67,9 +67,9 @@ class RestrictedPostDecisionsTest {
     @Test
     fun restoreBringsBackSavedQuestionsOnlyWhenEmpty() {
         val d = RestrictedPostDecisions()
-        d.restore(RestrictedSnapshot(galleries = listOf(RestrictedGallery("a", "에이", listOf("1", "2")))))
+        d.restore(RestrictedSnapshot(galleries = listOf(RestrictedGallery("a", "에이", listOf("1", "2"))), loginId = "me"))
         assertEquals(listOf("1", "2"), d.pending.value.single().postNumbers)
-        d.restore(RestrictedSnapshot(galleries = listOf(RestrictedGallery("b", "비", listOf("3")))))
+        d.restore(RestrictedSnapshot(galleries = listOf(RestrictedGallery("b", "비", listOf("3"))), loginId = "me"))
         assertEquals(listOf("a"), d.pending.value.map { it.key })
     }
 
@@ -77,7 +77,7 @@ class RestrictedPostDecisionsTest {
     @Test
     fun savedSnapshotSurvivesResumeOfTheSameTask() {
         val before = RestrictedPostDecisions()
-        before.claim("job1", keep = false)
+        before.claim("job1", keep = false, "me")
         before.record("a", "에이", "1")
         before.record("b", "비", "2")
         before.answer("b", delete = true)
@@ -85,13 +85,13 @@ class RestrictedPostDecisionsTest {
 
         val after = RestrictedPostDecisions()
         after.restore(decodeRestrictedSnapshot(stored)!!)
-        after.claim("job1", keep = false) // 같은 작업 이어하기
+        after.claim("job1", keep = false, "me") // 같은 작업 이어하기
         assertEquals(listOf("a"), after.pending.value.map { it.key })
         assertTrue(after.allows("b"))
         assertEquals(listOf("2"), after.takeRetries())
 
         // 다른 작업을 시작하면 예전처럼 비운다.
-        after.claim("job2", keep = false)
+        after.claim("job2", keep = false, "me")
         assertTrue(after.pending.value.isEmpty())
         assertFalse(after.allows("b"))
     }
@@ -109,12 +109,32 @@ class RestrictedPostDecisionsTest {
     @Test
     fun nextPhaseKeepsAnswersAcrossItsOwnResume() {
         val d = RestrictedPostDecisions()
-        d.claim("phase1", keep = false)
+        d.claim("phase1", keep = false, "me")
         d.record("a", "에이", "1")
         d.answer("a", delete = true)
-        d.claim("phase2", keep = true) // 다음 단계로 넘어감
-        d.claim("phase2", keep = false) // 다음 단계 이어하기
+        d.claim("phase2", keep = true, "me") // 다음 단계로 넘어감
+        d.claim("phase2", keep = false, "me") // 다음 단계 이어하기
         assertTrue(d.allows("a"))
         assertEquals(listOf("1"), d.takeRetries())
+    }
+
+    /** 질문에는 계정이 붙는다. 계정 없는 예전 저장분은 되살리지 않고, 다른 계정의 작업이 시작되면 이어 쓰는 작업이어도 비운다. */
+    @Test
+    fun questionsBelongToTheAccountTheyCameFrom() {
+        val legacy = RestrictedPostDecisions()
+        legacy.restore(RestrictedSnapshot(galleries = listOf(RestrictedGallery("a", "에이", listOf("1")))))
+        assertTrue(legacy.pending.value.isEmpty())
+
+        val d = RestrictedPostDecisions()
+        d.claim("job1", keep = false, "alice")
+        d.record("a", "에이", "1")
+        d.answer("a", delete = true)
+        val back = RestrictedPostDecisions().apply { restore(decodeRestrictedSnapshot(encodeRestrictedSnapshot(d.snapshot.value))!!) }
+        assertTrue(back.belongsTo("ALICE"))
+        assertFalse(back.belongsTo("bob"))
+        assertFalse(back.belongsTo(null))
+        back.claim("retry-of-bob", keep = true, "bob")
+        assertFalse(back.allows("a"))
+        assertTrue(back.takeRetries().isEmpty())
     }
 }

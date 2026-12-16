@@ -34,7 +34,11 @@ private const val SHOW_IMAGE_JS = """
   var btn = 'padding:12px 18px;border-radius:12px;border:0;background:#fff;color:#1F5BE0;font:600 15px -apple-system,sans-serif;text-decoration:none';
   down.style.cssText = btn; close.style.cssText = btn;
   close.onclick = function () { box.remove(); URL.revokeObjectURL(url); };
-  row.append(down, close); box.append(img, tip, row); document.body.appendChild(box);
+  row.append(down, close); box.append(img, tip, row);
+  // 여러 장을 차례로 띄우면 앞 장이 위에 오게 새 장은 이미 뜬 장들 아래(앞)에 넣는다: 닫을 때마다 다음 장이 보인다.
+  box.setAttribute('data-dcc-shown', '');
+  var shown = document.querySelector('[data-dcc-shown]');
+  if (shown) shown.before(box); else document.body.appendChild(box);
 """
 
 // 응답이 30초 안에 다 오지 않으면 끊는다(앱 OkHttp 30초와 같음). 끊으면 status 0, 까닭 "AbortError".

@@ -30,7 +30,8 @@ class DeletePhaseChainTest {
                 "getPageCount" -> 1
                 "getPostAgeDays" -> ages[args[0] as String]
                 "getPostUrl" -> null
-                "getPostList" -> if (args.isNullOrEmpty()) queue.toList() else {
+                // 엔진은 readPostList(인터페이스 기본 구현, 프록시는 기본 구현을 부르지 않는다)로 읽는다.
+                "getPostList", "readPostList" -> if (args.isNullOrEmpty()) queue.toList() else {
                     val gno = args[0] as String
                     val type = args[1] as String
                     listRequests.add(gno to type)
@@ -38,6 +39,7 @@ class DeletePhaseChainTest {
                     val posts = if ((args[2] as Int) > 1) emptyList()
                     else items[gno to type].orEmpty().filterNot { it in done }
                     PostListResult.Success(posts, true, posts.size, posts.map(::CollectedPost))
+                        .let { if (method.name == "readPostList") com.dccleaner.app.network.GallogListRead(it) else it }
                 }
                 "exportCollectedPosts" -> all.filter { it.postNo in (args[0] as List<*>) }
                 "importCollectedPosts" -> {
@@ -169,6 +171,8 @@ class DeletePhaseChainTest {
         val stopped = java.util.concurrent.CountDownLatch(1)
         withEngine(Fake()) { engine, fake ->
             engine.setCleaner(object : CleanerPort by fake.cleaner {
+                override suspend fun readPostList(gno: String, postType: String, page: Int) =
+                    com.dccleaner.app.network.GallogListRead(getPostList(gno, postType, page, true))
                 override suspend fun getPostList(gno: String, postType: String, page: Int, cachePostData: Boolean): PostListResult {
                     if (postType == "posting" && stopper.compareAndSet(null, Thread { engine.stopDeletion(); stopped.countDown() })) {
                         stopper.get()!!.start()

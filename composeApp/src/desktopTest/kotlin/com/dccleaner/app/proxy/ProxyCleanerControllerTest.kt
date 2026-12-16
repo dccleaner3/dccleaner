@@ -902,6 +902,25 @@ class ProxyCleanerControllerTest {
     }
 
     @Test
+    fun aLoginFailureAsksForThePasswordOnTheNextStart(): Unit = runBlocking {
+        val failed = ProxyJob("j", "failed", "posting", 0L, 0L, 0, 0, 0f, 0, 0, "", 0, 0, 0L, "", emptyList(), false,
+            com.dccleaner.app.model.PROXY_LOGIN_FAILED_MESSAGE)
+        val backend = FakeBackend().apply { job = failed }
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.accountId = "a"
+        controller.refresh()
+        assertTrue(controller.lastJobLoginFailed)
+        // 다른 이유로 끝났거나, 다른 계정의 작업이면 묻지 않는다.
+        backend.job = failed.copy(error = "서버 오류로 중단되었습니다.")
+        controller.refresh()
+        assertFalse(controller.lastJobLoginFailed)
+        backend.job = failed
+        controller.refresh()
+        controller.accountId = "b"
+        assertFalse(controller.lastJobLoginFailed)
+    }
+
+    @Test
     fun finishedNoticeOpensThatJobsResultOnceTheAccountIsRead(): Unit = runBlocking {
         val done = ProxyJob("done-job", "completed", "posting", 0L, 5L, 5, 0, 1f, 1, 1, "", 0, 0, 0L, "", emptyList(), false, null)
         // 앱을 새로 켜 알림으로 들어옴: 로그인 전엔 기다리고, 로그인해 그 작업을 읽으면 결과 창을 연다.

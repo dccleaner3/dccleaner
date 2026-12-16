@@ -143,7 +143,7 @@ internal fun parseGallogPageCount(html: String, gno: String): Int {
     val doc = parse(html)
     val list = doc.querySelector(".cont_listbox, .gallog_empty, div.option_sort.gallog") != null
     when {
-        gallogLoggedOut(doc) -> return -1
+        gallogLoggedOut(doc) -> return PAGE_COUNT_LOGGED_OUT
         !list -> return if (GALLOG_PAST_END_SCRIPT.containsMatchIn(html)) 1 else -1
     }
     if (requestedGalleryUnavailable(doc, html, gno)) return 1

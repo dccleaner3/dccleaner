@@ -11,6 +11,7 @@ import com.dccleaner.app.model.ProxyCleanerException
 import com.dccleaner.app.model.ProxyCleanerPricing
 import com.dccleaner.app.model.calculateQuote
 import com.dccleaner.app.platform.fetchProxyCleanerPricing
+import com.dccleaner.app.model.PROXY_LOGIN_FAILED_MESSAGE
 import com.dccleaner.app.model.ProxyJob
 import com.dccleaner.app.model.ProxyJobConfig
 import com.dccleaner.app.model.PurchaseActivity
@@ -19,6 +20,7 @@ import com.dccleaner.app.model.RestrictedGallery
 import com.dccleaner.app.model.addSeenJobId
 import com.dccleaner.app.model.parseSeenJobIds
 import com.dccleaner.app.model.proxyCleanerErrorMessage
+import com.dccleaner.app.model.proxyStartErrorMessage
 import com.dccleaner.app.platform.FastReviewSummary
 import com.dccleaner.app.platform.FunnelStep
 import com.dccleaner.app.platform.ProxyCleanerBackend
@@ -135,7 +137,7 @@ class ProxyCleanerController(
             runCatching { storage.saveFastOptOut(value) }
         }
 
-    // An active job holds the whole balance in reserve, so the balance reads 0 meanwhile (정산을 기다리는 동안도 같다).
+    // 도는 작업은 잔고에서 조금씩 떼어 두고 지우는 만큼 다시 떼어 간다. 그동안 잔고가 0으로 보여도 작업은 남은 몫을 지운다(정산을 기다리는 동안도 같다).
     val canRunOnServer: Boolean
         get() = jobBusy || (balance ?: 0L) >= 1L
 
@@ -175,7 +177,7 @@ class ProxyCleanerController(
         get() = jobForCurrentAccount && job?.isActive == true
 
     /**
-     * 마지막으로 읽은 작업이 돈다(계정 상관없이). 잔고는 계정 여러 개가 함께 쓰고 도는 작업이 잔고를 모두 떼어 두므로,
+     * 마지막으로 읽은 작업이 돈다(계정 상관없이). 잔고는 계정 여러 개가 함께 쓰고 도는 작업이 잔고를 떼어 가므로,
      * 잔고 0을 풀이할 때와 원격 삭제가 끝났는지 볼 때만 쓴다.
      */
     val anyJobActive: Boolean
@@ -188,6 +190,10 @@ class ProxyCleanerController(
     /** 이 계정 작업에 중단을 요청했고 아직 돈다(러너가 멈추는 중). 진행 창처럼 클리너 탭도 "중단하는 중"으로 보이고 다른 방식으로 바꾸지 않는다. */
     val jobStopping: Boolean
         get() = hasActiveJob && (isCancelling || job?.cancelRequested == true)
+
+    /** 이 계정의 직전 작업이 로그인 실패로 끝났다. 비밀번호를 바꾼 사람이 로그인 때 비밀번호로 다시 시작하지 않게 다음 시작에서 묻는다. */
+    val lastJobLoginFailed: Boolean
+        get() = jobForCurrentAccount && job?.let { !it.isActive && it.error == PROXY_LOGIN_FAILED_MESSAGE } == true
 
     /** 이 계정 작업이 돌거나 정산을 기다린다. 화면은 이 동안 새 시작을 막고 "진행 중"·"마무리 중"을 보인다. */
     val jobBusy: Boolean
@@ -751,7 +757,8 @@ class ProxyCleanerController(
             throw e
         } catch (e: Exception) {
             if (e is ProxyCleanerException && e.code in setOf("network", "job_already_active") && recoverActiveJob()) ProxyStartResult.Recovered
-            else ProxyStartResult.Failed(e.toProxyMessage(), maybeStarted = !(e is ProxyCleanerException && e.isDefiniteRefusal()))
+            else ProxyStartResult.Failed(if (e is ProxyCleanerException) proxyStartErrorMessage(e.code, config) else e.toProxyMessage(),
+                maybeStarted = !(e is ProxyCleanerException && e.isDefiniteRefusal()))
         } finally {
             isStarting = false
         }

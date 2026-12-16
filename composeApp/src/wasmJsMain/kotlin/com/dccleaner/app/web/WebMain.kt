@@ -62,6 +62,8 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
     val host = document.getElementById("dcc-app") as? HTMLElement ?: document.body!!
+    // 리캡 기간이 끝났으면 이 사이트 저장소에 남겨 둔 리캡을 지운다(앱 시작과 같음).
+    runCatching { com.dccleaner.app.ui.recap.dropClosedKeptMyRecaps() }
     ComposeViewport(host) { WebApp() }
 }
 

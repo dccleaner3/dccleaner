@@ -58,6 +58,8 @@ internal object GalleryRankingStore {
                 put("icons", buildJsonObject { r.icons.forEach { (url, bytes) -> put(url, b64.encode(bytes)) } })
                 put("cover", r.cover?.let { JsonPrimitive(b64.encode(it)) } ?: JsonNull)
                 put("users", index.size)
+                // 오늘이 낀 기간만 날 수와 다르다. 같으면 적지 않아 예전 꼴 그대로 둔다.
+                if (r.averageDays != r.dates.days.toDouble()) put("avgDays", r.averageDays)
             })
         }
         return buildString {
@@ -95,7 +97,9 @@ internal object GalleryRankingStore {
             commentsSkipped = r.getValue("skipped").jsonPrimitive.boolean,
             summary = GallerySummary(s.int(0), s.int(1), s.int(2), s[3].jsonPrimitive.double, s.int(4), s.int(5), s[6].jsonPrimitive.double),
             popular = PopularPosts(popularList(popular[0].jsonArray), popularList(popular[1].jsonArray)),
-            keywords = r.getValue("keywords").jsonArray.map { it.jsonArray.let { k -> k.str(0) to k.int(1) } }
+            keywords = r.getValue("keywords").jsonArray.map { it.jsonArray.let { k -> k.str(0) to k.int(1) } },
+            // 예전 파일엔 없다: 그때처럼 기간 전체 날 수로 나눈다.
+            averageDays = r["avgDays"]?.jsonPrimitive?.double ?: (LocalDate.parse(r.string("from"))..LocalDate.parse(r.string("to"))).days.toDouble()
         )
         GalleryRankingState.Done(request, result)
     }.onFailure { if (it is OutOfMemoryError) throw it }.getOrNull()

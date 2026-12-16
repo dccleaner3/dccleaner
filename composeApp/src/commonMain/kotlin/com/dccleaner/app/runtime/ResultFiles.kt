@@ -14,4 +14,6 @@ expect object ResultFiles {
     fun delete(name: String)
     /** [prefix]로 시작하는 것을 모두 지운다. */
     fun deleteAll(prefix: String)
+    /** [prefix]로 시작하는 이름들(쓰다 남은 임시 파일은 빼고). */
+    fun list(prefix: String): List<String>
 }

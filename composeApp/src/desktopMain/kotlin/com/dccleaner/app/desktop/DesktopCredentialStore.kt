@@ -1,6 +1,7 @@
 package com.dccleaner.app.desktop
 
 import com.dccleaner.app.model.SavedAccount
+import com.dccleaner.app.model.hasSameId
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.sun.jna.Memory
@@ -17,6 +18,8 @@ private const val SERVICE = "com.dccleaner.app.desktop"
 private const val ACCOUNTS = "saved-accounts"
 private const val CAPTCHA_KEY = "2captcha-key"
 private const val PROXY_REFRESH_TOKEN = "proxy-refresh-token"
+/** 없앤 디시콘 자동 답글(015f3283)이 쓰던 키. 지우기만 한다. */
+private const val OLD_OPENAI_KEY = "openai-api-key"
 private val accountListType = object : TypeToken<List<SavedAccount>>() {}.type
 
 internal interface CredentialBackend {
@@ -33,13 +36,13 @@ internal class DesktopCredentialStore(private val backend: CredentialBackend = p
 
     @Synchronized
     fun addAccount(account: SavedAccount): List<SavedAccount> = getAccounts().let { existing ->
-        val updated = listOf(account) + existing.filterNot { it.id == account.id }
+        val updated = listOf(account) + existing.filterNot { it.hasSameId(account.id) }
         backend.write(ACCOUNTS, Gson().toJson(updated))
         updated
     }
 
     @Synchronized
-    fun removeAccount(id: String): List<SavedAccount> = getAccounts().filterNot { it.id == id }.also {
+    fun removeAccount(id: String): List<SavedAccount> = getAccounts().filterNot { it.hasSameId(id) }.also {
         if (it.isEmpty()) backend.delete(ACCOUNTS) else backend.write(ACCOUNTS, Gson().toJson(it))
     }
 
@@ -49,6 +52,8 @@ internal class DesktopCredentialStore(private val backend: CredentialBackend = p
 
     fun getProxyRefreshToken(): String? = backend.read(PROXY_REFRESH_TOKEN)
     fun saveProxyRefreshToken(token: String) = backend.write(PROXY_REFRESH_TOKEN, token)
+
+    fun deleteOldOpenAiKey() = backend.delete(OLD_OPENAI_KEY)
 }
 
 internal fun credentialStorageSupported(): Boolean {

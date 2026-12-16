@@ -37,10 +37,12 @@ fun CaptchaDialog(
     onOpenGallog: () -> Unit,
     onClose: () -> Unit,
     onStop: () -> Unit,
-    methodPicker: @Composable () -> Unit = {}
+    methodPicker: @Composable () -> Unit = {},
+    /** 위 경고 줄 첫 말을 바꾼다(예: 2Captcha 잔액·키 문제로 직접 풀어야 할 때). */
+    note: String? = null
 ) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        CaptchaDialogContent(uiColors, onOpenGallog, onClose, onStop, methodPicker)
+        CaptchaDialogContent(uiColors, onOpenGallog, onClose, onStop, methodPicker, note)
     }
 }
 
@@ -51,7 +53,8 @@ internal fun CaptchaDialogContent(
     onOpenGallog: () -> Unit,
     onClose: () -> Unit,
     onStop: () -> Unit,
-    methodPicker: @Composable () -> Unit
+    methodPicker: @Composable () -> Unit,
+    note: String? = null
 ) {
     Surface(Modifier.fillMaxSize(), color = uiColors.background) {
         Column(Modifier.fillMaxSize()) {
@@ -78,7 +81,7 @@ internal fun CaptchaDialogContent(
                                 Icon(Icons.Default.Warning, contentDescription = null, tint = uiColors.warningText,
                                     modifier = Modifier.padding(top = 2.dp).size(18.dp))
                                 Spacer(Modifier.width(10.dp))
-                                CaptchaWarningText(uiColors)
+                                CaptchaWarningText(uiColors, note)
                             }
                         }
                         methodPicker()
@@ -122,10 +125,10 @@ internal fun CaptchaDialogContent(
  * (첫 줄 굵게, 둘째 줄 같은 색 보통). 줄 중간에서 꺾여 "·"가 줄 끝에 남지 않게 한다.
  */
 @Composable
-private fun CaptchaWarningText(uiColors: UiColors) {
+private fun CaptchaWarningText(uiColors: UiColors, note: String?) {
     val style = MaterialTheme.typography.bodyMedium
-    val first = "캡챠를 풀면 이어서 지워요"
-    val second = "${CAPTCHA_INTERVAL_MINUTES}분마다 다시 떠요"
+    val first = note ?: "캡챠를 풀면 이어서 지워요"
+    val second = if (note != null) "캡챠를 풀면 이어서 지워요" else "${CAPTCHA_INTERVAL_MINUTES}분마다 다시 떠요"
     val measurer = rememberTextMeasurer()
     BoxWithConstraints {
         val oneLine = buildAnnotatedString {

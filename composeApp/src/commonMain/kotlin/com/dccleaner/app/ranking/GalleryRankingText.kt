@@ -25,9 +25,9 @@ internal fun GalleryRankingResult.dateLabel(): String =
     if (dates.isSingleDay) dates.start.yearPrefix() + formatDate(dates.start)
     else "${dates.start.yearPrefix()}${formatDate(dates.start)} ~ ${formatDate(dates.endInclusive)}"
 
-/** 하루면 그날 활동시간, 기간이면 하루 평균. 활동은 했는데 평균이 1분이 안 되면 0분 대신 '1분 미만'. */
+/** 하루면 그날 활동시간, 기간이면 하루 평균([GalleryRankingResult.averageDays]). 활동은 했는데 평균이 1분이 안 되면 0분 대신 '1분 미만'. */
 internal fun GalleryRankingResult.activityValue(user: RankedUser): String {
-    val minutes = user.activityMinutes / dates.days
+    val minutes = (user.activityMinutes / averageDays).toInt()
     return if (minutes == 0 && user.activityMinutes > 0) "1분 미만" else formatMinutes(minutes)
 }
 
@@ -60,7 +60,7 @@ internal fun GalleryRankingResult.metricValue(user: RankedUser, sort: RankingSor
         RankingSort.REAL -> user.realComments
     }
     if (!average) return "${grouped(count.toLong())}개"
-    val perDay = count.toDouble() / dates.days
+    val perDay = count / averageDays
     // 활동시간의 '1분 미만'처럼, 있는데 0으로 반올림되면 0개로 보이지 않게 한다(연간이면 1년에 18개 이하).
     return if (count > 0 && perDay < 0.05) "0.1개 미만" else "${decimal(perDay)}개"
 }

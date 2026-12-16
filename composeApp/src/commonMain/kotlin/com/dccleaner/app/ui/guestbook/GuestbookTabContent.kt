@@ -39,10 +39,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +68,13 @@ data class GuestbookCacheFilterResult(
     val userIdsToSend: List<String>,
     val skippedCount: Int
 )
+
+/** 이미 보낸 사람([sent]) 빼기. 받는 사람은 소문자로 받지만 예전 기록엔 대문자가 남았을 수 있어 양쪽 다 소문자로 비교한다. */
+fun filterUnsentUsers(userIds: List<String>, sent: Set<String>): GuestbookCacheFilterResult {
+    val sentLower = sent.mapTo(HashSet()) { it.lowercase() }
+    val toSend = userIds.filterNot { it.lowercase() in sentLower }
+    return GuestbookCacheFilterResult(userIdsToSend = toSend, skippedCount = userIds.size - toSend.size)
+}
 
 @Composable
 fun GuestbookTabContent(
@@ -102,6 +113,11 @@ fun GuestbookTabContent(
     // 확인을 마친 보낼 명단. 칸의 글이 바뀌면(직접 고치든, 진행 창의 "실패한 N명 다시 보내기"·"보내지 않은 N명만 남기기"든) 버린다.
     var resolvedUserIds by remember(userListText) { mutableStateOf<List<String>?>(null) }
     var cachedSkippedCount by remember(userListText) { mutableStateOf(0) }
+    // 링크로 불러온 명단에서 식별코드 꼴이 아니라 건너뛴 줄 수.
+    var linkSkippedLines by remember(userListText) { mutableStateOf(0) }
+    // 보낸 기록 확인·명단 불러오기는 이 화면 안에서만 돈다. 탭을 떠나면 확인 결과(resolvedUserIds)도 사라지므로 같이 멈춰야
+    // 돌아왔을 때 거르지 않은 명단으로 확인 창이 뜨지 않는다.
+    val checkScope = rememberCoroutineScope()
     var showClearCacheDialog by remember { mutableStateOf(false) }
     // 비우기 직전 명단. 몇 초 동안 되돌릴 수 있다. 칸에 무엇이든 새로 들어오면 버린다(나중에 다시 비웠을 때 옛 명단이 되살아나지 않게).
     var clearedList by remember { mutableStateOf<String?>(null) }
@@ -113,7 +129,8 @@ fun GuestbookTabContent(
     val userIds = remember(userListText) { guestbookRecipientIds(userListText) }
     val isRawLinkInput = remember(userListText) { isListLinkInput(userListText) }
     val isLargeList = !isRawLinkInput && userIds.size > LARGE_USER_LIST_LINES
-    val rawLinkCount = if (isRawLinkInput) userIds.size else 0
+    val rawLinkCount = remember(userListText) { if (isRawLinkInput) recipientLines(userListText).size else 0 }
+    val skippedLines = remember(userListText) { if (isRawLinkInput) 0 else recipientLines(userListText).size - userIds.size }
     val latestOnUserListTextChange by rememberUpdatedState(onUserListTextChange)
     val latestOnMessageTextChange by rememberUpdatedState(onMessageTextChange)
     val handleUserListTextChange: (String) -> Unit = remember {
@@ -151,8 +168,9 @@ fun GuestbookTabContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
+                    // 아래 인원 표시("N명 · 중복 N줄 뺌")와 같은 수로 보이게 겹친 줄은 한 번만 센다.
                     Text(
-                        "식별코드 ${grouped((userIds.size).toLong())}개",
+                        "식별코드 ${grouped((distinctIdCount).toLong())}개",
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -194,19 +212,35 @@ fun GuestbookTabContent(
                 }
             }
             // 인원 수는 칸 바로 아래 오른쪽에 둔다.
-            val countPill = if (isLoadingRawList || isRawLinkInput) null else recipientCountLabel(userIds.size, distinctIdCount)
+            val countPill = if (isLoadingRawList || isRawLinkInput) null else recipientCountLabel(userIds.size, distinctIdCount, skippedLines)
             if (countPill != null) {
+                // 건너뛴 줄만 주황(댓글 자동 정리와 같게). 좁은 폭에서는 두 줄까지, "·"는 다음 말에 붙여 줄 끝에 남지 않게 한다.
                 Text(
-                    countPill,
+                    buildAnnotatedString {
+                        countPill.split(" · ").forEachIndexed { i, part ->
+                            if (i > 0) append(" ·\u00A0")
+                            if (part.endsWith("줄 건너뜀")) withStyle(SpanStyle(color = uiColors.warningText)) { append(part.keepWords()) }
+                            else append(part.keepWords())
+                        }
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = uiColors.primary,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
                     modifier = Modifier
                         .align(Alignment.End)
                         .padding(top = 6.dp)
                         .background(uiColors.primary.copy(alpha = 0.1f), RoundedCornerShape(50))
                         .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            // 모두 틀린 줄이면 보내기 버튼만 꺼져 까닭을 모른다. 무엇을 넣어야 하는지 알린다.
+            if (!isLoadingRawList && !isRawLinkInput && distinctIdCount == 0 && skippedLines > 0) {
+                Text(
+                    "식별코드를 찾지 못했어요 · 영문·숫자로 된 식별코드나 갤로그 주소를 넣어 주세요".keepWords(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = uiColors.warningText,
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
             rawListError?.let {
@@ -223,6 +257,7 @@ fun GuestbookTabContent(
                 resolved != null -> buildString {
                     append("${grouped((resolved.size).toLong())}명에게 보내요")
                     if (cachedSkippedCount > 0) append(" · 이미 보낸 ${grouped((cachedSkippedCount).toLong())}명은 빼요")
+                    if (linkSkippedLines > 0) append(" · ${grouped(linkSkippedLines.toLong())}줄 건너뜀")
                 }
                 isRawLinkInput -> "링크 ${rawLinkCount}개 · 보낼 때 명단을 불러와요"
                 else -> null
@@ -340,7 +375,7 @@ fun GuestbookTabContent(
                         return@Button
                     }
                     if (!isRawLinkInput) {
-                        coroutine.launch {
+                        checkScope.launch {
                             isApplyingCache = true
                             try {
                                 val distinctUserIds = withContext(Dispatchers.Default) {
@@ -364,7 +399,7 @@ fun GuestbookTabContent(
                         }
                         return@Button
                     }
-                    coroutine.launch {
+                    checkScope.launch {
                         isLoadingRawList = true
                         try {
                             val rawLinks = withContext(Dispatchers.Default) {
@@ -384,6 +419,7 @@ fun GuestbookTabContent(
                             val resolvedIds = withContext(Dispatchers.Default) {
                                 mergeUserListTexts(resolvedTexts)
                             }
+                            linkSkippedLines = resolvedTexts.sumOf { text -> recipientLines(text).count { recipientId(it) == null } }
                             if (resolvedIds.isEmpty()) {
                                 rawListError = "보낼 식별코드가 없어요"
                                 return@launch
@@ -438,18 +474,21 @@ fun GuestbookTabContent(
         }
     }
 
-    // 보내기 확인 다이얼로그
-    if (showConfirmDialog) {
+    // 보내기 확인 다이얼로그. 보낸 기록으로 거른 명단이 있을 때만 연다: 탭을 떠났다 오면 거른 결과가 사라지므로 창도 닫는다.
+    val confirmIds = resolvedUserIds
+    if (showConfirmDialog && confirmIds == null) {
+        LaunchedEffect(Unit) { onShowConfirmDialogChange(false) }
+    } else if (showConfirmDialog && confirmIds != null) {
         GuestbookConfirmDialog(
             uiColors = uiColors,
-            userCount = resolvedUserIds?.size ?: userIds.size,
+            userCount = confirmIds.size,
             messagePreview = messageText,
-            justSent = justSentIds?.let { sameRecipients(it, resolvedUserIds ?: userIds) } == true,
+            justSent = justSentIds?.let { sameRecipients(it, confirmIds) } == true,
             noSentRecord = !cacheEnabled,
             onConfirm = {
                 onShowConfirmDialogChange(false)
                 val message = messageText
-                val ids = resolvedUserIds ?: userIds
+                val ids = confirmIds
                 // 보낸 명단은 다시 쓰지 않는다. 같은 글로 또 누르면 보낸 기록으로 다시 걸러 이번에 보낸 사람을 뺀다.
                 resolvedUserIds = null
                 cachedSkippedCount = 0
@@ -525,7 +564,7 @@ fun GuestbookRecipientsInsertDialog(
     onDismiss: () -> Unit
 ) {
     val links = isListLinkInput(existingText)
-    val existing = remember(existingText) { guestbookRecipientIds(existingText).let { if (links) it.size else it.distinct().size } }
+    val existing = remember(existingText) { if (links) recipientLines(existingText).size else guestbookRecipientIds(existingText).distinct().size }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = uiColors.card,
@@ -584,9 +623,16 @@ internal fun gallogId(line: String): String? = GALLOG_URL.matchEntire(line.trim(
 
 private fun isHttp(line: String) = line.startsWith("https://") || line.startsWith("http://")
 
-/** 받는 사람 칸의 줄들. 빈 줄은 빼고 갤로그 주소는 식별코드로 바꾼다(겹침은 보낼 때 뺀다). */
-internal fun guestbookRecipientIds(input: String): List<String> =
-    input.lines().map { it.trim() }.filter { it.isNotBlank() }.map { gallogId(it) ?: it }
+private val RECIPIENT_ID = Regex("[a-z0-9_]{2,40}")
+
+/** 빈 줄을 뺀 줄들(앞뒤 공백 없앰). */
+internal fun recipientLines(input: String): List<String> = input.lines().map { it.trim() }.filter { it.isNotBlank() }
+
+/** 줄 하나의 식별코드. 갤로그 주소는 식별코드로, 나머지는 소문자로 맞춘다(디시 식별코드는 소문자). 식별코드 꼴이 아니면 null. */
+internal fun recipientId(line: String): String? = (gallogId(line) ?: line.trim().lowercase()).takeIf { RECIPIENT_ID.matches(it) }
+
+/** 받는 사람 칸의 식별코드들. 빈 줄·식별코드 꼴이 아닌 줄은 빼고 갤로그 주소는 식별코드로 바꾼다(겹침은 보낼 때 뺀다). */
+internal fun guestbookRecipientIds(input: String): List<String> = recipientLines(input).mapNotNull(::recipientId)
 
 /** 첫 줄이 갤로그가 아닌 http 주소면 목록 링크로 명단을 불러온다. */
 internal fun isListLinkInput(input: String): Boolean =
@@ -609,20 +655,19 @@ internal fun parseRawLinks(input: String): List<String> {
 internal fun addGuestbookRecipients(existingText: String, ids: List<String>): String =
     (guestbookRecipientIds(existingText) + ids).distinct().joinToString("\n")
 
-/** 받는 사람 칸 오른쪽 인원 표시: "8명", 겹친 줄이 있으면 "8명 · 중복 2줄 뺌"(겹친 줄은 한 번만 보낸다). 비었으면 null. */
-internal fun recipientCountLabel(lines: Int, distinct: Int): String? = when {
-    distinct == 0 -> null
-    lines > distinct -> "${grouped((distinct).toLong())}명 · 중복 ${grouped((lines - distinct).toLong())}줄 뺌"
-    else -> "${grouped((distinct).toLong())}명"
-}
+/**
+ * 받는 사람 칸 오른쪽 인원 표시: "8명", 겹친 줄이 있으면 "8명 · 중복 2줄 뺌"(겹친 줄은 한 번만 보낸다),
+ * 식별코드 꼴이 아닌 줄이 있으면 "· 3줄 건너뜀". 아무것도 없으면 null.
+ */
+internal fun recipientCountLabel(lines: Int, distinct: Int, skipped: Int = 0): String? = listOfNotNull(
+    if (distinct > 0) "${grouped((distinct).toLong())}명" else null,
+    if (lines > distinct) "중복 ${grouped((lines - distinct).toLong())}줄 뺌" else null,
+    if (skipped > 0) "${grouped(skipped.toLong())}줄 건너뜀" else null,
+).takeIf { it.isNotEmpty() }?.joinToString(" · ")
 
 /** 순서·겹침과 상관없이 같은 사람들인지. */
 internal fun sameRecipients(a: List<String>, b: List<String>): Boolean = a.toSet() == b.toSet()
 
+/** 링크로 불러온 명단들을 합친다. 식별코드 꼴이 아닌 줄은 빼고 소문자로 맞춘다. */
 internal fun mergeUserListTexts(texts: List<String>): List<String> =
-    texts.asSequence()
-        .flatMap { it.lineSequence() }
-        .map { it.trim() }
-        .filter { it.isNotBlank() }
-        .distinct()
-        .toList()
+    texts.flatMap { recipientLines(it) }.mapNotNull(::recipientId).distinct()

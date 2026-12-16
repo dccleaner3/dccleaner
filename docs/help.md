@@ -31,7 +31,7 @@ permalink: /help.html
 - **Android**: APK 파일
 - **Windows**: MSI 파일
 - **macOS**: ZIP 파일 (Apple 실리콘 Mac만 지원해요)
-- **iPhone**: 앱 없이 사파리에서 무료로 써요. [아이폰 설치 방법](./iphone.html)을 확인하세요.
+- **iPhone**: 사파리에서 무료로 써요. 무료 앱 Userscripts에 디시클리너를 넣어요([아이폰 설치 방법](./iphone.html)).
 
 ### 설치가 안 되거나 실행이 막혀요 {#install}
 
@@ -60,7 +60,7 @@ permalink: /help.html
 
 - **Windows·macOS**: 앱이 새 버전을 받아 설치하고 다시 켜져요. Mac에서 다운로드 폴더처럼 앱을 바꿀 수 없는 곳에서 실행 중이면 새 버전을 Finder에 보여 드려요. 앱을 끈 뒤 새 버전을 응용 프로그램 폴더로 끌어 놓고 **대치**를 눌러 주세요.
 - **Android**: 브라우저가 새 버전 APK를 받아요. 다 받으면 다운로드 알림을 눌러 **업데이트**(또는 **설치**)를 눌러 주세요. 처음이면 그 브라우저에 **이 출처 허용**을 켜야 할 수 있어요. 설치가 끝나면 **열기**로 다시 켜 주세요.
-- **iPhone**: 새 탭에서 Userscripts로 다시 설치한 뒤 원래 탭에서 **새로고침**을 눌러 주세요([아이폰 업데이트](./iphone.html#update)).
+- **iPhone**: **업데이트 → 설치 파일 열기**를 누르고, 새 탭에서 **주소창 왼쪽 메뉴 버튼 → Userscripts → 노란 줄 → Install**을 눌러요. 원래 탭으로 돌아와 **새로고침**해 주세요([아이폰 업데이트](./iphone.html#update)).
 - 설치가 막히면 위 [설치가 안 될 때](#install)를 확인하세요. 갤럭시는 **자동 차단**을 먼저 봐 주세요.
 - 앱 안에서 안 되면 [최신 버전 받기](https://github.com/dccleaner3/dccleaner/releases)에서 직접 받아 설치하면 돼요.
 
@@ -84,7 +84,7 @@ permalink: /help.html
 - **Android**: 8.0 이상
 - **Windows**: 64비트 Windows 10·11
 - **macOS**: Apple 실리콘(M1 이상) Mac(맥북·아이맥 등). Intel Mac은 지원하지 않아요.
-- **iPhone**: iOS 18.2 이상 사파리에서 써요([설치 방법](./iphone.html)). 댓글 자동 정리는 없어요.
+- **iPhone**: iOS 18.2 이상, 사파리 + 무료 앱 Userscripts([설치 방법](./iphone.html)). 댓글 자동 정리는 없어요.
 
 디시클리너가 처음이라면 [소개 페이지](./)를 먼저 확인하세요.
 
@@ -238,7 +238,7 @@ iPhone은 사파리를 켜 두세요. 다른 앱으로 가거나 화면을 잠�
 
 ### iPhone이나 앱 없이도 쓸 수 있나요? {#ultra-iphone}
 
-네. iPhone은 사파리에서 무료로 바로 쓸 수 있어요. [아이폰 설치 방법](./iphone.html)을 따라 설치하면 초고속 삭제도 앱처럼 충전해 쓸 수 있어요.
+네. iPhone은 사파리에서 무료로 쓸 수 있어요. [아이폰 설치 방법](./iphone.html)대로 무료 앱 Userscripts에 설치하면 초고속 삭제도 앱처럼 충전해 쓸 수 있어요.
 
 설치가 어렵다면 카카오톡 오픈채팅으로 신청해 주세요. 서버가 대신 지워 드려요(유료).
 

@@ -48,7 +48,7 @@ fun GuestbookProgressCard(
     onClose: () -> Unit,
     /** 그만 보내기. 보내던 요청까지만 마치고 멈춘다. */
     onStop: () -> Unit = {},
-    /** 그만둔 뒤 보내지 않은 사람만 받는 사람 칸에 남긴다. 보낸 명단을 모르면 null(버튼 없음). */
+    /** 그만둔 뒤 보내지 않은 사람(연달아 실패해 멈췄으면 실패한 사람도)만 받는 사람 칸에 남긴다. 보낸 명단을 모르면 null(버튼 없음). */
     onKeepUnsent: (() -> Unit)? = null,
     /** 끝난 뒤 다시 보낼 만한 실패 식별코드(막아 둔 사람 뺌). 다시 보내기·복사에 쓴다. */
     failedIds: List<String> = emptyList(),
@@ -57,10 +57,13 @@ fun GuestbookProgressCard(
     /** 실패 이유 → 사람 수. */
     failReasons: Map<String, Int> = emptyMap(),
     /** 연달아 실패해 스스로 멈췄으면 그 이유. */
-    autoStopReason: String? = null
+    autoStopReason: String? = null,
+    /** [onKeepUnsent]가 받는 사람 칸에 남길 명단. 연달아 실패해 멈췄으면 이것을 복사한다. */
+    keepIds: List<String>? = null
 ) {
     val clipboard = LocalClipboardManager.current
-    var copied by remember(failedIds) { mutableStateOf(false) }
+    val copyIds = guestbookCopyIds(failedIds, keepIds, autoStopped = autoStopReason != null)
+    var copied by remember(copyIds) { mutableStateOf(false) }
     // 그만 보내기를 누른 뒤 지금 요청이 끝날 때까지. 창을 닫았다 열면 잊지만 곧 끝나 문제없다.
     var stopping by remember { mutableStateOf(false) }
     var confirmStop by remember { mutableStateOf(false) }
@@ -123,13 +126,13 @@ fun GuestbookProgressCard(
                 }
                 if (stopped) Text(
                     (if (autoStopReason != null) "연달아 실패해 남은 ${grouped((progressTotal - progressDone).toLong())}명에게는 안 보냈어요"
-                    else "남은 ${grouped((progressTotal - progressDone).toLong())}명에게는 보내지 않았어요").keepWords(),
+                    else "남은 ${grouped((progressTotal - progressDone).toLong())}명에게는 보내지 않았어요").keepWordsTail(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = uiColors.textSecondary,
                     modifier = Modifier.padding(top = if (reasonLines.isEmpty()) 4.dp else 6.dp)
                 )
                 if (autoStopReason != null && !isSending) Text(
-                    "로그인과 인터넷 연결을 확인해 주세요".keepWords(),
+                    "로그인과 인터넷 연결을 확인해 주세요".keepWordsTail(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = uiColors.danger,
                     modifier = Modifier.padding(top = 10.dp)
@@ -161,16 +164,17 @@ fun GuestbookProgressCard(
                 Text(if (stopping) "중단하는 중" else "보내기 중단", color = if (stopping) uiColors.textSecondary else uiColors.danger)
             } else {
                 // 실패한 사람만 다시 보내거나, 목록을 복사해 따로 확인한다(받는 사람 칸에는 넣기만 하고 보내기는 직접 누른다).
-                if (failedIds.isNotEmpty() && onRetryFailed != null) OutlinedButton(
+                // 연달아 실패해 멈췄으면 실패한 사람만 다시 보내지 않고 아래 "못 보낸 N명 받는 사람에 넣기"로 모은다(사용자 2026-12-15).
+                if (failedIds.isNotEmpty() && onRetryFailed != null && autoStopReason == null) OutlinedButton(
                     onClick = onRetryFailed,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 52.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(if (failCount > failedIds.size) "막아 둔 사람 빼고 ${grouped((failedIds.size).toLong())}명 다시 보내기" else "실패한 ${grouped((failedIds.size).toLong())}명 다시 보내기", textAlign = TextAlign.Center, color = uiColors.primary)
                 }
-                if (failedIds.isNotEmpty()) TextButton(
+                if (copyIds.isNotEmpty()) TextButton(
                     onClick = {
-                        clipboard.setText(AnnotatedString(failedIds.joinToString("\n")))
+                        clipboard.setText(AnnotatedString(copyIds.joinToString("\n")))
                         copied = true
                     },
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
@@ -183,7 +187,10 @@ fun GuestbookProgressCard(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 52.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("보내지 않은 ${grouped((progressTotal - progressDone).toLong())}명만 명단에 남기기", textAlign = TextAlign.Center, color = uiColors.primary)
+                    // 연달아 실패해 멈췄으면 실패한 사람도 남긴다([com.dccleaner.app.ui.screen.guestbookKeepIds]).
+                    val keptFailed = if (autoStopReason != null) failedIds.size else 0
+                    Text("${if (keptFailed > 0) "못 보낸" else "남은"} ${grouped((progressTotal - progressDone + keptFailed).toLong())}명 받는 사람에 넣기",
+                        textAlign = TextAlign.Center, color = uiColors.primary)
                 }
                 Button(
                     onClick = onClose,
@@ -215,3 +222,16 @@ fun GuestbookProgressCard(
         }
     )
 }
+
+/** 낱말 안에서 줄을 바꾸지 않고, 마지막 두 낱말도 붙여 끝말("보냈어요"·"주세요")이 혼자 다음 줄로 떨어지지 않게 한다. */
+private fun String.keepWordsTail(): String = keepWords().let { s ->
+    val i = s.lastIndexOf(' ')
+    if (i < 0) s else s.substring(0, i) + '\u00A0' + s.substring(i + 1)
+}
+
+/**
+ * "다시 보낼 목록 복사"의 명단. 연달아 실패해 멈췄으면([autoStopped]) "못 보낸 N명 받는 사람에 넣기"와 같은 [keepIds]
+ * (안 보낸 사람 + 실패한 사람, 막아 둔 사람 뺌), 명단을 잊었거나 직접 그만뒀거나 끝까지 보냈으면 실패한 사람.
+ */
+internal fun guestbookCopyIds(failedIds: List<String>, keepIds: List<String>?, autoStopped: Boolean): List<String> =
+    if (autoStopped && keepIds != null) keepIds else failedIds

@@ -110,6 +110,18 @@ class MyRecapStoreTest {
         assertFalse(File(dir, name).exists())
     }
 
+    @Test fun midDecemberRecapIsKeptInEarlyJanuary() {
+        // 12월 11일까지 만든 리캡: 12월 안에도, 1월 5일(기간이 지난해 1년 전체)에도 지우지 않고 되살린다(지울지는 사용자 확인 전).
+        val name = ResultFiles.forAccount("recap", "alice")
+        MyRecapStore.save("alice", detailed, emptyMap())
+        MyRecapRunner.restore("alice", LocalDate(2026, 12, 20))
+        assertIs<MyRecapState.Done>(MyRecapRunner.state.value)
+        MyRecapRunner.cancel()
+        MyRecapRunner.restore("alice", LocalDate(2027, 1, 5))
+        assertIs<MyRecapState.Done>(MyRecapRunner.state.value)
+        assertTrue(File(dir, name).exists())
+    }
+
     @Test fun remakeDeletesThisAccountAndLogoutDeletesAll() {
         MyRecapStore.save("alice", detailed, emptyMap())
         MyRecapStore.save("bob", detailed, emptyMap())

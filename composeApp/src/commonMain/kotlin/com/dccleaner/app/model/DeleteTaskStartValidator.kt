@@ -52,6 +52,18 @@ object DeleteTaskStartValidator {
     fun initialSelection(saved: List<String>?, galleryMap: Map<String, String>): List<String> =
         saved?.let { retainAvailableSelection(it, galleryMap) } ?: galleryMap.keys.toList()
 
+    /**
+     * 글+댓글([types] 두 개)일 때 실제로 지울 종류(순서 그대로). 갤러리 목록이 비었고 내 정보([info])에서도 그 종류 수가 0인
+     * 종류(쓴 게 없음)는 빼고 나머지로 시작한다. 수를 모르거나 0이 아니면 목록을 못 받은 것일 수 있어 빼지 않는다(고르라는 안내 그대로).
+     * 둘 다 빠지면 그대로 둔다.
+     */
+    fun typesToDelete(types: List<String>, galleries: (String) -> Map<String, String>, info: UserInfo?): List<String> {
+        if (types.size < 2 || info == null || !info.countsKnown()) return types
+        fun nothingWritten(type: String) = galleries(type).isEmpty() &&
+            (if (type == "posting") info.article_num else info.comment_num).filter(Char::isDigit).toIntOrNull() == 0
+        return types.filterNot(::nothingWritten).ifEmpty { types }
+    }
+
     /** 기기에 남길 선택. 목록 전체를 골랐으면 null(남기지 않음: 다음에도 전체라 새로 생긴 갤러리도 들어간다). */
     fun selectionToSave(selection: List<String>, galleryMap: Map<String, String>): List<String>? =
         selection.takeUnless { galleryMap.keys.all(selection::contains) }

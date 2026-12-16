@@ -1,6 +1,5 @@
 package com.dccleaner.app.service
 
-import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -491,12 +490,11 @@ class ServiceManager(context: Context) {
         dcCleanerService?.clearLogs()
     }
 
+    /** 결과를 확인했다. 완료·멈춤 결과 알림을 지운다(고정 알림 [DcCleanerService.NOTIFICATION_ID]은 서비스가 정리한다). */
     fun dismissDeletionNotification() {
+        DcCleanerNotifier(context).cancelDeletionResultNotifications(_currentTaskLoginId.value)
         dcCleanerService?.acknowledgeDeletionResult()
         _isCompleted.value = false
-        val notificationManager =
-            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.cancel(DcCleanerService.NOTIFICATION_ID)
         resetProgress()
     }
 

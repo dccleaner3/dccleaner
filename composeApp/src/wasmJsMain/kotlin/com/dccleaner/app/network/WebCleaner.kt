@@ -7,6 +7,7 @@ import com.dccleaner.app.model.PostDetails
 import com.dccleaner.app.model.PostListResult
 import com.dccleaner.app.model.UserInfo
 import com.dccleaner.app.recap.RecapHost
+import com.dccleaner.app.runtime.CONFIRM_RESEND_DELAY_MILLIS
 import com.dccleaner.app.recap.WebGallogGate
 import com.dccleaner.app.recap.loggedInUidFrom
 import com.dccleaner.app.web.WebReply
@@ -83,6 +84,8 @@ internal class WebCleaner(
     private val postDateMap = mutableMapOf<String, LocalDate>()
     private val postGalleryNameMap = mutableMapOf<String, String>()
     private var twocaptchaKey = ""
+    /** 마지막 2Captcha 풀기 실패 때 받은 답(잔액·키 문제를 가린다). */
+    private var lastTwoCaptchaReply: String? = null
 
     override fun getPostListSize(): Int = postList.size
     override fun getPostList(): List<String> = postList.toList()
@@ -135,6 +138,9 @@ internal class WebCleaner(
         try {
             val confirmUpfront = deleteQuestionPosts && postType == "posting"
             val token = if (solveCaptcha) solveCaptcha("$GALLOG_URL/$userId/$postType") else null
+            // 토큰 없이 보내지 않는다(앱 Cleaner와 같음). 잔액·키 문제면 엔진이 이 작업에서 2Captcha를 끈다.
+            if (solveCaptcha && token.isNullOrEmpty())
+                return DeleteResult.Error(if (twoCaptchaAccountProblem(lastTwoCaptchaReply)) CAPTCHA_ACCOUNT_PROBLEM else CAPTCHA_TOKEN_MISSING)
             val formData = deleteForm(cookie("ci_c") ?: "", postNo, confirmUpfront, token)
             var data: JsonObject? = null
             var needsConfirmationFallback = confirmUpfront
@@ -156,11 +162,14 @@ internal class WebCleaner(
                             if (needsConfirmationFallback && result != "success" && !isAlreadyDeleted) {
                                 needsConfirmationFallback = false
                                 formData.remove("del_limit_ok")
+                                // 확인 단계는 글마다 이 두 번뿐이라 재시도를 안 하는 deletePostOnce도 여기서 끝난다(앱과 같음).
+                                delay(CONFIRM_RESEND_DELAY_MILLIS)
                                 continue
                             }
                             if (result == "confirm") {
                                 if (deleteQuestionPosts && "del_limit_ok" !in formData) {
                                     formData["del_limit_ok"] = "1"
+                                    delay(CONFIRM_RESEND_DELAY_MILLIS)
                                     continue
                                 }
                                 return DeleteResult.Excluded(msg.orEmpty(), restricted = postType == "posting", confirm = true)
@@ -201,13 +210,14 @@ internal class WebCleaner(
      * 10초마다 res.php를 180초까지 본다. 사파리 허용(header_acao=1) 때문에 GET으로 보낸다. 못 풀면 null.
      */
     internal suspend fun solveCaptcha(pageUrl: String): String? {
+        lastTwoCaptchaReply = null
         val key = twocaptchaKey.takeIf(String::isNotBlank) ?: return null
         try {
             val sent = crossGet("https://2captcha.com/in.php?" + formBody(linkedMapOf(
                 "key" to key, "method" to "userrecaptcha", "googlekey" to DCINSIDE_SITE_KEY, "pageurl" to pageUrl,
                 "invisible" to "1", "action" to "verify", "json" to "0", "soft_id" to TWOCAPTCHA_SOFT_ID, "header_acao" to "1"
             )))
-            val id = twoCaptchaRequestId(sent) ?: return null
+            val id = twoCaptchaRequestId(sent) ?: run { lastTwoCaptchaReply = sent.text; return null }
             val startedAt = nowSeconds()
             while (true) {
                 if (nowSeconds() - startedAt < twoCaptchaTimeoutSeconds) delay(twoCaptchaPollMillis) else return null
@@ -216,7 +226,7 @@ internal class WebCleaner(
                 )))
                 when (val step = twoCaptchaResult(reply)) {
                     TwoCaptchaPoll.Waiting -> continue
-                    TwoCaptchaPoll.Failed -> return null
+                    TwoCaptchaPoll.Failed -> { lastTwoCaptchaReply = reply.text; return null }
                     is TwoCaptchaPoll.Solved -> return step.token
                 }
             }
@@ -239,19 +249,29 @@ internal class WebCleaner(
 
     override suspend fun getPageCount(gno: String, postType: String): Int = try {
         val reply = get("/$userId/$postType/index?" + (if (gno.isNotEmpty()) "cno=$gno&" else "") + "p=1")
-        if (reply.status !in 200..299) -1 else parseGallogPageCount(reply.text, gno)
+        when {
+            reply.status == 403 -> PAGE_COUNT_BLOCKED
+            reply.status !in 200..299 -> -1
+            else -> parseGallogPageCount(reply.text, gno)
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         -1
     }
 
-    override suspend fun getPostList(gno: String, postType: String, page: Int, cachePostData: Boolean): PostListResult = try {
+    override suspend fun getPostList(gno: String, postType: String, page: Int, cachePostData: Boolean): PostListResult =
+        readList(gno, postType, page, cachePostData).result
+
+    override suspend fun readPostList(gno: String, postType: String, page: Int): GallogListRead = readList(gno, postType, page, true)
+
+    private suspend fun readList(gno: String, postType: String, page: Int, cachePostData: Boolean): GallogListRead = try {
         val reply = get("/$userId/$postType/index?" + (if (gno.isNotEmpty()) "cno=$gno&" else "") + "p=$page")
         when {
-            reply.status == 403 -> PostListResult.Blocked
-            reply.status !in 200..299 -> PostListResult.Failed
-            else -> parseGallogListPage(reply.text, postType, guest = false, today = today(), gno = gno).result.also { result ->
+            reply.status == 403 -> GallogListRead(PostListResult.Blocked, "403")
+            reply.status !in 200..299 -> GallogListRead(PostListResult.Failed, "HTTP ${reply.status}")
+            else -> parseGallogListPage(reply.text, postType, guest = false, today = today(), gno = gno).also { read ->
+                val result = read.result
                 if (cachePostData && result is PostListResult.Success) result.collectedPosts.forEach { post ->
                     post.postUrl?.takeIf(String::isNotEmpty)?.let { postUrlMap[post.postNo] = it }
                     postDcconMap[post.postNo] = post.isDccon
@@ -264,8 +284,9 @@ internal class WebCleaner(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        // 갤로그 문이 막힘으로 보내지 않은 것도 여기로 온다(앱은 Blocked, 엔진은 둘 다 목록 못 읽음으로 멈춘다).
-        if (WebGallogGate.blockedLeftMillis() != null) PostListResult.Blocked else PostListResult.Failed
+        // 갤로그 문이 막힘으로 보내지 않은 것도 여기로 온다(앱은 Blocked, 엔진은 막힘이면 다시 받지 않고 멈춘다).
+        if (WebGallogGate.blockedLeftMillis() != null) GallogListRead(PostListResult.Blocked, "갤로그 막힘", gallogBlocked = true)
+        else GallogListRead(PostListResult.Failed, "통신 오류")
     }
 
     // 글 보기(앱 Cleaner와 같은 주소·판정). 요청 간격은 엔진이 앱과 같이 둔다. 연결이 안 되면(status 0) 못 읽음.

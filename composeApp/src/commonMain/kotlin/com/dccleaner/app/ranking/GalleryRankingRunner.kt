@@ -54,8 +54,8 @@ object GalleryRankingRunner {
         if (_state.value is GalleryRankingState.Running) return false
         commentsJob = null
         skipping = false
+        // 지난 결과 파일은 새 결과가 나올 때 바꾼다. 도중에 프로세스가 죽어도 다시 켜면 지난 결과가 남아 있게.
         _state.value = GalleryRankingState.Running(request, null, CrawlProgress(CrawlProgress.Stage.RESOLVING))
-        forgetSaved()
         // 연간처럼 몇 시간 걸리는 수집 중에 PC가 잠들지 않게 한다. 취소·실패에도 use가 닫는다.
         job = scope.launch {
             holdRankingAwake().use {
@@ -73,7 +73,8 @@ object GalleryRankingRunner {
                 val saved = (outcome as? GalleryRankingState.Done)?.let { runCatching { GalleryRankingStore.encode(it) }.getOrNull() }
                 lockOn(fileLock) {
                     val current = _state.value.let { it is GalleryRankingState.Running && it.request === request }
-                    if (saved != null && current) ResultFiles.write(GalleryRankingStore.FILE, saved)
+                    // 실패했거나 글자로 못 바꿨으면 지난 결과를 지운다(다시 켰을 때 실패 대신 지난 결과가 뜨지 않게).
+                    if (current) if (saved != null) ResultFiles.write(GalleryRankingStore.FILE, saved) else ResultFiles.delete(GalleryRankingStore.FILE)
                     // 취소 뒤 새로 시작했다면 이전 작업의 결과로 덮어쓰지 않는다.
                     replaceIfCurrent(request) { outcome }
                 }

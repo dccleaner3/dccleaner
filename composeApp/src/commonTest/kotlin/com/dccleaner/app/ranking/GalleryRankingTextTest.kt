@@ -186,7 +186,7 @@ class GalleryRankingTextTest {
         assertEquals("4개", weekResult.metricValue(chulsoo, RankingSort.POST, perDay = false))
         assertEquals("0개", weekResult.metricValue(chulsoo, RankingSort.COMMENT, perDay = true))
         // 1년 글 4개(하루 약 0.01개)는 0개로 반올림하지 않는다. 진짜 0은 그대로 0개.
-        val year = weekResult.copy(period = RankingPeriod.YEAR, dates = LocalDate(2025, 1, 1)..LocalDate(2025, 12, 31))
+        val year = weekResult.copy(period = RankingPeriod.YEAR, dates = LocalDate(2025, 1, 1)..LocalDate(2025, 12, 31), averageDays = 365.0)
         assertEquals("0.1개 미만", year.metricValue(chulsoo, RankingSort.POST, perDay = true))
         assertEquals("0개", year.metricValue(chulsoo, RankingSort.COMMENT, perDay = true))
     }
@@ -200,6 +200,23 @@ class GalleryRankingTextTest {
         val tied = GalleryRankingResult(gallery, RankingPeriod.DAY, day..day,
             mapOf(RankingSort.POST to listOf(user("a", 5), user("b", 5), user("c", 4))), 14, 0)
         assertTrue("1. a(a) — 글 5개\n1. b(b) — 글 5개\n3. c(c) — 글 4개" in tied.toText(metricOnly = true, sorts = listOf(RankingSort.POST)))
+    }
+
+    @Test
+    fun thisWeekAverageCountsTodayOnlyUpToNow() {
+        // 이번 주(월~수, 수요일 정오): 지난 이틀 + 오늘 반나절 = 2.5일로 나눈다. 지난주처럼 끝난 기간은 7일 그대로.
+        val thisWeek = LocalDate(2026, 10, 5)..LocalDate(2026, 10, 7)
+        assertEquals(2.5, averageDays(thisWeek, LocalDateTime(2026, 10, 7, 12, 0)))
+        assertEquals(7.0, averageDays(week, LocalDateTime(2026, 10, 7, 12, 0)))
+        assertEquals(1.0, averageDays(day..day, LocalDateTime(2026, 10, 17, 6, 0)))
+        // 수집이 끝난 때가 아니라 시작한 때로 센다(자정을 넘겨 끝나도 2.5일).
+        assertEquals(2.5, GalleryRankingAggregator.Accumulator(thisWeek, emptySet(), startedAt = LocalDateTime(2026, 10, 7, 12, 0))
+            .result(gallery, RankingPeriod.WEEK, 10).averageDays)
+        val users = listOf(RankedUser("a", "a", 300, 10, 0, 1, 0))
+        val result = GalleryRankingResult(gallery, RankingPeriod.WEEK, thisWeek, mapOf(RankingSort.TIME to users, RankingSort.POST to users), 10, 0,
+            averageDays = 2.5)
+        assertEquals("4개", result.metricValue(users[0], RankingSort.POST, perDay = true))
+        assertEquals("2시간 0분", result.activityValue(users[0]))
     }
 
     @Test

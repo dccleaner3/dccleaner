@@ -364,4 +364,31 @@ class UserPostSearchTest {
         val e = assertFailsWith<UserPostSearchException> { crawler.gallogNickname("nobody") }
         assertTrue("식별코드" in e.message.orEmpty())
     }
+
+    /** 갤로그 한 쪽만 빈 응답(첫 화면은 정상 = 막힘 아님)이면 실패로 멈추지 않고 다시 받는다. */
+    @Test
+    fun aBlankGallogReplyThatIsNotABlockIsFetchedAgain(): Unit = runBlocking {
+        com.dccleaner.app.runtime.GallogWork.gapMillis = 0
+        com.dccleaner.app.runtime.GallogWork.startGapMillis = 0
+        com.dccleaner.app.runtime.GallogWork.slowStartGapMillis = 0
+        com.dccleaner.app.runtime.GallogWork.resetForTest()
+        val nickRequests = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val home = chain.request().url.encodedPath == "/"
+            val body = when {
+                home -> "<html>갤로그</html>"
+                nickRequests.incrementAndGet() == 1 -> ""
+                else -> """<div class="gallog_top"><strong class="nick_name">아이똘</strong></div>"""
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody()).build()
+        }.build()
+        try {
+            assertEquals("아이똘", UserPostSearchCrawler(client).gallogNickname("cling2258"))
+            assertEquals(2, nickRequests.get())
+            assertFalse(com.dccleaner.app.runtime.GallogWork.isBlocked)
+        } finally {
+            com.dccleaner.app.runtime.GallogWork.resetForTest()
+        }
+    }
 }

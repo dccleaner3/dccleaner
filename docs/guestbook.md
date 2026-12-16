@@ -37,7 +37,7 @@ faq:
 
 디시클리너에 **식별코드 목록**과 **메시지**만 넣으면, 여러 사람의 방명록에 같은 글을 한 번에 남겨요. 목록이 없으면 **갤창랭킹**으로 갤러리에서 활동한 사람들의 식별코드를 바로 뽑을 수 있어요.
 
-[디시클리너 무료 다운로드](https://github.com/dccleaner3/dccleaner/releases){: .cta} <span class="platforms">Android · Windows · macOS</span>
+[디시클리너 무료 다운로드](https://github.com/dccleaner3/dccleaner/releases){: .cta} <span class="platforms">Android · Windows · macOS · [iOS](./iphone.html)</span>
 
 {: .jump}
 [사용법](#how-to) [갤창랭킹에서 가져오기](#from-ranking) [이미 보낸 사람 빼기](#skip-sent) [알아 두면 좋아요](#tips) [자주 묻는 질문](#faq)
@@ -136,7 +136,7 @@ faq:
 
 - **한 사람에게 한 번씩, 차례대로** 보내요. 실패해도 다시 시도하지 않아요.
 - 비밀글이 아닌 **일반 방명록**으로 남겨요.
-- **Android**는 다른 앱을 써도 계속 보내요.
+- **Android**는 다른 앱을 써도 계속 보내요. **iPhone**은 사파리를 나가거나 화면을 끄면 멈춰요.
 
 > 본인 계정으로, 받는 사람이 불편하지 않은 내용만 보내 주세요. 같은 글을 너무 많이 보내면 디시인사이드 정책에 따라 제한될 수 있어요. 디시클리너는 디시인사이드의 공식 프로그램이 아니에요.
 

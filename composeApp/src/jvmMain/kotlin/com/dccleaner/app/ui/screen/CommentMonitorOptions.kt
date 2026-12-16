@@ -81,6 +81,7 @@ import com.dccleaner.app.network.COMMENT_CLEANER_REGEX_PREFIX
 import com.dccleaner.app.network.blockedIdRule
 import com.dccleaner.app.network.blockedIpRule
 import com.dccleaner.app.network.blockedNickRule
+import com.dccleaner.app.network.keywordRule
 import com.dccleaner.app.network.commentCleanerRuleProblem
 import com.dccleaner.app.network.COMMENT_REGEX_WIDENS
 import com.dccleaner.app.runtime.REGEX_MATCHES_EMPTY
@@ -148,7 +149,7 @@ internal fun decodePacks(text: String) = text.lineSequence().mapNotNull { line -
  * 서비스·PC 감시는 키워드 목록 하나만 받아서 이렇게 줄 머리로 섞어 넘긴다([CommentRules]가 나눈다).
  */
 internal fun commentCleanerRules(keywords: String, people: List<String>, dccons: List<BlockedDccon>, packs: List<BlockedPack>): List<String> =
-    (parseKeywords(keywords).filter(::validKeyword) +
+    (parseKeywords(keywords).filter(::validKeyword).map(::keywordRule) +
         PERSON_FIELDS.zip(people).flatMap { (field, text) -> parseKeywords(text).mapNotNull(field.rule) } +
         (dccons.map { it.path } + packs.flatMap { it.paths }).map { COMMENT_CLEANER_DCCON_PREFIX + it }).distinct()
 

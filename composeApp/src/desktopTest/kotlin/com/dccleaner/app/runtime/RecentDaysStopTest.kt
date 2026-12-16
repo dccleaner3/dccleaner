@@ -95,8 +95,9 @@ class RecentDaysStopTest {
         for (newest in listOf(false, true)) {
             val fake = FakePagedGallog(items())
             var calls = 0
-            // 기본 순서는 경계를 찾은 뒤 3쪽을 지우고 2쪽을 읽을 때, 최근부터는 첫 묶음을 지운 뒤 1쪽을 다시 읽을 때 한 번 끊긴다.
-            fake.onList = { ++calls != if (newest) 2 else 6 }
+            // 기본 순서는 경계를 찾은 뒤 3쪽을 지우고 2쪽을 읽을 때, 최근부터는 첫 묶음을 지운 뒤 1쪽을 다시 읽을 때 끊긴다
+            // (다시 받기 두 번까지 모두 실패).
+            fake.onList = { ++calls !in (if (newest) 2 else 6).let { it until it + 1 + LIST_READ_RETRIES } }
             val controller = controllerFor(fake)
             try {
                 controller.startRecent("comment", newest)

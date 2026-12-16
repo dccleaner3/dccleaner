@@ -1,6 +1,7 @@
 package com.dccleaner.app.remote
 
 import com.dccleaner.app.model.RemoteBannerConfig
+import com.dccleaner.app.ui.card.isVersionNewer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
@@ -29,9 +30,14 @@ fun parseRemoteBanner(response: String): RemoteBannerConfig? = runCatching {
             ?.takeIf { it.startsWith("https://") || it.startsWith("http://") },
         backgroundColor = json.stringOrNull("backgroundColor"),
         textColor = json.stringOrNull("textColor"),
-        dismissible = json["dismissible"]?.jsonPrimitive?.booleanOrNull ?: true
+        dismissible = json["dismissible"]?.jsonPrimitive?.booleanOrNull ?: true,
+        maxVersion = json.stringOrNull("maxVersion")?.takeIf { it.isNotBlank() }
     )
 }.getOrNull()
+
+/** [RemoteBannerConfig.maxVersion]보다 새 앱에는 띠를 숨긴다. */
+fun RemoteBannerConfig.showsOn(appVersion: String): Boolean =
+    maxVersion == null || !isVersionNewer(appVersion, maxVersion)
 
 private fun Map<String, JsonElement>.stringOrNull(key: String): String? =
     this[key]?.jsonPrimitive?.contentOrNull

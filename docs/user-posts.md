@@ -14,7 +14,7 @@ howto:
     - "더 예전 글은 더 불러오기나 처음 글까지 계속 찾기로 이어서 찾아요. 글을 누르면 바로 열려요."
 faq:
   - q: "디시 반고닉 글 검색 사이트가 따로 있나요?"
-    a: "아니요. 웹사이트는 없고, 디시클리너 앱의 **더보기 → 반고닉 글 찾기**에서 갤러리와 식별코드만 넣으면 돼요. Android, Windows, macOS 앱에서 쓸 수 있어요."
+    a: "아니요. 웹사이트는 없고, 디시클리너 앱의 **더보기 → 반고닉 글 찾기**에서 갤러리와 식별코드만 넣으면 돼요. Android, Windows, macOS 앱과 아이폰 사파리([설치 방법](./iphone.html))에서 쓸 수 있어요."
   - q: "디시 식별코드로 글 검색은 어떻게 하나요?"
     a: "**찾을 사람**에서 **식별코드**를 고르고 식별코드를 넣은 뒤 **글 찾기**를 누르세요. 갤로그 주소(`gallog.dcinside.com/식별코드`)를 통째로 붙여 넣어도 식별코드만 알아서 꺼내요."
   - q: "고닉 작성글도 찾을 수 있나요?"
@@ -37,7 +37,7 @@ faq:
 
 갤러리 주소와 **식별코드**만 넣으면, 디시클리너가 그 사람이 갤러리에 쓴 글만 골라 최신순으로 모아 줘요. **유동 IP**로 찾는 것도 돼요.
 
-[디시클리너 무료 다운로드](https://github.com/dccleaner3/dccleaner/releases){: .cta} <span class="platforms">Android · Windows · macOS</span>
+[디시클리너 무료 다운로드](https://github.com/dccleaner3/dccleaner/releases){: .cta} <span class="platforms">Android · Windows · macOS · [iOS](./iphone.html)</span>
 
 {% include demo-video.html name="user-posts" caption="식별코드만 넣으면 그 사람이 쓴 글이 모여요" label="디시클리너 반고닉 글 찾기 화면에서 갤러리 ID와 식별코드를 넣고 글 찾기를 누르자 찾은 글이 한 줄씩 늘어나는 예시 영상" %}
 
@@ -133,6 +133,7 @@ faq:
 
 - **Android**: 디시 앱이 깔려 있으면 디시 앱으로, 없으면 앱 안 브라우저로 열어요.
 - **PC**: 기본 브라우저로 열어요.
+- **iPhone**: 사파리 새 탭에서 모바일 글로 열어요.
 
 다른 사람이나 다른 갤러리를 찾으려면 결과 오른쪽 위 **새로 찾기**를 눌러요. 찾은 글이 있으면 사라지기 전에 한 번 더 물어요.
 

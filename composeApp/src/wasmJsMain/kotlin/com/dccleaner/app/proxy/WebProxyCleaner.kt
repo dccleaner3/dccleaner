@@ -165,6 +165,7 @@ internal class WebProxyCleanerBackend(
     override fun isoInstant(epochMillis: Long): String = jsIso(epochMillis.toDouble())
     // 서버 허용 목록(android·windows·macos·other)에 아이폰이 없어 other로 센다.
     override val funnelPlatform: String = "other"
+    override val eventPlatform: String = "ios"
     override suspend fun readRefreshToken(): String? = webStorage.freshToken()
     override suspend fun writeRefreshToken(token: String) = webStorage.saveToken(token)
 }

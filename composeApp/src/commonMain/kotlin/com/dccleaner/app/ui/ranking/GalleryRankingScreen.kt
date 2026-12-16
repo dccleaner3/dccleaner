@@ -36,6 +36,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import com.dccleaner.app.ui.dialog.keepWords
@@ -55,6 +56,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -99,6 +101,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.ranking.CrawlProgress
@@ -418,18 +421,18 @@ private fun weekday(date: LocalDate) = date.dayOfWeek.koreanShort
 private fun yearPrefix(date: LocalDate, today: LocalDate) = if (date.year != today.year) "${date.year}년 " else ""
 
 @Composable
-private fun <T> ChoiceRow(options: List<T>, selected: T, label: (T) -> String, uiColors: UiColors, check: Boolean = true,
-                          onSelect: (T) -> Unit) {
+private fun <T> ChoiceRow(options: List<T>, selected: T, label: (T) -> String, uiColors: UiColors, onSelect: (T) -> Unit) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         options.forEachIndexed { index, option ->
             SegmentedButton(
                 selected = selected == option,
                 onClick = { onSelect(option) },
                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                icon = { if (check) SegmentedButtonDefaults.Icon(selected == option) },
+                // 체크 표시는 좁은 폰·큰 글자에서 "일/간"처럼 글자를 꺾어 뺀다(삭제 조건 시트처럼 색으로만 고른 칸을 보인다).
+                icon = {},
                 colors = SegmentedButtonDefaults.colors(activeContainerColor = uiColors.primary.copy(alpha = 0.16f),
                     activeContentColor = uiColors.primary)
-            ) { Text(label(option)) }
+            ) { Text(label(option), maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = LocalTextStyle.current.fontSize)) }
         }
     }
 }
@@ -860,7 +863,7 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
         }
 
         Spacer(Modifier.size(12.dp))
-        ChoiceRow(ResultView.entries, view, { it.label }, uiColors, check = false) { view = it; message = null }
+        ChoiceRow(ResultView.entries, view, { it.label }, uiColors) { view = it; message = null }
         Spacer(Modifier.size(12.dp))
         PreviewBox(uiColors, onOpen = if (view == ResultView.TEXT || preview != null) { { showLarge = true } } else null,
             start = if (view == ResultView.IMAGE) previewStart else 0f, startKey = if (view == ResultView.IMAGE) preview else view) {
@@ -926,7 +929,11 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
                             colors = SegmentedButtonDefaults.colors(activeContainerColor = uiColors.primary.copy(alpha = 0.16f),
                                 activeContentColor = uiColors.primary),
                             modifier = Modifier.heightIn(max = 40.dp)
-                        ) { Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+                        ) {
+                            // 폭이 고정이라 큰 글자에서는 잘리지 않게 글자를 줄인다.
+                            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                                autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = MaterialTheme.typography.labelLarge.fontSize))
+                        }
                     }
                 }
             }
@@ -1330,7 +1337,8 @@ private fun RankingDatePicker(initial: LocalDate, latest: LocalDate, onPick: (Lo
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } }
     ) {
-        DatePicker(state = state, showModeToggle = false)
+        // 가로 폰처럼 낮은 화면에서는 달력이 잘리므로 스크롤한다(고르기·취소 버튼은 창이 늘 보이게 둔다).
+        DatePicker(state = state, showModeToggle = false, modifier = Modifier.verticalScroll(rememberScrollState()))
     }
 }
 

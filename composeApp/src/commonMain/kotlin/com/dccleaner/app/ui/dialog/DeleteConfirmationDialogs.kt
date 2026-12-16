@@ -51,6 +51,8 @@ import com.dccleaner.app.model.ProxyCleanerQuote
 import com.dccleaner.app.model.fastBudgetCounts
 import com.dccleaner.app.model.calculateQuote
 import com.dccleaner.app.model.formatWon
+import com.dccleaner.app.model.ProxyGalleryHint
+import com.dccleaner.app.model.PROXY_TOO_MANY_GALLERIES_MESSAGE
 import com.dccleaner.app.ui.proxy.UltraButton
 import androidx.compose.foundation.BorderStroke
 
@@ -70,7 +72,9 @@ data class ProxyStartSummary(
     /** 남은 삭제 개수를 다시 읽는 중. */
     val refreshing: Boolean = false,
     /** [activeJob] 중 이 계정 작업을 중단했고 정산을 기다리는 중("마무리 중"). */
-    val settling: Boolean = false
+    val settling: Boolean = false,
+    /** 고른 갤러리 수 안내. [ProxyGalleryHint.TooMany]면 시작하지 않는다. */
+    val galleryHint: ProxyGalleryHint? = null
 ) {
     /** 충전 탭이 채울 개수(계정 전체 − 잔고)의 견적. 잔고로 다 지울 수 있으면 null. 최소 결제 금액이 있어 개수가 더 늘 수 있다. */
     val chargeQuote: ProxyCleanerQuote?
@@ -90,7 +94,7 @@ private fun PhaseSummary(index: Int?, phase: DeleteDialogPhase, uiColors: UiColo
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("${index?.let { "${it + 1}. " }.orEmpty()}${phase.label} · 갤러리 ${phase.galleryNames.size}개", fontWeight = FontWeight.SemiBold)
+                    Text("${index?.let { "${it + 1}. " }.orEmpty()}${phase.label} · 갤러리 ${formatNumber(phase.galleryNames.size.toLong())}개", fontWeight = FontWeight.SemiBold)
                     if (!expanded) GallerySummaryLine(phase.galleryNames, uiColors)
                 }
                 Icon(
@@ -112,7 +116,7 @@ private fun GallerySummaryLine(names: List<String>, uiColors: UiColors) {
     Row {
         Text(names.take(2).joinToString(" · "), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
             color = uiColors.textSecondary)
-        if (names.size > 2) Text(" 외 ${names.size - 2}개", maxLines = 1, softWrap = false, color = uiColors.textSecondary)
+        if (names.size > 2) Text(" 외 ${formatNumber((names.size - 2).toLong())}개", maxLines = 1, softWrap = false, color = uiColors.textSecondary)
     }
 }
 
@@ -160,7 +164,8 @@ fun StartDeletionDialog(
     val activeProxy = proxy?.takeIf { useProxy }
     val needsCharge = activeProxy != null && !activeProxy.activeJob && activeProxy.balance != null &&
         activeProxy.balance < 1L
-    val proxyBlocked = proxy?.activeJob == true || proxy?.starting == true || (activeProxy != null && activeProxy.balance == null)
+    val proxyBlocked = proxy?.activeJob == true || proxy?.starting == true ||
+        (activeProxy != null && (activeProxy.balance == null || activeProxy.galleryHint == ProxyGalleryHint.TooMany))
     val targetLabel = if (deleteType == "posting") "게시글" else "댓글"
     var galleriesExpanded by remember { mutableStateOf(false) }
 
@@ -217,7 +222,7 @@ fun StartDeletionDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("삭제할 갤러리 · ${selectedGalleryCount}개", fontWeight = FontWeight.SemiBold)
+                                    Text("삭제할 갤러리 · ${formatNumber(selectedGalleryCount.toLong())}개", fontWeight = FontWeight.SemiBold)
                                     if (!galleriesExpanded) GallerySummaryLine(selectedGalleryNames, uiColors)
                                 }
                                 Icon(
@@ -272,24 +277,34 @@ fun StartDeletionDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = uiColors.textSecondary
                                 )
+                                if (proxy.galleryHint == ProxyGalleryHint.SuggestAll) Text(
+                                    "전부 고르면 더 빨리 지워요",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = uiColors.textSecondary
+                                )
                                 if (useProxy) {
+                                    // 갤러리가 너무 많으면 시작할 수 없어 빨간 안내가 카드 마지막 줄이 되게 잔고 안내를 숨긴다.
+                                    val tooMany = !proxy.activeJob && proxy.galleryHint == ProxyGalleryHint.TooMany
                                     val warning = when {
                                         // 무엇이 도는지는 아래 버튼이 말한다("초고속 삭제 마무리 중"·"진행 중").
                                         proxy.activeJob -> "끝나면 시작할 수 있어요"
+                                        proxy.galleryHint == ProxyGalleryHint.TooMany -> PROXY_TOO_MANY_GALLERIES_MESSAGE
                                         proxy.balance == null -> "남은 개수를 못 읽었어요"
                                         else -> null
                                     }
                                     if (warning != null) Row(verticalAlignment = Alignment.CenterVertically) {
                                         // 작업이 끝나길 기다리는 건 오류가 아니라 주황으로 둔다.
+                                        // 갤러리 안내는 카드 다른 줄과 같은 크기로 둔다.
                                         Text(warning.keepWords(), Modifier.weight(1f), color = if (proxy.activeJob) uiColors.warningText else uiColors.danger,
-                                            fontWeight = FontWeight.Medium)
+                                            style = if (tooMany) MaterialTheme.typography.bodySmall else LocalTextStyle.current,
+                                            fontWeight = if (tooMany) null else FontWeight.Medium)
                                         if (!proxy.activeJob && proxy.balance == null && onRetryBalance != null) {
                                             TextButton(onClick = onRetryBalance, enabled = !proxy.refreshing) {
                                                 Text(if (proxy.refreshing) "확인 중…" else "다시 확인")
                                             }
                                         }
                                     }
-                                    val partial = !proxy.activeJob && !needsCharge && proxy.balance != null && proxy.balance < proxy.estimatedCount
+                                    val partial = !tooMany && !proxy.activeJob && !needsCharge && proxy.balance != null && proxy.balance < proxy.estimatedCount
                                     val quote = proxy.chargeQuote
                                     // 결제 전에 금액을 먼저 보여 준다. 잔고가 없는 건 오류가 아니라 다음 단계다.
                                     if ((needsCharge || partial) && !proxy.activeJob) Surface(
@@ -299,7 +314,8 @@ fun StartDeletionDialog(
                                     ) {
                                         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (partial) 4.dp else 12.dp)) {
                                             Text(
-                                                (if (needsCharge) "충전하면 바로 시작할 수 있어요"
+                                                (if (needsCharge && tooMany) "갤러리를 다시 고른 뒤 시작할\u00A0수\u00A0있어요"
+                                                else if (needsCharge) "충전하면 바로 시작할 수 있어요"
                                                 else "남은 ${formatNumber(proxy.balance ?: 0L)}개만 지우고 멈춰요").keepWords(),
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -311,7 +327,7 @@ fun StartDeletionDialog(
                                             } else if (quoteText != null) Text(quoteText, color = uiColors.primary, fontWeight = FontWeight.Bold)
                                         }
                                     }
-                                    Text(
+                                    if (!tooMany) Text(
                                         proxy.balance?.takeIf { !needsCharge && !partial && !proxy.activeJob }
                                             ?.let { "남은 ${formatNumber(it)}개 중 지운 만큼만 빠져요" }?.keepWords() ?: "지운 만큼만 빠져요",
                                         style = MaterialTheme.typography.bodySmall,

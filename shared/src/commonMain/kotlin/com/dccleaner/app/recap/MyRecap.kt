@@ -141,7 +141,9 @@ data class MyRecap(
     /** 날짜별 글·댓글 수(쓴 날만, 기간 안). 잔디 카드가 쓴다. */
     val daily: Map<LocalDate, Int> = emptyMap(),
     /** 로그인 없이 넣은 갤로그로 만든 리캡이면 그 갤로그 닉네임(제목을 "나" 대신 이 이름으로). 로그인 리캡은 null. */
-    val owner: String? = null
+    val owner: String? = null,
+    /** 합친 계정 수([mergeRecaps]). 혼자면 1. */
+    val accounts: Int = 1
 ) {
     /** 가장 오래 쉰 날 수. */
     val longestBreakDays: Int get() = longestBreak?.let { (a, b) -> a.daysUntil(b) + 1 } ?: 0
@@ -395,7 +397,7 @@ fun recapMarks(texts: Sequence<String>): RecapMarks {
 }
 
 /** 같은 이름의 다른 갤이 함께 오르면 정식이 아닌 쪽에 종류를 붙인다("주식 (마이너)"). */
-private fun labelSameNames(list: List<GalleryCount>): List<GalleryCount> {
+internal fun labelSameNames(list: List<GalleryCount>): List<GalleryCount> {
     val dup = list.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
     return list.map { g ->
         if (g.name !in dup || g.kind == null || g.kind == GalleryKind.MAJOR) g
@@ -448,7 +450,7 @@ fun galleryShortName(name: String): String {
     return if (base.endsWith("갤")) base else "${base}갤"
 }
 
-private val SAME_NAME_LABEL = Regex("""(.+?) \((정식|마이너|미니)\)""")
+internal val SAME_NAME_LABEL = Regex("""(.+?) \((정식|마이너|미니)\)""")
 
 /**
  * 이미지에 넣을 자주 쓴 말. 갤 이름을 가리면 많이 간 갤러리 이름과 겹치는 말(이름에 들어 있거나 이름을 품은 말)도 뺀다
@@ -498,6 +500,9 @@ object TypeRule {
 
 /** 리캡 기간 날 수(1월 1일~오늘, 1월 초엔 지난해 1년). */
 fun recapPeriodDays(r: MyRecap): Int = r.from.daysUntil(r.to) + 1
+
+/** 기간 중 쓴 날 비율(%). 100%는 정말 모든 날 썼을 때만 보이게 내림한다(348일 / 349일이 100%로 보이지 않게). */
+fun recapActiveDaysPercent(r: MyRecap): Long = r.activeDays * 100L / recapPeriodDays(r).coerceAtLeast(1)
 
 /**
  * 한 줄 유형. 드문 것부터 보고 처음 맞는 하나(실제 리캡 이미지에서 그 사람의 가장 두드러진 점이 뽑히게).
