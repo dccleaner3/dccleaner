@@ -46,7 +46,12 @@ class ScreenFeatures(
      */
     val inBrowser: Boolean = false,
     /** 있으면 업데이트를 누른 뒤 "설치했으면 새로고침해 주세요" 띠를 남기고 그 버튼이 이걸 부른다(아이폰: 페이지 새로고침). */
-    val reloadPage: (() -> Unit)? = null
+    val reloadPage: (() -> Unit)? = null,
+    /**
+     * 있으면 앱이 받지 못한 디시콘 그림([url])을 이걸로 그린다. 사파리는 디시콘 파일을 읽을 수 없지만(디시가 다른 사이트 읽기를 막음)
+     * 페이지가 그림으로 띄우는 건 되어서, 아이폰은 이 자리 뒤에 페이지 그림을 깔아 보인다.
+     */
+    val pageDcconImage: (@Composable (url: String, description: String, modifier: Modifier) -> Unit)? = null
 )
 
 val LocalScreenFeatures = staticCompositionLocalOf { ScreenFeatures() }

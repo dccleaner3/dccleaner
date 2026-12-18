@@ -17,14 +17,14 @@ val localAdJsonBuildConfigValue = localAdJson
 android {
     namespace = "com.dccleaner.app"
     compileSdk {
-        version = release(37)
+        version = release(37) { minorApiLevel = 1 }
     }
 
     defaultConfig {
         applicationId = "com.dccleaner.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3100
+        versionCode = 3110
         versionName = dccleanerVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

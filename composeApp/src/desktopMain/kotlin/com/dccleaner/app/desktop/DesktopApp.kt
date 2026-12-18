@@ -1228,8 +1228,8 @@ fun DesktopDccleanerApp(
             onDeleteOptionsSectionPosition = {},
             onFilterOptionsSectionPosition = {},
             onValidateTwocaptchaKey = { key ->
-                (cleaner.check2CaptchaKey(key) == true).also { valid ->
-                    if (valid) {
+                cleaner.check2CaptchaKey(key).also { valid ->
+                    if (valid == true) {
                         // 키를 새로 확인했으면 쓰려는 것이다(쓰지 않음을 푼다).
                         if (twoCaptchaOff) { twoCaptchaOff = false; themeStore.saveTwoCaptchaOff(false) }
                         twoCaptchaKeyAfterCheck(key, twocaptchaKey, true, twoCaptchaOff)?.let {

@@ -32,6 +32,8 @@ class GalleryRankingRunnerTest {
     private var commentGate = CountDownLatch(0)
     /** 켜면 디시가 모든 요청에 503으로 답한다. */
     @Volatile private var down = false
+    /** 이 번호 글의 댓글만 디시가 늘 알 수 없는 응답(JSON 아님)으로 답한다. */
+    @Volatile private var brokenComments: String? = null
 
     /** 2번 글은 개념글(조회 500), 1번 글은 일반 글(조회 100). 둘 다 댓글 3개. */
     private fun row(no: Long, nick: String, uid: String, time: String) = """
@@ -48,7 +50,7 @@ class GalleryRankingRunnerTest {
             url.encodedPath == "/board/comment/" -> {
                 commentGate.await(10, TimeUnit.SECONDS)
                 val no = (chain.request().body as FormBody).let { form -> (0 until form.size).first { form.name(it) == "no" }.let(form::value) }
-                """{"comments":[""" + (0 until 3).joinToString(",") {
+                if (no == brokenComments) "<html>안내</html>" else """{"comments":[""" + (0 until 3).joinToString(",") {
                     // 글마다 첫 댓글은 디시콘, 마지막 댓글은 답글.
                     val memo = if (it == 0) "<img class='written_dccon' src='https://dcimg5.dcinside.com/dccon.php?no=1'>" else "$no-$it"
                     """{"name":"댓글러","user_id":"commenter","ip":"","reg_date":"2026.10.17 11:0$it:00","memo":"$memo","del_yn":"N","nicktype":"00","gallog_icon":"","depth":${if (it == 2) 1 else 0}}"""
@@ -156,6 +158,7 @@ class GalleryRankingRunnerTest {
         assertTrue(GalleryRankingRunner.start(request))
         val done = assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running }).result
         assertFalse(done.commentsSkipped)
+        assertFalse(done.commentsMissing)
         assertEquals(2, done.postCount)
         assertEquals(6, done.commentCount)
         assertEquals(listOf("댓글러(commenter)"), done.byComment.map { it.displayName })
@@ -178,6 +181,16 @@ class GalleryRankingRunnerTest {
         assertReleasedAwake()
     }
 
+    @Test fun aCommentPageThatNeverComesIsFlaggedOnTheResult() {
+        brokenComments = "1"
+        assertTrue(GalleryRankingRunner.start(request))
+        val done = assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running }).result
+        assertTrue(done.commentsMissing)
+        assertEquals(3, done.commentCount) // 2번 글 댓글만 셌다
+        assertTrue(done.countingRules().first().second.any { it.first == "받지 못한 댓글" })
+        assertReleasedAwake()
+    }
+
     @Test fun skippingCommentsBuildsAPostOnlyResult() {
         commentGate = CountDownLatch(1)
         assertTrue(GalleryRankingRunner.start(request))
@@ -188,6 +201,7 @@ class GalleryRankingRunnerTest {
         commentGate.countDown() // 멈춘 뒤 도착한 댓글은 버려져야 한다
         val done = assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running }).result
         assertTrue(done.commentsSkipped)
+        assertFalse(done.commentsMissing, "건너뛴 결과는 받지 못한 댓글로 알리지 않는다")
         assertEquals(2, done.postCount)
         assertEquals(0, done.commentCount)
         assertTrue(done.byComment.isEmpty())

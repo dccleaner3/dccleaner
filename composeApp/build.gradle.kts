@@ -20,14 +20,14 @@ kotlin {
 
     android {
         namespace = "com.dccleaner.composeapp"
-        compileSdk = 37
+        compileSdk { version = release(37) { minorApiLevel = 1 } }
         minSdk = 26
         withHostTest {}
     }
 
     jvm("desktop")
 
-    // 아이폰 사파리(유저스크립트)에서 같은 화면을 그린다(Wasm). 사파리 27.2 흰 화면 우회는 맨 아래 unpackSkikoWasmRuntime.
+    // 아이폰 사파리(유저스크립트)에서 같은 화면을 그린다(Wasm). 사파리 27.2 흰 화면 우회는 맨 아래 unpackSkikoRuntimeForWasmJs.
     @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
     wasmJs {
         browser {
@@ -101,10 +101,10 @@ kotlin {
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.jna)
-                // Compose UI가 이미 쓰는 뒤로 가기 처리기(Esc). 열린 창·시트보다 늦게 받게 같은 처리기로 둔다. 버전은 Compose UI 1.12.1이 끌어오는 것.
+                // Compose UI가 이미 쓰는 뒤로 가기 처리기(Esc). 열린 창·시트보다 늦게 받게 같은 처리기로 둔다. 버전은 Compose UI 1.13.0이 끌어오는 것.
                 implementation("org.jetbrains.androidx.navigationevent:navigationevent-compose:1.1.0")
                 // PC 충전 창의 오픈채팅 주소 QR. 의존성 없는 순수 자바 인코더.
-                implementation("com.google.zxing:core:3.5.3")
+                implementation("com.google.zxing:core:3.5.4")
             }
         }
     }
@@ -201,8 +201,9 @@ tasks.register("verifyDesktopRuntimeRestore", Exec::class) {
 // shortcut: iOS·macOS 사파리 27.2의 WebKit 버그(329421, JS에서 Wasm으로 꼬리 호출하면 소수 인자가 0이 됨) 때문에
 // 웹 Compose가 흰 화면이 된다(CMP-10986). skiko.mjs의 전달 함수를 try 안에서 부르게 바꿔 꼬리 호출을 피한다.
 // 사파리 27.3 이상이 충분히 퍼지거나 skiko가 직접 고치면 지운다.
-tasks.matching { it.name == "unpackSkikoWasmRuntime" }.configureEach {
-    val skikoFile = layout.buildDirectory.file("compose/skiko-for-web-runtime/skiko.mjs")
+// named: Compose가 작업 이름을 바꾸면(1.13에서 unpackSkikoWasmRuntime → 이 이름) 여기서 빌드가 멈춰 우회가 조용히 빠지지 않는다.
+tasks.named("unpackSkikoRuntimeForWasmJs") {
+    val skikoFile = layout.buildDirectory.file("compose/skiko-wasmJs-runtime/skiko.mjs")
     doLast {
         val file = skikoFile.get().asFile
         check(file.exists()) { "skiko.mjs가 없어요: 사파리 꼬리 호출 우회를 확인하세요" }
@@ -213,7 +214,17 @@ tasks.matching { it.name == "unpackSkikoWasmRuntime" }.configureEach {
             // catch에서 다시 던지는 모양이라야 압축기(terser)가 꼬리 호출로 되돌리지 않는다.
             """export let $name = (...a) => { try { return ($name = loadedWasm._["$name"])(...a) } catch (e) { throw e } }"""
         }
-        check(patched != original) { "skiko.mjs 모양이 바뀌었어요: 사파리 꼬리 호출 우회가 적용되지 않았어요" }
+        val all = original.split("loadedWasm._[").size - 1
+        val done = pattern.findAll(original).count()
+        check(done > 0 && done == all) { "skiko.mjs 모양이 바뀌었어요: 전달 함수 ${all}개 중 ${done}개만 사파리 꼬리 호출 우회가 적용됐어요" }
         file.writeText(patched)
     }
+}
+
+// 같은 사파리 버그 때문에: Kotlin 2.5부터 binaryen이 꼬리 호출(return_call)을 만든다(2.4.20까지는 없었음).
+// 소수 인자를 받는 함수에도 생겨서 2.4.20과 같게 끈다. 위 skiko 우회를 지울 때 같이 지운다.
+tasks.withType<org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenExec>().configureEach {
+    val args = binaryenArguments.get()
+    check("--enable-tail-call" in args) { "binaryen 기본 인자가 바뀌었어요: 꼬리 호출 끄기를 다시 확인하세요" }
+    binaryenArguments.set(args - "--enable-tail-call")
 }

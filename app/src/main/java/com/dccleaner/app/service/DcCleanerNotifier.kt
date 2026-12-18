@@ -88,7 +88,7 @@ class DcCleanerNotifier(
             "작업 완료 알림",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "삭제·초고속 삭제·방명록·갤창랭킹이 끝났을 때, 충전 단계(송금 안내·충전됨·충전 미완료), 댓글 자동 정리가 막혔을 때"
+            description = "삭제·초고속 삭제·방명록·갤창랭킹·리캡·반고닉 글 찾기가 끝났을 때, 충전 단계(송금 안내·충전됨·충전 미완료), 댓글 자동 정리가 막혔을 때"
             enableVibration(true)
         }
         notificationManager.createNotificationChannel(completionChannel)

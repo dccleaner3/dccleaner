@@ -1,5 +1,10 @@
 package com.dccleaner.app.ui.recap
 
+import com.dccleaner.app.network.dcconPath
+import com.dccleaner.app.ui.shared.AnimatedPicture
+import com.dccleaner.app.ui.shared.AnimatedPictureImage
+import com.dccleaner.app.ui.shared.StillPicture
+import com.dccleaner.app.ui.shared.decodeAnimatedPicture
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -675,18 +680,20 @@ private fun Story(
     // 낮은 카드(작은 폰·PC 최소 창)는 여백·큰 글자를 한 단계 줄이고 순위 줄을 줄인다.
     val compact = cardHeight < 320.dp
     val platform = rememberRecapScreenPlatform()
-    // 1위 그림을 못 풀면 디시콘 카드를 뺀다(2·3위는 풀린 것만). 사파리판은 디시가 디시콘 그림을 주지 않아(출처 표시가 빠져 거절, 2026-12-15 시뮬레이터)
-    // 그림 없이 횟수만으로 카드를 보인다.
+    // 1위 그림을 못 풀면 디시콘 카드를 뺀다(2·3위는 풀린 것만). 사파리판은 디시가 디시콘 파일을 주지 않아(출처 표시가 빠져 거절, 2026-12-15 시뮬레이터)
+    // 그림 없이 순위를 그대로 두고, 카드가 같은 차례의 주소로 페이지 그림을 띄운다([ScreenFeatures.pageDcconImage]).
     val noDcconPictures = com.dccleaner.app.ui.screen.LocalScreenFeatures.current.inBrowser
     val dccons = remember(done, noDcconPictures) {
-        val decoded = recap.topDccons.map { (url, count) -> done.dcconImages[url]?.let { runCatching { platform.decodeImage(it) }.getOrNull() } to count }
+        val decoded = recap.topDccons.map { (url, count) -> done.dcconImages[url]?.let { dcconPicture(it, platform) } to count }
         when {
             noDcconPictures -> decoded
             decoded.firstOrNull()?.first == null -> emptyList()
             else -> decoded.filter { it.first != null }
         }
     }
-    val cards = storyCards(recap, compact, today, dccons, locked = timer, lockedPause = filling?.takeIf(::recapFillPaused)?.let(::recapFillTitle))
+    // 첫 댓글이 디시콘이면 그 그림(받아 둔 것만). 사파리판은 페이지가 주소로 띄우고, 다른 계정의 첫 댓글은 "디시콘 댓글"이라고만 쓴다.
+    val firstDccon = remember(done) { recap.firstComment?.dcconUrl?.let(done.dcconImages::get)?.let { dcconPicture(it, platform) } }
+    val cards = storyCards(recap, compact, today, dccons, firstDccon, locked = timer, lockedPause = filling?.takeIf(::recapFillPaused)?.let(::recapFillTitle))
     val pager = rememberPagerState { cards.size }
     val scope = rememberCoroutineScope()
     val inset = if (compact) 20.dp else 24.dp
@@ -735,7 +742,7 @@ internal fun storyOrder(available: Set<StoryKind>): List<StoryKind> = StoryKind.
  * [locked](목록을 읽는 중의 진행·남은 시간)가 있으면 아직 없는 장(갤러리·말·디시콘·댓글 습관)을 한 장으로 묶어 유형 앞에 둔다.
  */
 private fun storyCards(
-    r: MyRecap, compact: Boolean, today: LocalDate, dccons: List<Pair<ImageBitmap?, Int>>, locked: RecapTimer? = null, lockedPause: String? = null
+    r: MyRecap, compact: Boolean, today: LocalDate, dccons: List<Pair<AnimatedPicture?, Int>>, firstDccon: AnimatedPicture? = null, locked: RecapTimer? = null, lockedPause: String? = null
 ): List<StoryCard> {
     val year = recapYearLabel(r.from, today)
     val cards = mutableMapOf<StoryKind, StoryCard>()
@@ -744,16 +751,31 @@ private fun storyCards(
         cards[StoryKind.FIRST] = {
             StoryHead("$year 첫 $what")
             Spacer(Modifier.weight(1f))
-            StoryBig(monthDay(first.date), compact = compact)
+            // 낮은 카드는 디시콘 그림을 날짜 옆에 둬 높이를 늘리지 않는다(아주 낮은 창·큰 글자에서 아래 줄이 잘렸음, 2026-12-17 캡처 채점).
+            // 그림: 앱은 받아 둔 것, 아이폰은 페이지가 그 주소로 띄운다.
+            val firstPicture = firstDccon != null || (com.dccleaner.app.ui.screen.LocalScreenFeatures.current.pageDcconImage != null && first.dcconUrl?.let(::dcconPath) != null)
+            val dcconBeside = compact && what == "댓글" && first.text.isBlank() && firstPicture
+            if (dcconBeside) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                StoryBig(monthDay(first.date), compact = true, modifier = Modifier.weight(1f, fill = false))
+                DcconPicture(firstDccon, first.dcconUrl, "첫 댓글 디시콘", 48.dp, RoundedCornerShape(12.dp))
+            } else StoryBig(monthDay(first.date), compact = compact)
             StoryLine(first.gallery)
-            if (first.text.isNotBlank()) Text("“${first.text.trim()}”", style = MaterialTheme.typography.bodyLarge, color = Color.White,
+            // 글자가 빈 댓글은 디시콘 댓글이다(그림 주소를 안 남긴 예전 리캡도 글자로라도 보인다).
+            if (dcconBeside) Unit
+            else if (what == "댓글" && first.text.isBlank()) {
+                if (firstPicture) Box(Modifier.padding(top = 12.dp)) {
+                    DcconPicture(firstDccon, first.dcconUrl, "첫 댓글 디시콘", 88.dp, RoundedCornerShape(12.dp))
+                }
+                else StoryNote("디시콘 댓글", Modifier.padding(top = 12.dp))
+            } else if (first.text.isNotBlank()) Text("“${first.text.trim()}”", style = MaterialTheme.typography.bodyLarge, color = Color.White,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp))
             Spacer(Modifier.weight(1f))
             // 첫 글도 제목까지(사용자 2026-12-10). 한 카드에 둘: 첫 댓글은 크게, 첫 글은 아래 두 줄.
             if (what == "댓글") r.firstPost?.let {
                 StoryNote("첫 글은 ${monthDay(it.date)} · ${if (it.gallery == first.gallery) "같은 갤러리" else it.gallery}")
+                // 낮은 카드는 한 줄: 큰 글자에서 위 디시콘 그림과 겹치거나 카드 밖으로 잘리지 않게(2026-12-17 캡처 채점).
                 if (it.text.isNotBlank()) Text("“${it.text.trim()}”", style = MaterialTheme.typography.bodyMedium, color = Color.White,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -885,14 +907,15 @@ private fun storyCards(
         cards[StoryKind.DCCON] = {
             StoryHead("가장 많이 쓴 디시콘")
             Spacer(Modifier.weight(1f))
-            DcconPicture(image, "가장 많이 쓴 디시콘", if (compact) 96.dp else 128.dp, RoundedCornerShape(12.dp))
+            // 그림이 없는 사파리판은 순위가 그대로라([MyRecapContent]의 dccons) 같은 차례의 주소로 페이지 그림을 띄운다.
+            DcconPicture(image, r.topDccons.getOrNull(0)?.first, "가장 많이 쓴 디시콘", if (compact) 96.dp else 128.dp, RoundedCornerShape(12.dp))
             StoryLine("${n(count)}번 썼어요")
             Spacer(Modifier.weight(1f))
             if (dccons.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
                 dccons.drop(1).forEachIndexed { i, (other, times) ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${i + 2}", color = Color.White, fontWeight = FontWeight.Bold)
-                        DcconPicture(other, "${i + 2}위 디시콘", 48.dp, RoundedCornerShape(8.dp))
+                        DcconPicture(other, r.topDccons.getOrNull(i + 1)?.first, "${i + 2}위 디시콘", 48.dp, RoundedCornerShape(8.dp))
                         Text("${n(times)}번", color = Color.White, style = MaterialTheme.typography.bodyMedium.tabularNums)
                     }
                 }
@@ -1405,11 +1428,17 @@ private fun RecapCard(uiColors: UiColors, content: @Composable ColumnScope.() ->
     }
 }
 
-/** 디시콘 그림. 그림이 없으면(사파리판) 같은 크기의 옅은 칸에 디시콘 표시만. */
+/** 디시콘 그림. 그림이 없으면 페이지가 [url]을 띄우고(사파리판), 그것도 없으면 같은 크기의 옅은 칸에 디시콘 표시만. */
 @Composable
-private fun DcconPicture(image: ImageBitmap?, description: String, size: Dp, shape: RoundedCornerShape) {
-    if (image != null) Image(image, contentDescription = description, contentScale = ContentScale.Fit, modifier = Modifier.size(size).clip(shape))
+private fun DcconPicture(picture: AnimatedPicture?, url: String?, description: String, size: Dp, shape: RoundedCornerShape) {
+    val pageImage = com.dccleaner.app.ui.screen.LocalScreenFeatures.current.pageDcconImage
+    if (picture != null) AnimatedPictureImage(picture, description, Modifier.size(size).clip(shape))
+    else if (pageImage != null && url?.let(::dcconPath) != null) pageImage(url, description, Modifier.size(size).clip(shape))
     else Box(Modifier.size(size).clip(shape).background(Color.White.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
         Icon(Icons.Rounded.EmojiEmotions, contentDescription = description, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(size * 0.5f))
     }
 }
+
+/** 디시콘 파일을 움직이는 그림으로. 못 풀면 한 장으로 다시 풀고, 그것도 안 되면 null. */
+private fun dcconPicture(bytes: ByteArray, platform: RecapScreenPlatform): AnimatedPicture? =
+    decodeAnimatedPicture(bytes) ?: runCatching { platform.decodeImage(bytes) }.getOrNull()?.let(::StillPicture)

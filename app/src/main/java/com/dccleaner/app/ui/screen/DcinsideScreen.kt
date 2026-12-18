@@ -894,7 +894,7 @@ fun DcinsideScreen(
         AlertDialog(
             onDismissRequest = { otherAccountTaskName = null },
             title = { Text("다른 계정 작업이에요") },
-            text = { Text("$name 계정으로 로그인해 다시 시작하면 멈춘 곳부터 지워요.".keepWords()) },
+            text = { Text("$name 계정으로 로그인해 다시 시작하면 남은 것부터 지워요.".keepWords()) },
             confirmButton = { TextButton(onClick = { otherAccountTaskName = null }) { Text("닫기", color = uiColors.primary) } }
         )
     }
@@ -1440,8 +1440,8 @@ fun DcinsideScreen(
             onDeleteOptionsSectionPosition = { deleteOptionsSectionScrollY = it },
             onFilterOptionsSectionPosition = { filterOptionsSectionScrollY = it },
             onValidateTwocaptchaKey = { key ->
-                (cleaner.check2CaptchaKey(key) == true).also { valid ->
-                    if (valid) {
+                cleaner.check2CaptchaKey(key).also { valid ->
+                    if (valid == true) {
                         // 키를 새로 확인했으면 쓰려는 것이다(쓰지 않음을 푼다).
                         if (twoCaptchaOff) { twoCaptchaOff = false; saveTwoCaptchaOff(appContext, false) }
                         twoCaptchaKeyAfterCheck(key, twocaptchaKey, true, twoCaptchaOff)?.let {

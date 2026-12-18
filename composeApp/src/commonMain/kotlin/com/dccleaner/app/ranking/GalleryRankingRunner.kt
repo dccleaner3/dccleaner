@@ -175,7 +175,8 @@ object GalleryRankingRunner {
         // 시간순에 활동한 모든 사람이 있다.
         // 대문은 함께 넣기에서 켜야 그리지만, 받기는 아이콘과 함께 한 번만 해 둔다. 못 받으면 대문 없이 그린다.
         val cover = gallery.coverUrl.takeIf(String::isNotEmpty)?.let { crawler.fetchIcons(listOf(it))[it] }
-        return result.copy(icons = crawler.fetchIcons(result.byTime.map { it.iconUrl }), cover = cover)
+        return result.copy(icons = crawler.fetchIcons(result.byTime.map { it.iconUrl }), cover = cover,
+            commentsMissing = !skipped && targets.missedPages > 0)
     }
 }
 

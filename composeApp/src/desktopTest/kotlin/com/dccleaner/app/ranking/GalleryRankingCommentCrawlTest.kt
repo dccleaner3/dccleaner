@@ -106,4 +106,22 @@ class GalleryRankingCommentCrawlTest {
         assertEquals("집계 실패", failure?.message)
         assertTrue(requests.get() <= 300, "실패 뒤에도 ${requests.get()}건 요청")
     }
+
+    @Test
+    fun aCommentPageThatNeverComesIsCountedAsMissed() {
+        // 2번 글 댓글만 계속 이상한 응답(JSON 아님)을 주는 가짜 서버. 그 쪽만 빼고 끝내되, 뺀 쪽 수를 남겨 결과에 알릴 수 있어야 한다.
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val form = chain.request().body as okhttp3.FormBody
+            val no = (0 until form.size).first { form.name(it) == "no" }.let(form::value).toLong()
+            val body = if (no == 2L) "<html>안내</html>" else """{"comments":[]}"""
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body(okhttp3.ResponseBody.Companion.run { body.toResponseBody() }).build()
+        }.build()
+        val targets = CommentTargets().apply { for (no in 1L..3L) add(no, 1); close(3) }
+        kotlinx.coroutines.runBlocking {
+            GalleryRankingCrawler(client).collectComments(gallery, targets, { _, _ -> }, {})
+        }
+        assertEquals(3, targets.finishedPages)
+        assertEquals(1, targets.missedPages)
+    }
 }

@@ -1,5 +1,7 @@
 package com.dccleaner.app.ranking
 
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.platform.registerSkikoComposeImplementation
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -18,6 +20,9 @@ import kotlin.test.assertTrue
 
 /** 다 만든 갤창랭킹을 파일 글자로 바꿨다 되읽으면 결과·이미지·텍스트가 그대로인지. */
 class GalleryRankingStoreTest {
+    // Compose 1.13부터 창·장면 없이 글자·그림을 그리려면 데스크톱 구현을 먼저 등록한다(앱은 application이 등록).
+    init { @OptIn(InternalComposeUiApi::class) registerSkikoComposeImplementation() }
+
     private val gallery = RankingGallery("test", GalleryKind.MINOR, "테스트 \"마이너\"\n갤러리", "https://dcimg.dcinside.com/cover.png")
 
     private fun done(period: RankingPeriod, dates: ClosedRange<LocalDate>, seed: Int, skipped: Boolean = false): GalleryRankingState.Done {
@@ -37,6 +42,9 @@ class GalleryRankingStoreTest {
     } + done(RankingPeriod.WEEK, RandomGallery.WEEK, 3).let {
         // 오늘이 낀 이번 주처럼 하루 평균 나눗수가 날 수와 다른 결과도 그대로 돌아온다.
         it.copy(result = it.result.copy(averageDays = 6.25))
+    } + done(RankingPeriod.DAY, RandomGallery.DAY, 2).let {
+        // 일부 댓글을 받지 못한 결과도 그 표시가 남는다.
+        it.copy(result = it.result.copy(commentsMissing = true))
     }
 
     @Test fun roundTripKeepsEverything() {

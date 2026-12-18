@@ -219,6 +219,9 @@ internal fun GalleryRankingResult.countingRules(): List<Pair<String, List<Pair<S
     val missing = if (commentsSkipped)
         listOf("이 결과에 없는 것" to listOf("댓글이 필요한 기준" to
             "댓글을 건너뛰어 ${RankingSort.entries.filter { it.needsComments }.joinToString("·") { it.label }}은 없어요."))
+        else if (commentsMissing)
+        listOf("이 결과에 없는 것" to listOf("받지 못한 댓글" to
+            "디시가 오래 막거나 연결이 끊기거나 알 수 없는 응답이 와서 받지 못한 댓글은 빼고 셌어요. 댓글 수가 실제보다 적을 수 있어요."))
         else emptyList()
     // 결과를 보고 바로 헷갈릴 계산법만 맨 앞에 둔다. 활동시간은 GalleryRankingAggregator.mergeBlocks, 닉은 shownNick과 같은 규칙.
     val counting = listOfNotNull(

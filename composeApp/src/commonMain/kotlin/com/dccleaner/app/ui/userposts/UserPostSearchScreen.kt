@@ -139,12 +139,12 @@ internal fun UserPostSearchBody(uiColors: UiColors, modifier: Modifier) {
             is UserPostSearchState.Active -> {
                 ActiveContent(uiColors, s, openPost)
                 // 하나도 못 찾고 끝났으면 결과 칸이 같은 안내를 이미 한다.
-                if (!(s.exhausted && s.posts.isEmpty() && s.error == null)) SearchNotes(uiColors)
+                if (!(s.exhausted && s.posts.isEmpty() && s.error == null)) SearchNotes(uiColors, searching = s.loading)
                 return@Column
             }
             is UserPostSearchState.Starting -> {
                 StartingCard(uiColors, s.request)
-                SearchNotes(uiColors)
+                SearchNotes(uiColors, searching = true)
                 return@Column
             }
             is UserPostSearchState.Failed -> FailedCard(uiColors, s.message, onRetry = { UserPostSearchRunner.start(s.request) })
@@ -243,15 +243,15 @@ private fun SearchField(
     )
 }
 
-/** 찾는 동안·결과 아래에 찾기가 언제 멈추는지와 결과를 믿기 전에 알아야 할 한계를 보인다. */
+/** 결과를 믿기 전에 알아야 할 한계와, 찾는 동안([searching])에는 찾기가 언제 멈추는지를 보인다. */
 @Composable
-private fun SearchNotes(uiColors: UiColors) {
-    // 찾기는 이 기기에서 돈다. 안드로이드는 앱을 내려도 이어 찾지만 시스템이 멈출 수 있고(돌아오면 한 번 이어 찾는다), PC는 창을 내려도 계속된다.
-    // "앱을 내리면 멈춰요"는 사용자가 고른 안내(2026-12-01 통일 작업 14번). 2026-12-03 사용자가 찾기 전 화면에서는 빼고 찾는 동안만 보이게 바꿈.
+private fun SearchNotes(uiColors: UiColors, searching: Boolean) {
+    // 찾기는 이 기기에서 돈다. 안드로이드는 12-11부터 진행 알림 서비스가 붙잡아 앱을 내려도 계속 찾고(갤창랭킹·리캡과 같은 말), PC는 앱을 끄면 멈춘다.
+    // 2026-12-03 사용자가 찾기 전 화면에서는 빼고 찾는 동안만 보이게 바꿈.
     // 사파리판은 이 페이지가 찾는다: 탭을 닫거나 다른 앱으로 오래 가면 멈춘다.
     val stopWarning = com.dccleaner.app.ui.screen.LocalScreenFeatures.current.keepOpenWarning
-    val stopsWhen = stopWarning ?: if (currentPlatform.family == PlatformFamily.Android) "앱을 내리면 멈출 수 있어요" else "앱을 끄면 멈춰요"
-    for (note in listOf(stopsWhen, "닉네임을 바꾸기 전에 쓴 글은 찾지 못해요")) {
+    val stopsWhen = stopWarning ?: if (currentPlatform.family == PlatformFamily.Android) "다른 화면으로 가거나 앱을 내려도 계속 찾아요" else "앱을 끄면 멈춰요"
+    for (note in listOfNotNull(stopsWhen.takeIf { searching }, "닉네임을 바꾸기 전에 쓴 글은 찾지 못해요")) {
         Text(note, Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
             style = MaterialTheme.typography.bodySmall, color = if (note == stopWarning) uiColors.warningText else uiColors.textSecondary)
     }

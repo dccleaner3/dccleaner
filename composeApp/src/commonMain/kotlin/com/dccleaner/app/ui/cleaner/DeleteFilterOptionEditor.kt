@@ -1,7 +1,6 @@
 package com.dccleaner.app.ui.cleaner
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,9 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +70,9 @@ import com.dccleaner.app.ui.screen.SheetDoneBar
 import com.dccleaner.app.ui.screen.SheetHeader
 import com.dccleaner.app.ui.screen.SheetLayout
 import com.dccleaner.app.ui.screen.SheetTopSpacer
+import com.dccleaner.app.ui.shared.HelpLinkLine
+import com.dccleaner.app.ui.shared.helpPage
+import com.dccleaner.app.ui.shared.textWithLink
 import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
 
 /** [maxDigits]: 숫자 칸 자릿수 한도. 넘는 값은 조용히 기본값으로 바뀌지 않게 시트에서 막는다. */
@@ -317,7 +316,6 @@ internal fun DeleteFilterSheetContent(
     onClose: () -> Unit,
     onDone: () -> Unit
 ) {
-    var aiHelpOpen by rememberSaveable { mutableStateOf(false) }
     SheetLayout(
         fixedTop = {
             SheetHeader(if (editingExisting) "조건 수정" else "조건 추가", subtitle = null, onClose = onClose)
@@ -398,8 +396,13 @@ internal fun DeleteFilterSheetContent(
             keyboardOptions = if (type.isRegex) KeyboardOptions(autoCorrectEnabled = false) else KeyboardOptions.Default,
             isError = error != null,
             supportingText = {
-                Text((error ?: when {
-                    type.isRegex -> regexHint(type, draftNegate)
+                // 정규식은 쓰는 법(못 쓰는 문법·AI에게 물을 글) 링크를 안내 끝에, 오류면 오류 아래 따로 둔다.
+                if (type.isRegex && error != null) Column {
+                    Text(error.keepWords())
+                    HelpLinkLine(REGEX_HELP_LABEL, REGEX_HELP_URL, uiColors)
+                }
+                else if (type.isRegex) Text(textWithLink(regexHint(type, draftNegate), REGEX_HELP_LABEL, REGEX_HELP_URL, uiColors))
+                else Text((error ?: when {
                     type != DeleteFilterType.AGE_DAYS -> type.inputHint()
                     draftValue.isBlank() -> "며칠로 할지 입력하거나 위에서 골라 주세요"
                     else -> dateConditionText(draftValue, draftRecent, item)
@@ -409,85 +412,18 @@ internal fun DeleteFilterSheetContent(
             modifier = Modifier.fillMaxWidth(),
             colors = dccleanerOutlinedTextFieldColors(uiColors)
         )
-        if (type.isRegex) {
-            // 입력칸 글자(왼쪽 16dp)와 줄을 맞춘다.
-            TextButton(onClick = { aiHelpOpen = true }, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("정규식이 어렵다면 AI에게 물어보기") }
-        }
     }
-    if (aiHelpOpen) AiRegexHelpDialog(uiColors, aiRegexPrompt(type)) { aiHelpOpen = false }
 }
+
+/** 삭제 조건 정규식 도움말(docs/help.md의 {#regex}). */
+private val REGEX_HELP_URL = helpPage("help") + "#regex"
+private const val REGEX_HELP_LABEL = "정규식 도움말 ›"
 
 private fun regexHint(type: DeleteFilterType, negate: Boolean): String {
     val (field, item) = if (type == DeleteFilterType.POST_TITLE_REGEX) "제목" to "글" else "내용" to "댓글"
     val base = "${field}이 정규식과 ${if (negate) "맞지 않는" else "맞는"} ${item}만 지워요"
-    // 갤로그 목록은 긴 댓글 뒤쪽을 잘라 보여 줘서 엔진이 남긴다(jvmMain COMMENT_MAY_BE_CUT_LENGTH와 같은 값).
-    return if (negate && type == DeleteFilterType.COMMENT_CONTENT_REGEX) "$base · 180자 넘는 긴 댓글은 남겨요" else base
-}
-
-/**
- * "AI에게 물어보기"가 보여 주는 예시 글. 사용자가 복사해 AI 채팅에 보낸다(앱은 아무것도 보내지 않는다).
- * [autoClean]이면 댓글 자동 정리의 `정규식:` 줄용(대소문자는 앱이 무시, "맞지 않는 것만"·길이 한도 없음).
- */
-internal fun aiRegexPrompt(type: DeleteFilterType, autoClean: Boolean = false): String {
-    val posts = type == DeleteFilterType.POST_TITLE_REGEX
-    val item = if (posts) "글" else "댓글"
-    val lines = if (autoClean) listOf(
-        "아래 조건에 맞는 댓글을 찾는 정규식을 써 줘.",
-        "- RE2 문법으로 써. 전후방 탐색 (?=…) (?!…) (?<=…) (?<!…)과 역참조 \\1은 쓰지 마.",
-        "- 빈 글자에는 맞지 않게.",
-        "- 대소문자는 앱이 무시하니 (?i)는 붙이지 마.",
-        "- 줄마다 맨 앞에 ‘정규식:’을 붙여 써 줘.",
-        "  예: 정규식:(광고|홍보)\\d+",
-        "- \"~가 들어가지 않은 것\"은 이 기능에서 쓸 수 없다고 알려 줘.",
-        "대상: 디시인사이드 내 글에 달린 댓글 내용(식에 맞는 댓글을 지워요)",
-        "조건: (여기에 지우고 싶은 댓글을 적어 주세요. 예: 오픈채팅 주소가 든 홍보 댓글)"
-    ) else listOf(
-        "아래 조건에 맞는 정규식을 하나만 써 줘.",
-        "- RE2 문법으로 써. 전후방 탐색 (?=…) (?!…) (?<=…) (?<!…)과 역참조 \\1은 쓰지 마.",
-        "- ${MAX_DELETION_REGEX_LENGTH}자 이하, 빈 글자에는 맞지 않게.",
-        "- 대소문자를 무시하려면 맨 앞에 (?i)를 붙이고, 식 앞뒤에 /는 붙이지 마.",
-        "- \"~가 들어가지 않은 것\"이 조건이면, 그 말이 들어간 것에 맞는 식을 쓰고 \"앱에서 ‘맞지 않는 ${item}만’을 고르세요\"라고 알려 줘.",
-        "대상: " + if (posts) "디시인사이드 글 제목" else "디시인사이드 댓글 내용",
-        "조건: (여기에 지우고 싶은 ${item}을 적어 주세요. 예: " +
-            (if (posts) "제목에 ‘얼리버드 기상’이 들어가지 않은 글" else "‘ㅋㅋ’만 있는 짧은 댓글") + ")"
-    )
-    return lines.joinToString("\n")
-}
-
-/** 삭제 조건·댓글 자동 정리가 같이 쓰는 "AI에게 정규식 물어보기" 창. */
-@Composable
-internal fun AiRegexHelpDialog(uiColors: UiColors, prompt: String, onDismiss: () -> Unit) {
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-    var copied by rememberSaveable { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("AI에게 정규식 물어보기", fontWeight = FontWeight.Bold) },
-        text = {
-            Column {
-                Text(
-                    "아래 글을 복사해 AI 채팅에 붙여 넣고, 마지막 줄 괄호 안을 원하는 조건으로 바꿔 보내세요.".keepWords(),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(Modifier.height(12.dp))
-                SelectionContainer {
-                    Text(
-                        prompt,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.fillMaxWidth()
-                            .background(uiColors.surfaceVariant, RoundedCornerShape(12.dp))
-                            .padding(12.dp)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { clipboard.setText(AnnotatedString(prompt)); copied = true }) {
-                Text(if (copied) "복사했어요" else "복사하기")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } }
-    )
+    // 둘째 줄로 내려 링크가 문장 중간에서 끊기지 않게. 갤로그 목록은 긴 댓글 뒤쪽을 잘라 보여 줘서 엔진이 남긴다(jvmMain COMMENT_MAY_BE_CUT_LENGTH와 같은 값).
+    return if (negate && type == DeleteFilterType.COMMENT_CONTENT_REGEX) "$base\n180자 이상인 긴 댓글은 남겨요" else base
 }
 
 @Composable

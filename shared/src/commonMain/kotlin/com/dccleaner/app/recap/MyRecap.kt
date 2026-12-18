@@ -60,7 +60,8 @@ fun parseRecapPostUrl(url: String?): Triple<GalleryKind, String, Long>? {
 data class GalleryCount(val name: String, val count: Int, val key: String = "name:$name", val kind: GalleryKind? = null)
 
 /** 올해 첫 글·첫 댓글. [text]는 화면에만(이미지에 넣지 않는다). */
-data class RecapMoment(val date: LocalDate, val gallery: String, val text: String)
+/** [dcconUrl]은 디시콘 댓글이면 그 그림 주소([text]는 비어 있다). */
+data class RecapMoment(val date: LocalDate, val gallery: String, val text: String, val dcconUrl: String? = null)
 
 /** 올해의 글: 댓글이 가장 많이 달린 내 글. */
 data class RecapTopPost(val date: LocalDate, val gallery: String, val title: String, val replies: Int)
@@ -414,7 +415,7 @@ fun kindLabel(kind: GalleryKind) = when (kind) {
 /** 가장 이른 날의 줄. 같은 날이면 목록에서 뒤에 있는 것(더 먼저 쓴 것). 갤 이름은 순위 표와 같은 이름으로. */
 private fun firstOf(rows: List<RecapEntry>, top: List<GalleryCount>): RecapMoment? {
     val first = rows.withIndex().minWithOrNull(compareBy<IndexedValue<RecapEntry>> { it.value.date }.thenByDescending { it.index })?.value ?: return null
-    return RecapMoment(first.date, top.firstOrNull { it.key == first.galleryKey }?.name ?: first.gallery, first.text)
+    return RecapMoment(first.date, top.firstOrNull { it.key == first.galleryKey }?.name ?: first.gallery, first.text, first.dcconUrl)
 }
 
 /**

@@ -14,7 +14,7 @@ const val DELETE_DONE_TITLE = "삭제가 끝났어요"
 const val CAPTCHA_NOTICE_TITLE = "캡챠 해결이 필요해요"
 const val CAPTCHA_NOTICE_BODY = "캡챠를 풀면 이어서 지워요"
 /** 멈춘 일반 삭제를 잇는 법. 지운 것은 목록에서 빠지므로 같은 갤러리·조건으로 다시 시작하면 남은 것부터 지운다. */
-const val RESTART_HINT = "다시 시작하면 멈춘 곳부터 지워요"
+const val RESTART_HINT = "다시 시작하면 남은 것부터 지워요"
 /** 앱이 꺼져 삭제가 멈췄을 때. */
 const val APP_CLOSED_PAUSE_MESSAGE = "앱이 꺼져서 삭제가 멈췄어요. $RESTART_HINT."
 

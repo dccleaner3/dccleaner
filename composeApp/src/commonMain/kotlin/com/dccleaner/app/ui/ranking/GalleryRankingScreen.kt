@@ -500,7 +500,8 @@ internal fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running
         // 글 목록 막힘은 시작 페이지를 찾는 중에도 알린다(그때는 남은 시간을 안 보여 다른 단서가 없다).
         val blocked = listOfNotNull(listBlockedMinutes, blockedMinutes?.takeIf { measuring }).maxOrNull()
         Text(when {
-            blocked != null -> "디시가 잠시 막았어요(${blocked}분째), 풀리면 이어서 해요".keepWords()
+            // 막힘은 보통 10분 안에 풀린다. 그보다 길어지면 "보통 10분"이 어긋나 분만 알린다(글 목록은 12분, 댓글은 20분 넘으면 그만둔다).
+            blocked != null -> (if (blocked < 10) "디시가 잠시 막았어요(${blocked}분째) · 보통 10분 안에 풀려요" else "디시가 막았어요(${blocked}분째)" + if (canSkip) " · 글로만 만들 수도 있어요" else "").keepWords()
             !measuring -> ""
             else -> eta ?: "남은 시간 계산 중…"
         }, style = MaterialTheme.typography.bodySmall.tabularNums,
@@ -861,6 +862,8 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
                 color = uiColors.textSecondary, modifier = Modifier.padding(top = 12.dp))
             if (empty) return@RankingCard
         }
+        if (result.commentsMissing) Text("일부 댓글을 받지 못해 댓글 수가 실제보다 적을 수 있어요".keepWords(),
+            style = MaterialTheme.typography.bodySmall, color = uiColors.warningText, modifier = Modifier.padding(top = 8.dp))
 
         Spacer(Modifier.size(12.dp))
         ChoiceRow(ResultView.entries, view, { it.label }, uiColors) { view = it; message = null }
@@ -1054,7 +1057,7 @@ private fun DoneCard(uiColors: UiColors, loaded: GalleryRankingResult, platform:
             }
         }
         // 결과를 보는 사람이 "나는 왜 없지?"를 바로 풀 수 있게 이 결과에 해당하는 것만 묶음별로 보여 준다.
-        ResultSheet.RULES -> OptionSheet(uiColors, "집계 기준", "이 결과를 셀 때 뺀 것들이에요", closeSheet, doneLabel = "확인") {
+        ResultSheet.RULES -> OptionSheet(uiColors, "집계 기준", "이 결과를 센 방법이에요", closeSheet, doneLabel = "확인") {
             result.countingRules().forEach { (group, rules) ->
                 SheetGroupTitle(group, uiColors)
                 rules.forEach { (title, detail) -> RuleRow(title, detail, uiColors) }

@@ -1,5 +1,9 @@
 package com.dccleaner.app.ui.screen
 
+import com.dccleaner.app.ui.shared.AnimatedPicture
+import com.dccleaner.app.ui.shared.AnimatedPictureImage
+import com.dccleaner.app.ui.shared.StillPicture
+import com.dccleaner.app.ui.shared.decodeAnimatedPicture
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -98,7 +102,7 @@ class DcconSource internal constructor(
     private val decode: (ByteArray) -> ImageBitmap?,
     private val fetchImage: suspend (String) -> ByteArray? = { CommentDccons.cleaner?.dcconImage(it) }
 ) {
-    private val images = HashMap<String, ImageBitmap?>()
+    private val images = HashMap<String, AnimatedPicture?>()
     private val lock = Mutex()
     private val downloads = Semaphore(3)
 
@@ -135,24 +139,28 @@ class DcconSource internal constructor(
 
     suspend fun pack(path: String): DcconPackage? = CommentDccons.cleaner?.dcconPackage(path)
 
-    suspend fun image(path: String): ImageBitmap? {
+    /** 콘 그림(움직이는 콘은 장면들). 못 풀면 한 장으로 다시 푼다. */
+    suspend fun image(path: String): AnimatedPicture? {
         lock.withLock { if (path in images) return images[path] }
         val bitmap = downloads.withPermit {
-            fetchImage(path)?.let { bytes -> withContext(Dispatchers.Default) { runCatching { decode(bytes) }.getOrNull() } }
+            fetchImage(path)?.let { bytes ->
+                withContext(Dispatchers.Default) {
+                    decodeAnimatedPicture(bytes) ?: runCatching { decode(bytes) }.getOrNull()?.let(::StillPicture)
+                }
+            }
         }
         lock.withLock { images[path] = bitmap }
         return bitmap
     }
 }
 
-/** 콘 그림. 못 받았거나(움직이는 콘 등) 받는 중이면 콘 이름 글자로 대신한다. */
+/** 콘 그림(움직이는 콘은 움직인다). 못 받았거나 받는 중이면 콘 이름 글자로 대신한다. */
 @Composable
 internal fun DcconThumb(source: DcconSource, path: String, alt: String, uiColors: UiColors, modifier: Modifier = Modifier) {
-    val image by produceState<ImageBitmap?>(null, path) { value = source.image(path) }
+    val image by produceState<AnimatedPicture?>(null, path) { value = source.image(path) }
     Box(modifier.clip(RoundedCornerShape(10.dp)).background(uiColors.surfaceVariant), contentAlignment = Alignment.Center) {
         val bitmap = image
-        if (bitmap != null) Image(bitmap, contentDescription = alt.ifBlank { "디시콘" }, contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().padding(4.dp))
+        if (bitmap != null) AnimatedPictureImage(bitmap, alt.ifBlank { "디시콘" }, Modifier.fillMaxSize().padding(4.dp))
         else Text(alt.ifBlank { "콘" }, style = MaterialTheme.typography.labelSmall, color = uiColors.textSecondary,
             maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(4.dp))
     }
@@ -230,7 +238,7 @@ internal fun DcconPickerContent(load: PickerLoad, blocked: Set<String>, source: 
                     val isBlocked = dccon.path in blocked
                     Column(horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = !isBlocked) { onPick(dccon) }
-                            .semantics { contentDescription = "${dccon.alt.ifBlank { "디시콘" }} ${dccon.count}번 받음" + if (isBlocked) " 차단됨" else "" }) {
+                            .semantics { contentDescription = "${dccon.alt.ifBlank { "디시콘" }} ${dccon.count}번 쓰임" + if (isBlocked) " 차단됨" else "" }) {
                         Box {
                             DcconThumb(source, dccon.path, dccon.alt, uiColors, Modifier.fillMaxWidth().aspectRatio(1f))
                             if (isBlocked) Box(Modifier.matchParentSize().clip(RoundedCornerShape(10.dp))
@@ -238,7 +246,7 @@ internal fun DcconPickerContent(load: PickerLoad, blocked: Set<String>, source: 
                                 Text("차단됨", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        Text("${dccon.count}번 받음", style = MaterialTheme.typography.labelSmall, color = uiColors.textSecondary,
+                        Text("${dccon.count}번 쓰임", style = MaterialTheme.typography.labelSmall, color = uiColors.textSecondary,
                             modifier = Modifier.padding(top = 2.dp))
                     }
                 }

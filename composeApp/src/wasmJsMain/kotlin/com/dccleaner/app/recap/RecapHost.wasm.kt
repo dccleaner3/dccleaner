@@ -219,7 +219,7 @@ internal class WebGallog(private val uid: String, private val guest: Boolean) : 
     override suspend fun checkLoginSession(): Boolean? = null
 
     // 디시콘 그림은 디시 주소의 Referer가 있어야 주는데, 사파리 fetch는 다른 사이트라 막히고 Userscripts 요청은 Referer를 빼서 늘 403이다
-    // (2026-12-15 시뮬레이터, Referer를 넣어도 같음). 헛요청 없이 그림 없이 둔다 — 카드는 그림 자리에 디시콘 표시를 보인다.
+    // (2026-12-15 시뮬레이터, Referer를 넣어도 같음). 헛요청 없이 바이트는 비워 두고, 카드는 페이지 그림(<img>, web/WebDccon.kt)으로 보인다.
     override suspend fun dcconImage(path: String): ByteArray? = null
 }
 

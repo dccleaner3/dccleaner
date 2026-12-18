@@ -435,7 +435,8 @@ class DccleanerScreenActions(
     val onCaptchaSectionPosition: (Int) -> Unit,
     val onDeleteOptionsSectionPosition: (Int) -> Unit,
     val onFilterOptionsSectionPosition: (Int) -> Unit,
-    val onValidateTwocaptchaKey: suspend (String) -> Boolean,
+    /** 맞음 true, 틀림 false, 확인 못 함(연결 문제 등) null. */
+    val onValidateTwocaptchaKey: suspend (String) -> Boolean?,
     /** "업데이트": 앱 안에서 받아 설치한다(플랫폼이 AppUpdateController.update를 부른다). */
     val onOpenUpdate: () -> Unit,
     /** 업데이트 실패·안내 창 닫기. */

@@ -14,10 +14,10 @@
 
 | 기기                |                                                    다운로드                                                    |                                              보안 검사 (VirusTotal)                                               |
 | :------------------ | :------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------: |
-| **Android**         |         [APK 받기](https://github.com/dccleaner3/dccleaner/releases/download/v3.1.0/app-release.apk)          | [결과 보기](https://www.virustotal.com/gui/file/2d7a473332b2500c8a88f51d52a827924f9c811e076bc32a3f5970ec3adaba85) |
+| **Android**         |         [APK 받기](https://github.com/dccleaner3/dccleaner/releases/download/v3.1.1/app-release.apk)          | [결과 보기](https://www.virustotal.com/gui/file/2d7a473332b2500c8a88f51d52a827924f9c811e076bc32a3f5970ec3adaba85) |
 | **iOS**             |                    [설치 방법](https://dccleaner3.github.io/dccleaner/iphone.html)                     | [결과 보기](https://www.virustotal.com/gui/file/a3c091dcd9c14f1dc8030cfa79c25fe29e383f2443a55291bccc4591e99a792b) |
-| **Windows**         |   [MSI 받기](https://github.com/dccleaner3/dccleaner/releases/download/v3.1.0/DCCleaner.Mobile-3.1.0.msi)    | [결과 보기](https://www.virustotal.com/gui/file/a7ab62462f81676ad41e92800769016221f8ed5e64917c96f98ce7c15323f63e) |
-| **macOS**           | [ZIP 받기](https://github.com/dccleaner3/dccleaner/releases/download/v3.1.0/DCCleaner-Mobile-macos-arm64.zip) | [결과 보기](https://www.virustotal.com/gui/file/8bb2898a92b2e298175e52d99055072bf3c400db082a6b229bab03a6424c60a5) |
+| **Windows**         |   [MSI 받기](https://github.com/dccleaner3/dccleaner/releases/download/v3.1.1/DCCleaner.Mobile-3.1.1.msi)    | [결과 보기](https://www.virustotal.com/gui/file/a7ab62462f81676ad41e92800769016221f8ed5e64917c96f98ce7c15323f63e) |
+| **macOS**           | [ZIP 받기](https://github.com/dccleaner3/dccleaner/releases/download/v3.1.1/DCCleaner-Mobile-macos-arm64.zip) | [결과 보기](https://www.virustotal.com/gui/file/8bb2898a92b2e298175e52d99055072bf3c400db082a6b229bab03a6424c60a5) |
 
 ---
 
@@ -25,7 +25,7 @@
 
 ## ✨ 새로운 기능
 
-- 여러 계정 리캡을 한 장으로 합쳐 볼 수 있어요
+- 리캡 디시콘이 움직이고, 첫 댓글·iOS에서도 그림으로 보여요
 
 ---
 
@@ -54,4 +54,4 @@
 
 ---
 
-![전체 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/total?style=for-the-badge&label=전체%20다운로드%20수) ![v3.1.0 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/v3.1.0/total?style=for-the-badge&label=v3.1.0%20다운로드%20수&color=0969DA)
+![전체 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/total?style=for-the-badge&label=전체%20다운로드%20수) ![v3.1.1 다운로드 수](https://img.shields.io/github/downloads/dccleaner3/dccleaner/v3.1.1/total?style=for-the-badge&label=v3.1.1%20다운로드%20수&color=0969DA)

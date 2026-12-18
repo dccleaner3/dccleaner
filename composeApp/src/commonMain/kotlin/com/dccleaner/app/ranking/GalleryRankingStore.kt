@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.double
@@ -49,6 +50,8 @@ internal object GalleryRankingStore {
                 put("posts", r.postCount)
                 put("comments", r.commentCount)
                 put("skipped", r.commentsSkipped)
+                // 받지 못한 댓글이 있을 때만 쓴다(예전 판과 같은 글자를 유지).
+                if (r.commentsMissing) put("missing", true)
                 put("summary", with(r.summary) {
                     buildJsonArray { add(participants); add(posters); add(commenters); add(top10Share); add(concepts); add(deletedPosts); add(deletedShare) }
                 })
@@ -95,6 +98,8 @@ internal object GalleryRankingStore {
             icons = r.getValue("icons").jsonObject.mapValues { b64.decode(it.value.jsonPrimitive.content) },
             cover = (r.getValue("cover") as? JsonPrimitive)?.takeIf { it.isString }?.let { b64.decode(it.content) },
             commentsSkipped = r.getValue("skipped").jsonPrimitive.boolean,
+            // 12-17 전에 저장한 결과엔 없다.
+            commentsMissing = (r["missing"] as? JsonPrimitive)?.booleanOrNull ?: false,
             summary = GallerySummary(s.int(0), s.int(1), s.int(2), s[3].jsonPrimitive.double, s.int(4), s.int(5), s[6].jsonPrimitive.double),
             popular = PopularPosts(popularList(popular[0].jsonArray), popularList(popular[1].jsonArray)),
             keywords = r.getValue("keywords").jsonArray.map { it.jsonArray.let { k -> k.str(0) to k.int(1) } },

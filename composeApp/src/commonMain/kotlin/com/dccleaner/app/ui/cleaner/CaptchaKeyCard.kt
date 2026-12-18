@@ -37,6 +37,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.dccleaner.app.ui.dialog.keepWords
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +64,7 @@ fun TwoCaptchaSetupDialog(
     onIsCheckingTwocaptchaChange: (Boolean) -> Unit,
     coroutine: CoroutineScope,
     snackbarHostState: SnackbarHostState,
-    onValidateTwocaptchaKey: suspend (String) -> Boolean,
+    onValidateTwocaptchaKey: suspend (String) -> Boolean?,
     onOpenAutoCaptchaGuide: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -101,10 +106,12 @@ fun CaptchaKeyCard(
     onIsCheckingTwocaptchaChange: (Boolean) -> Unit,
     coroutine: CoroutineScope,
     snackbarHostState: SnackbarHostState,
-    onValidateTwocaptchaKey: suspend (String) -> Boolean
+    onValidateTwocaptchaKey: suspend (String) -> Boolean?
 ) {
     val primaryColor = uiColors.primary
     val cardColor = uiColors.card
+    // 연결 문제 등으로 마지막 확인을 못 했다. 이 카드는 전체 화면 창 안에 있어 스낵바가 가려지므로 칸 아래에 알린다.
+    var checkFailed by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier
@@ -164,12 +171,15 @@ fun CaptchaKeyCard(
                     // 붙여 넣을 때 딸려 온 앞뒤 공백·줄바꿈은 키가 아니다.
                     onTwocaptchaKeyChange(it.trim())
                     onTwocaptchaValidChange(null)
+                    checkFailed = false
                 },
                 label = { Text("2Captcha API 키") },
                 placeholder = { Text("API 키를 붙여 넣어 주세요") },
                 isError = isTwocaptchaValid == false,
                 supportingText = if (isTwocaptchaValid == false) {
                     { Text("키가 맞지 않아요. 다시 확인해 주세요") }
+                } else if (checkFailed && isTwocaptchaValid == null) {
+                    { Text("연결이 안 돼 확인하지 못했어요".keepWords()) }
                 } else null,
                 leadingIcon = {
                     Icon(Icons.Default.Key, contentDescription = null)
@@ -188,18 +198,21 @@ fun CaptchaKeyCard(
                 onClick = {
                     if (twocaptchaKey.isNotBlank()) {
                         coroutine.launch {
+                            checkFailed = false
                             onIsCheckingTwocaptchaChange(true)
                             // 예전에 공백째 저장된 키도 고쳐 저장한다.
                             val key = twocaptchaKey.trim()
                             if (key != twocaptchaKey) onTwocaptchaKeyChange(key)
                             val success = onValidateTwocaptchaKey(key)
                             onTwocaptchaValidChange(success)
+                            checkFailed = success == null
                             onIsCheckingTwocaptchaChange(false)
 
-                            if (success) {
-                                snackbarHostState.showSnackbar("2Captcha가 연결됐어요")
-                            } else {
-                                snackbarHostState.showSnackbar("키가 맞지 않아요")
+                            // 확인하지 못했으면(null) 틀린 키로 표시하지 않고 칸 아래에만 알린다.
+                            when (success) {
+                                true -> snackbarHostState.showSnackbar("2Captcha가 연결됐어요")
+                                false -> snackbarHostState.showSnackbar("키가 맞지 않아요")
+                                null -> {}
                             }
                         }
                     }

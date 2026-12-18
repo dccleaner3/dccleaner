@@ -145,7 +145,9 @@ private fun num(value: Number?): JsonElement = value?.let { JsonPrimitive(it) } 
 private fun ints(values: List<Int>) = JsonArray(values.map { JsonPrimitive(it) })
 private fun counted(values: List<Pair<String, Int>>) = JsonArray(values.map { JsonArray(listOf(JsonPrimitive(it.first), JsonPrimitive(it.second))) })
 private fun galleryJson(g: GalleryCount) = JsonObject(mapOf("name" to str(g.name), "count" to num(g.count), "key" to str(g.key), "kind" to str(g.kind?.name)))
-private fun momentJson(m: RecapMoment?) = m?.let { JsonObject(mapOf("date" to str(it.date), "gallery" to str(it.gallery), "text" to str(it.text))) } ?: JsonNull
+private fun momentJson(m: RecapMoment?) = m?.let {
+    JsonObject(mapOf("date" to str(it.date), "gallery" to str(it.gallery), "text" to str(it.text), "dccon" to str(it.dcconUrl)))
+} ?: JsonNull
 
 private fun JsonObject.obj(key: String): JsonElement? = get(key)?.takeIf { it !is JsonNull }
 private fun JsonObject.str(key: String): String? = obj(key)?.jsonPrimitive?.content
@@ -155,7 +157,7 @@ private fun JsonObject.date(key: String): LocalDate? = str(key)?.let { LocalDate
 private fun JsonObject.ints(key: String): List<Int> = getValue(key).jsonArray.map { it.jsonPrimitive.int }
 private fun JsonObject.counted(key: String): List<Pair<String, Int>> =
     getValue(key).jsonArray.map { it.jsonArray.let { p -> p[0].jsonPrimitive.content to p[1].jsonPrimitive.int } }
-private fun JsonObject.moment(key: String): RecapMoment? = obj(key)?.jsonObject?.let { RecapMoment(it.date("date")!!, it.str("gallery")!!, it.str("text")!!) }
+private fun JsonObject.moment(key: String): RecapMoment? = obj(key)?.jsonObject?.let { RecapMoment(it.date("date")!!, it.str("gallery")!!, it.str("text")!!, it.str("dccon")) }
 private fun gallery(o: JsonObject) = GalleryCount(o.str("name")!!, o.int("count")!!, o.str("key")!!, o.str("kind")?.let(GalleryKind::valueOf))
 
 /** 메모리가 모자라 실패했는지(그런 건 깨진 파일로 보지 않는다). */

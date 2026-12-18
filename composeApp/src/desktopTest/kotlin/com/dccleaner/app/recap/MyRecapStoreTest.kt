@@ -55,6 +55,9 @@ class MyRecapStoreTest {
         assertEquals(r, back.recap)
         assertEquals("Tester", back.userId)
         assertContentEquals(image, back.dcconImages.getValue(dccon))
+        // 첫 댓글이 디시콘이면 그 그림 주소도 저장된다.
+        val con = r.copy(firstComment = r.firstComment!!.copy(text = "", dcconUrl = dccon))
+        assertEquals(con, assertNotNull(decodeRecap(encodeRecap("Tester", con, emptyMap()))).recap)
     }
 
     @Test fun quickRecapRoundTrips() {

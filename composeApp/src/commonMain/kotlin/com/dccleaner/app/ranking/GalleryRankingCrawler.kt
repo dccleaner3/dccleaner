@@ -91,6 +91,11 @@ class CommentTargets {
 
     @JvmSync fun finished() = ++done
 
+    /** 끝내 받지 못하고 뺀 댓글 쪽 수(오래 막힘·끊김·이상한 응답). 0보다 크면 결과에 댓글이 모자랄 수 있다고 알린다. */
+    @Volatile var missedPages = 0
+        private set
+    @JvmSync fun missed() { missedPages++ }
+
     /** 받은 쪽 수. 목록을 읽는 동안에도 남은 시간 어림에 쓴다. */
     val finishedPages get() = done
 
@@ -343,8 +348,9 @@ internal class GalleryRankingCrawler(
                 while (isActive) {
                     val page = targets.next() ?: break
                     val text = limit.withPermit { postForm(gallery, page.no, page.page) }
+                    if (text == null) targets.missed()
                     // 연도 없는 댓글 시각("01.01 00:05")은 받을 때 시각으로 푼다: 12월 31일 밤에 시작해 자정을 넘기면 새해 댓글이 된다.
-                    val comments = parseComments(text, kstNow(), page.no)
+                    val comments = text?.let { parseComments(it, kstNow(), page.no) }.orEmpty()
                     // 받는 사이 취소됐다면 버려진 집계에 더하지 않는다.
                     ensureActive()
                     comments.forEachIndexed { i, comment -> onComment(comment, commentOrder(page.target, page.page, i)) }
@@ -413,7 +419,8 @@ internal class GalleryRankingCrawler(
         }
     }
 
-    private suspend fun postForm(gallery: RankingGallery, no: Long, page: Int): String {
+    /** 댓글 한 쪽의 JSON. 끝내 받지 못해 이 쪽을 빼면 null. */
+    private suspend fun postForm(gallery: RankingGallery, no: Long, page: Int): String? {
         val form = listOf("id" to gallery.id, "cmt_id" to gallery.id, "no" to no.toString(), "cmt_no" to no.toString(),
             "focus_cno" to "", "focus_pno" to "", "e_s_n_o" to "zzz", "comment_page" to page.toString(),
             "sort" to "D", "prevCnt" to "", "board_type" to "", "_GALLTYPE_" to gallery.kind.commentType,
@@ -426,7 +433,7 @@ internal class GalleryRankingCrawler(
         var outageWaits = 0
         while (true) {
             // 막힘이 [MAX_BLOCK_MILLIS] 넘게 이어지면 남은 쪽은 보내지 않고 뺀다(예전처럼 그 쪽 댓글만 빠진 채 끝난다).
-            if (pace.blockedLongerThan(MAX_BLOCK_MILLIS)) return ""
+            if (pace.blockedLongerThan(MAX_BLOCK_MILLIS)) return null
             // 줄은 1초치까지만 잡는다: 자동 정리·디시콘 고르기가 랭킹 뒤에 몇 초씩 밀리지 않게.
             pace.await(maxAheadMillis = 1_000)
             var answered = false
@@ -441,7 +448,7 @@ internal class GalleryRankingCrawler(
             if (text == null && (serverTrouble || !answered)) {
                 val now = crawlNanos()
                 val since = outageSince ?: now.also { outageSince = it }
-                if ((now - since) / 1_000_000 >= commentOutageGiveUpMillis) return ""
+                if ((now - since) / 1_000_000 >= commentOutageGiveUpMillis) return null
                 outageWaits++
                 delay(minOf(1_500L * outageWaits, 60_000L))
                 continue
@@ -459,7 +466,7 @@ internal class GalleryRankingCrawler(
                 continue
             }
             // JSON이 아닌 200(안내 페이지 등)·실패는 잠깐 쉬고 다시 받는다. 댓글 한 페이지를 못 받아도 전체를 버리지 않는다.
-            if (++failures >= RETRIES) return ""
+            if (++failures >= RETRIES) return null
             delay(1_500L * failures)
         }
     }

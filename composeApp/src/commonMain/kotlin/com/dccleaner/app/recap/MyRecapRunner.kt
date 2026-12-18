@@ -475,7 +475,7 @@ object MyRecapRunner {
         val comments = readList(runId, s, s.comments, "comment", foundBefore = posts.size, clock)
         // 받은 방명록은 달력에만 있어 빠른 리캡 것을 그대로 쓴다(달력을 못 받았으면 모름).
         val built = buildMyRecap(posts, comments, s.from, s.to).copy(guestbook = s.quick?.guestbook, owner = s.nickname)
-        val (top, images) = dcconImages(runId, s, topDccons(comments.filter { it.date >= s.from && it.date <= s.to }, DCCON_CANDIDATES))
+        val (top, images) = dcconImages(runId, s, topDccons(comments.filter { it.date >= s.from && it.date <= s.to }, DCCON_CANDIDATES), built.firstComment?.dcconUrl)
         val recap = built.copy(topDccons = top)
         cleaner.appLog(LOG_TAG, "리캡 완료 · 글 ${recap.posts} · 댓글 ${recap.comments}")
         finish(runId, s, MyRecapState.Done(s.userId, recap, runId, dcconImages = images, afterQuick = s.quick != null))
@@ -664,19 +664,21 @@ object MyRecapRunner {
 
     /**
      * 많이 쓴 디시콘 후보([candidates], [DCCON_CANDIDATES]개까지) 그림을 받아 같은 그림끼리 합친 3위까지와 그 그림([mergeSameDccons]).
-     * 못 받은 것은 그림 없이 순위에 남고, 1위를 못 받으면 화면이 그 카드를 뺀다.
+     * 못 받은 것은 그림 없이 순위에 남고, 1위를 못 받으면 화면이 그 카드를 뺀다. [firstComment]는 첫 댓글 디시콘(후보에 없으면 하나 더 받는다).
      */
-    private suspend fun dcconImages(runId: Int, s: Session, candidates: List<Pair<String, Int>>): Pair<List<Pair<String, Int>>, Map<String, ByteArray>> {
+    private suspend fun dcconImages(
+        runId: Int, s: Session, candidates: List<Pair<String, Int>>, firstComment: String?
+    ): Pair<List<Pair<String, Int>>, Map<String, ByteArray>> {
         val images = HashMap<String, ByteArray>()
         val loading = _state.value as? MyRecapState.Loading
-        for ((url, _) in candidates) {
+        for (url in candidates.map { it.first } + listOfNotNull(firstComment?.takeIf { f -> candidates.none { it.first == f } })) {
             val path = dcconPath(url) ?: continue
             delay(pageDelayMillis)
             if (loading != null && awaitIdle(s) { set(runId, loading.copy(waiting = true, etaSeconds = null)) }) set(runId, loading)
             s.cleaner.dcconImage(path)?.let { images[url] = it }
         }
         val top = mergeSameDccons(candidates, images)
-        return top to top.mapNotNull { (url, _) -> images[url]?.let { url to it } }.toMap()
+        return top to (top.map { it.first } + listOfNotNull(firstComment)).mapNotNull { url -> images[url]?.let { url to it } }.toMap()
     }
 
     /** 만들던 것을 멈추고 처음으로(읽은 것도 버린다). */

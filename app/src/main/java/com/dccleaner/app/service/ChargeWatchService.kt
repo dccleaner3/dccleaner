@@ -87,7 +87,7 @@ class ChargeWatchService : Service() {
             ServiceCompat.startForeground(this, NOTIFICATION_ID,
                 step?.takeIf { continuing && it.first == id }?.second
                     // 카카오톡에 가 있는 동안 보이는 제목. 이용자가 할 일(코드 보내기)을 말한다("충전 확인 중"이면 기다리면 되는 줄 안다).
-                    ?: ongoing(code?.let { "카톡으로 코드를 보내 주세요 · $it" } ?: "카톡에 충전 메시지를 보내 주세요", "보내면 1분 안에 송금 안내가 와요"),
+                    ?: ongoing(code?.let { "카톡으로 코드를 보내 주세요 · $it" } ?: "카톡에 충전 메시지를 보내 주세요", "보내면 보통 1분 안에 송금 안내가 와요"),
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         } catch (_: Exception) {
             stopSelf()

@@ -842,7 +842,7 @@ internal fun FastChargeSheetContent(
         if (count > 0 && quote.creditedCount > count) Text(minimumBonusText(pricing.minimumPrice, quote.creditedCount, count).keepWords(),
             style = MaterialTheme.typography.bodySmall, color = uiColors.success)
         // "기한 없이"는 충전 탭 잔고 카드로 옮겼다(사용자 2026-12-03).
-        // 실제 이용 후기(운영자가 확인한 글만, 5개 모이기 전엔 아무것도 안 그림)와 실제 충전 한 줄(충전 탭과 같은 줄).
+        // 실제 이용 후기(바로 공개, 운영자가 숨긴 글은 빠짐, 5개 모이기 전엔 아무것도 안 그림)와 실제 충전 한 줄(충전 탭과 같은 줄).
         FastReviewsBlock(reviews, uiColors, Modifier.padding(top = 16.dp))
         activity?.takeIf { it.hasSummary }?.let { PurchaseActivityLine(uiColors, it, Modifier.fillMaxWidth().padding(top = 12.dp)) }
         // 버튼 위 간격 20dp = 여기 8 + 버튼 칸 12.

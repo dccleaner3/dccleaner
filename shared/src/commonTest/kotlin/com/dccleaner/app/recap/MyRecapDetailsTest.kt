@@ -50,6 +50,14 @@ class MyRecapDetailsTest {
     }
 
     @Test
+    fun dcconFirstCommentKeepsItsPicture() {
+        // 디시콘 댓글은 글자를 세지 않아 비어 있다: 카드가 그림을 보이도록 그림 주소를 들고 간다.
+        val con = RecapEntry(d(1, 1), "에이갤", recapRowText("ㅁㄴㅇㄹ", dccon = true), dccon = true, galleryId = "a", postNo = 1, dcconUrl = "https://dcimg5.dcinside.com/dccon.php?no=abc")
+        val r = buildMyRecap(emptyList(), listOf(e(d(2, 1), "a", 2, text = "글자"), con), from, to)
+        assertEquals(RecapMoment(d(1, 1), "a", "", "https://dcimg5.dcinside.com/dccon.php?no=abc"), r.firstComment)
+    }
+
+    @Test
     fun busiestDayLaughsAndCommentHabits() {
         val posts = listOf(e(d(5, 5), "g", 100, text = "ㅋㅋㅋ 질문"), e(d(5, 6), "g", 200))
         val comments = listOf(

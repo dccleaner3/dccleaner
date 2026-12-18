@@ -105,7 +105,7 @@ internal fun MyRecap.trimmed(): MyRecap {
         // 디시콘 그림 주소는 길어(100자 넘음) 따로 넉넉히: 잘리면 이 계정 그림과 맞춰지지 않는다.
         topDccons = topDccons.map { it.first.take(TEXT_MAX * 5) to it.second },
         firstPost = firstPost?.let { it.copy(gallery = t(it.gallery), text = t(it.text)) },
-        firstComment = firstComment?.let { it.copy(gallery = t(it.gallery), text = t(it.text)) },
+        firstComment = firstComment?.let { it.copy(gallery = t(it.gallery), text = t(it.text), dcconUrl = it.dcconUrl?.take(TEXT_MAX * 5)) },
         topPost = topPost?.let { it.copy(gallery = t(it.gallery), title = t(it.title)) },
         repeatedComment = repeatedComment?.let { t(it.first) to it.second },
         busiestDayGallery = busiestDayGallery?.let { it.copy(name = t(it.name), key = t(it.key)) }

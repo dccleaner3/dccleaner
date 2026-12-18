@@ -273,6 +273,8 @@ data class GalleryRankingResult(
     val cover: ByteArray? = null,
     /** 댓글 모으기를 건너뛰어 글로만 만든 결과. 댓글이 있어야 세는 기준·타임라인은 결과에 보이지 않는다. */
     val commentsSkipped: Boolean = false,
+    /** 댓글을 모았지만 끝내 받지 못하고 뺀 쪽이 있다(디시가 오래 막음 등). 댓글 수가 실제보다 적을 수 있다. */
+    val commentsMissing: Boolean = false,
     val summary: GallerySummary = GallerySummary(),
     val popular: PopularPosts = PopularPosts(),
     /** 글 제목에 많이 나온 말(말, 그 말이 나온 글 수). 많은 순. */

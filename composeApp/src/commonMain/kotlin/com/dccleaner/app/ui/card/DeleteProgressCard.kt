@@ -149,7 +149,7 @@ fun DeleteProgressCard(
             val lines = listOfNotNull(stopNote,
                 if (earlier > 0) "앞 단계까지 모두 ${formatCompactNumber((resultCounts?.deleted ?: 0) + earlier)}개 지웠어요" else null)
             (if (stopNote != null) uiColors.warning else uiColors.textSecondary) to
-                AnnotatedString(lines.ifEmpty { listOf(if (userStopped) "클리너 탭에서 다시 시작하면 멈춘 곳부터 지워요" else "다시 시작하면 멈춘 곳부터 지워요") }.joinToString("\n") { it.keepWords() })
+                AnnotatedString(lines.ifEmpty { listOf(if (userStopped) "클리너 탭에서 다시 시작하면 남은 것부터 지워요" else "다시 시작하면 남은 것부터 지워요") }.joinToString("\n") { it.keepWords() })
         }
         proxyMode -> {
             // 초고속이 끝나거나 멈추면 서버가 알린 결과(돌려준 개수·오류 등)를 이 줄에 둔다.

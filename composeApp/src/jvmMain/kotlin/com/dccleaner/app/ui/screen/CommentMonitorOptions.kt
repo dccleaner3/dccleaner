@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalFocusManager
 import com.dccleaner.app.ui.shared.DescriptionWithHelp
+import com.dccleaner.app.ui.shared.HelpLinkLine
+import com.dccleaner.app.ui.shared.helpPage
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -86,10 +88,6 @@ import com.dccleaner.app.network.commentCleanerRuleProblem
 import com.dccleaner.app.network.COMMENT_REGEX_WIDENS
 import com.dccleaner.app.runtime.REGEX_MATCHES_EMPTY
 import com.dccleaner.app.runtime.REGEX_TOO_LARGE
-import com.dccleaner.app.ui.cleaner.AiRegexHelpDialog
-import com.dccleaner.app.ui.cleaner.DeleteFilterType
-import com.dccleaner.app.ui.cleaner.aiRegexPrompt
-import androidx.compose.foundation.layout.PaddingValues
 import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
 import com.dccleaner.app.runtime.CommentCleanerActivity
 import com.dccleaner.app.runtime.CommentCleanerLog
@@ -430,7 +428,6 @@ fun CommentCleanerScreen(
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // 사람 탭도 식별코드·IP·닉네임 중 칸 하나만 펼친다(한 칸이 길어져도 다른 칸이 밀려나지 않게, 사용자 2026-11-12).
     var personTab by rememberSaveable { mutableIntStateOf(0) }
-    var aiHelpOpen by rememberSaveable { mutableStateOf(false) }
     // 켜기 스위치 없이 고친 것을 바로 저장하고 감시에 넘긴다(사용자 2026-11-12). 반쯤 쓴 단어("광")로 지우지 않게
     // 손을 멈추고 1초 뒤에 넘기고, 화면을 처음 열 때와 떠날 때는 바로 넘긴다(멈춰 있던 감시도 이때 다시 켜진다).
     val start by rememberUpdatedState(onStartCommentCleaner)
@@ -550,10 +547,15 @@ fun CommentCleanerScreen(
                         colors = fieldColors
                     )
                     // 틀린 줄이 있으면 이미 '정규식:'을 쓴 것이라 사용법 안내 대신 그 줄의 문제만 보인다.
-                    state.badKeyword?.let { BadLine(badKeywordMessage(it).keepWords(), uiColors) }
-                        ?: FieldHint("고급: ‘${COMMENT_CLEANER_REGEX_PREFIX}’으로 시작하면 패턴으로 찾아요", uiColors)
-                    // 안내 글자(왼쪽 0dp)와 줄을 맞춘다.
-                    TextButton(onClick = { aiHelpOpen = true }, contentPadding = PaddingValues(0.dp)) { Text("정규식이 어렵다면 AI에게 물어보기") }
+                    // 정규식 도움말 링크는 늘 아래 따로 한 줄: 치는 동안 틀린 줄이 생겼다 사라져도 링크 자리가 그대로라 아래가 출렁이지 않고,
+                    // 오류 끝에 붙어 오류의 일부로 읽히지도 않는다.
+                    val bad = state.badKeyword
+                    if (bad != null) BadLine(badKeywordMessage(bad).keepWords(), uiColors)
+                    else Text(
+                        "고급: ‘${COMMENT_CLEANER_REGEX_PREFIX}’으로 시작하면 패턴으로 찾아요".keepWords(),
+                        style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, modifier = Modifier.padding(top = 6.dp)
+                    )
+                    HelpLinkLine("정규식 도움말 ›", helpPage("comment-auto-delete") + "#regex", uiColors)
                 }
                 1 -> {
                     val badPeople = state.badPeople
@@ -679,7 +681,6 @@ fun CommentCleanerScreen(
             backupDialog = null
         }, onDismiss = { backupDialog = null })
     }
-    if (aiHelpOpen) AiRegexHelpDialog(uiColors, aiRegexPrompt(DeleteFilterType.COMMENT_CONTENT_REGEX, autoClean = true)) { aiHelpOpen = false }
 }
 
 /** 고른 백업 파일(읽지 못했으면 [backup]이 null). 같은 파일을 다시 골라도 창이 다시 뜨게 감싼다. */

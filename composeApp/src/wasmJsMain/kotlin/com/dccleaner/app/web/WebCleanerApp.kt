@@ -759,6 +759,7 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
             keepOpenWarning = if (awakeOk) "사파리를 나가거나 화면을 끄면 멈춰요" else "화면이 꺼지거나 사파리를 나가면 멈춰요",
             fastMethodDetail = "캡챠 자동 · 꺼도 계속",
             reloadPage = ::webReload,
+            pageDcconImage = { url, description, modifier -> PageDcconImage(url, description, modifier) },
             loginPrompt = { LoginPrompt(uiColors, notice = notice, expired = loginExpired) },
             recapContent = { fit, modifier, requestLogout ->
                 MyRecapContent(
@@ -872,8 +873,8 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
                         onRecordGuestbookLogChange = { recordGuestbookLog = it; webSaveGuestbookLog(it) },
                         onCaptchaSectionPosition = {}, onDeleteOptionsSectionPosition = {}, onFilterOptionsSectionPosition = {},
                         onValidateTwocaptchaKey = { key ->
-                            (cleaner?.check2CaptchaKey(key) == true).also { valid ->
-                                if (valid) {
+                            cleaner?.check2CaptchaKey(key).also { valid ->
+                                if (valid == true) {
                                     // 키를 새로 확인했으면 쓰려는 것이다(쓰지 않음을 푼다).
                                     if (twoCaptchaOff) { twoCaptchaOff = false; webSaveTwoCaptchaOff(false) }
                                     twoCaptchaKeyAfterCheck(key, twocaptchaKey, true, twoCaptchaOff)?.let {

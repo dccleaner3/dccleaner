@@ -1,5 +1,7 @@
 package com.dccleaner.app.ranking
 
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.platform.registerSkikoComposeImplementation
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
@@ -26,6 +28,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class GalleryRankingImageTest {
+    // Compose 1.13부터 창·장면 없이 글자·그림을 그리려면 데스크톱 구현을 먼저 등록한다(앱은 application이 등록).
+    init { @OptIn(InternalComposeUiApi::class) registerSkikoComposeImplementation() }
+
     private val day = LocalDate(2026, 10, 1)
 
     private fun user(i: Int) = RankedUser(

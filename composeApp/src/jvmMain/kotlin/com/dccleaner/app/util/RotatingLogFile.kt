@@ -58,7 +58,7 @@ class RotatingLogFile(
     }
 
     /** 회전된 원본을 .gz로 바꾸고 보관 기간·개수를 넘긴 압축본을 지운다. */
-    fun archive() = synchronized(archiveLock) {
+    fun archive(): Unit = synchronized(archiveLock) {
         val dir = file.absoluteFile.parentFile ?: return
         val prefix = file.name + "."
         dir.listFiles { f -> f.name.startsWith(prefix) && f.name.endsWith(".gz.tmp") }?.forEach { it.delete() }
