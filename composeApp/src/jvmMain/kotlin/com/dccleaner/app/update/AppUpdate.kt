@@ -34,7 +34,7 @@ sealed interface InstallOutcome {
     /** 설치를 시작했다. [message]: 다음에 일어날 일. [canHide]: 결과가 안 올 수도 있어 창을 닫게 둘지. */
     data class Started(val message: String, val canHide: Boolean = false) : InstallOutcome
     /** 사용자가 한 번 더 해 줄 일이 있다. */
-    data class NeedsUser(val title: String, val message: String, val canRetry: Boolean, val offersQuit: Boolean = false) : InstallOutcome
+    data class NeedsUser(val title: String, val message: String, val offersQuit: Boolean = false) : InstallOutcome
     data class Failed(val message: String) : InstallOutcome
 }
 
@@ -227,7 +227,7 @@ class AppUpdateController(
             state = AppUpdateState.Installing("설치를 준비하고 있어요.")
             state = when (val outcome = install(file)) {
                 is InstallOutcome.Started -> AppUpdateState.Installing(outcome.message, outcome.canHide)
-                is InstallOutcome.NeedsUser -> AppUpdateState.Waiting(outcome.title, outcome.message, outcome.canRetry, outcome.offersQuit)
+                is InstallOutcome.NeedsUser -> AppUpdateState.Waiting(outcome.title, outcome.message, outcome.offersQuit)
                 is InstallOutcome.Failed -> AppUpdateState.Failed(outcome.message)
             }
         } catch (e: CancellationException) {
@@ -240,14 +240,9 @@ class AppUpdateController(
         }
     }
 
-    /** 설치를 맡긴 뒤 나중에 실패가 도착했을 때(안드로이드 설치 결과, 지난번 PC 설치 결과). */
+    /** 설치를 맡긴 뒤 나중에 실패가 도착했을 때(지난번 PC 설치 결과). */
     fun reportInstallFailure(message: String) {
         state = AppUpdateState.Failed(message)
-    }
-
-    /** 설치를 맡긴 뒤 사용자가 한 번 더 해 줄 일이 생겼을 때(안드로이드 설치 확인 창 등). */
-    fun reportNeedsUser(title: String, message: String) {
-        state = AppUpdateState.Waiting(title, message, canRetry = false)
     }
 
     /** 창을 닫는다. 받는 중이거나 닫을 수 없는 설치 중에는 그대로. */

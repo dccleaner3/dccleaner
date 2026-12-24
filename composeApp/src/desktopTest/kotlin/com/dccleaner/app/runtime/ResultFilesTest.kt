@@ -32,6 +32,18 @@ class ResultFilesTest {
     }
 
     @Test
+    fun oldRecapResultsAreRemovedAndTheRestStays() {
+        val dir = Files.createTempDirectory("results").toFile()
+        ResultFiles.dir = dir
+        val recap = listOf(ResultFiles.forAccount("recap", "tester"), ResultFiles.forAccount("recap", "-guest"), ResultFiles.forAccount("recapkeep", "other"))
+        val rest = listOf("ranking.json", ResultFiles.forAccount("guestbook", "tester"))
+        (recap + rest).forEach { ResultFiles.write(it, "{}") }
+        deleteOldRecapResults()
+        assertEquals(rest.sorted(), dir.list()!!.sorted())
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun doesNothingBeforeThePlatformSetsTheFolder() {
         ResultFiles.dir = null
         assertFalse(ResultFiles.write("x.json", "{}"))

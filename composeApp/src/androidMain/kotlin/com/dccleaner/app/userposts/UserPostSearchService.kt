@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
- * 반고닉 글 찾기가 도는 동안만 앱 프로세스를 붙잡는다(리캡·갤창랭킹 서비스와 같은 구조). 찾기는 [UserPostSearchRunner]가 하고,
+ * 반고닉 글 찾기가 도는 동안만 앱 프로세스를 붙잡는다(갤창랭킹 서비스와 같은 구조). 찾기는 [UserPostSearchRunner]가 하고,
  * 이 서비스는 진행 알림을 보여 주다가 멈추면 결과를 알리고 스스로 내려간다. 화면에서 중지했으면 화면을 보고 있어 알리지 않는다.
  * '처음 글까지'는 몇십 분 걸릴 수 있어 시간 한도가 있는 dataSync 대신 specialUse(삭제 서비스와 같은 종류)로 띄운다.
  */
@@ -40,16 +40,14 @@ class UserPostSearchService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val manager = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "반고닉 글 찾기", NotificationManager.IMPORTANCE_LOW)
-                    .apply { description = "반고닉 글을 찾는 동안 보이는 진행 알림" }
-            )
-            // 결과는 갤창랭킹·리캡처럼 완료 채널로. 채널은 앱(app 모듈 DcCleanerNotifier)이 만들고, 아직 없을 때만 같은 이름으로 만든다.
-            if (manager.getNotificationChannel(RESULT_CHANNEL) == null) manager.createNotificationChannel(
-                NotificationChannel(RESULT_CHANNEL, "작업 완료 알림", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) }
-            )
-        }
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, "반고닉 글 찾기", NotificationManager.IMPORTANCE_LOW)
+                .apply { description = "반고닉 글을 찾는 동안 보이는 진행 알림" }
+        )
+        // 결과는 갤창랭킹처럼 완료 채널로. 채널은 앱(app 모듈 DcCleanerNotifier)이 만들고, 아직 없을 때만 같은 이름으로 만든다.
+        if (manager.getNotificationChannel(RESULT_CHANNEL) == null) manager.createNotificationChannel(
+            NotificationChannel(RESULT_CHANNEL, "작업 완료 알림", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) }
+        )
         lastStartId = startId
         val (title, text) = userPostProgressNotice(UserPostSearchRunner.state.value) ?: ("반고닉 글 찾는 중" to "글 찾는 중")
         val started = runCatching {
@@ -67,7 +65,7 @@ class UserPostSearchService : Service() {
         // 시작 신호가 닿기 전에 이미 멈췄으면 잡지 않는다(아래 감시가 바로 내려보낸다).
         if (userPostProgressNotice(UserPostSearchRunner.state.value) != null) holdWakeLock()
         if (watch == null) watch = scope.launch {
-            // 값이 바뀔 때만·2초 간격으로 그리고, 멈추면 바로(갤창랭킹·리캡과 같은 규칙).
+            // 값이 바뀔 때만·2초 간격으로 그리고, 멈추면 바로(갤창랭킹과 같은 규칙).
             UserPostSearchRunner.state
                 .map { state -> userPostProgressNotice(state) ?: state }
                 .collectAsProgressNotification({ it is Pair<*, *> }) { value ->
@@ -94,7 +92,7 @@ class UserPostSearchService : Service() {
         super.onDestroy()
     }
 
-    /** 시간 제한: 얼마나 걸릴지 몰라 4시간(리캡이 어림을 모를 때와 같다). 다시 찾기 시작하면 그때부터 다시 잰다. */
+    /** 시간 제한: 얼마나 걸릴지 몰라 4시간. 다시 찾기 시작하면 그때부터 다시 잰다. */
     private fun holdWakeLock() {
         runCatching {
             val lock = wakeLock ?: getSystemService(PowerManager::class.java)
@@ -140,7 +138,7 @@ class UserPostSearchService : Service() {
         private const val CHANNEL = "user_post_search"
         /** app 모듈 DcCleanerNotifier의 완료 채널과 같은 id. */
         private const val RESULT_CHANNEL = "DCCLEANER_COMPLETION_CHANNEL"
-        /** 앱의 알림 번호(1~11, 10,000+)·갤창랭킹(4,301·4,302)·리캡(4,311·4,312)과 겹치지 않게. */
+        /** 앱의 알림 번호(1~11, 10,000+)·갤창랭킹(4,301·4,302)과 겹치지 않게. */
         private const val PROGRESS_ID = 4_321
         private const val RESULT_ID = 4_322
         private const val WAKE_MAX_MILLIS = 4 * 60 * 60 * 1_000L

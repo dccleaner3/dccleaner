@@ -76,5 +76,31 @@ document.addEventListener('DOMContentLoaded', function () {
     video.addEventListener('pause', sync);
     sync();
   });
+
+  // 아이폰 설치 영상: 영상이 말하는 단계의 버튼을 바로 아래에 띄운다. at = 영상에서 그 단계가 시작하는 초.
+  var next = document.querySelector('.guide-next');
+  if (!next) return;
+  var guide = next.parentNode;
+  var video = guide.querySelector('video');
+  var steps = [
+    { at: 0, text: next.textContent, href: next.href },
+    { at: 14.5, text: '설정 앱에서 따라 해요' },
+    { at: 45.7, text: '디시클리너 설치하기', href: document.querySelector('#install ~ p a.cta').href },
+    { at: 63.8, text: '디시 로그인하기', href: document.querySelector('#open ~ p a.cta').href }
+  ];
+  var shown = steps[0];
+  function follow() {
+    var step = steps.filter(function (s) { return video.currentTime >= s.at; }).pop();
+    if (step === shown) return;
+    shown = step;
+    next.textContent = step.text;
+    if (step.href) next.href = step.href; else next.removeAttribute('href');
+    // 새 탭으로 열어야 돌아왔을 때 영상이 보던 곳에 그대로 있다. 앱 스토어는 앱이 열려 탭이 필요 없다.
+    if (step.href && step !== steps[0]) next.target = '_blank'; else next.removeAttribute('target');
+  }
+  video.addEventListener('timeupdate', follow);
+  video.addEventListener('seeking', follow);
+  next.addEventListener('click', function () { if (next.href) video.pause(); });
+  video.addEventListener('play', function () { guide.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
 });
 </script>

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>디시 글·댓글 삭제 시간·금액 계산 | 디시클리너</title>
-<meta name="description" content="지울 디시 글·댓글 수를 고르면 일반 삭제(무료)와 초고속 삭제의 걸리는 시간, 금액, 시간당 이용 금액을 비교해 드려요. 아이폰처럼 앱 없이 맡기는 경우도 계산돼요.">
+<meta name="description" content="지울 디시 글·댓글 수를 고르면 일반 삭제(무료)와 초고속 삭제의 걸리는 시간, 금액, 시간당 이용 금액을 비교해 드려요.">
 <link rel="canonical" href="https://dccleaner3.github.io/dccleaner/estimate.html">
 <meta property="og:title" content="디시 글·댓글 삭제 시간·금액 계산 | 디시클리너">
 <meta property="og:description" content="일반 삭제와 초고속 삭제의 시간·금액을 바로 비교해 보세요.">
@@ -64,28 +64,15 @@ h1 { font-size: 26px; line-height: 1.35; margin: 12px 0 8px; letter-spacing: -0.
 .custom span { font-size: 15px; color: var(--sub); white-space: nowrap; }
 .sum { grid-column: 1 / -1; margin: 4px 2px 0; font-size: 15px; color: var(--sub); }
 .sum b { color: var(--text); font-variant-numeric: tabular-nums; }
-.switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
-.switch-text strong { display: block; font-size: 15px; }
-.switch-text small { display: block; margin-top: 2px; color: var(--sub); font-size: 13px; line-height: 1.5; }
-.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.track { flex: none; width: 50px; height: 30px; border-radius: 15px; background: var(--line); position: relative; transition: background .15s; }
-.track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 12px; background: #fff; transition: transform .15s; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
-.switch input:checked + .track { background: var(--blue); }
-.switch input:checked + .track::after { transform: translateX(20px); }
-.switch input:focus-visible + .track { outline: 2px solid var(--blue); outline-offset: 2px; }
 .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .col { border-radius: 16px; padding: 16px 14px; background: var(--chip); }
 .col.fast { background: var(--blue-weak); }
-.compare.single { grid-template-columns: 1fr; }
-.offline { margin: 0 0 8px; padding: 12px 14px; border-radius: 12px; background: var(--chip); color: var(--sub); font-size: 14px; }
 .col h2 { font-size: 16px; margin: 0 0 2px; }
 .col.fast h2 { color: var(--blue-text); }
 .col .note { font-size: 12px; color: var(--sub); margin: 0 0 14px; line-height: 1.5; }
 @media (max-width: 480px) { .col .note { min-height: 36px; } }
 .row { margin-top: 12px; }
 .row dt { font-size: 12px; color: var(--sub); }
-.compare.single { align-items: start; }
-.compare.single .note { min-height: 0 !important; }
 .summary span { display: block; font-weight: 500; color: var(--sub); }
 .row dd { margin: 2px 0 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
 .col.fast .row dd { color: var(--text); }
@@ -127,17 +114,6 @@ h1 { font-size: 26px; line-height: 1.35; margin: 12px 0 8px; letter-spacing: -0.
     </div>
   </section>
 
-  <section class="card">
-    <label class="switch">
-      <span class="switch-text">
-        <strong>앱 없이 이용 (아이폰 등)</strong>
-        <small>카카오톡으로 맡기면 대신 지워 드려요 · 초고속 금액 + 3,000원</small>
-      </span>
-      <input type="checkbox" id="no-app">
-      <span class="track" aria-hidden="true"></span>
-    </label>
-  </section>
-
   <section class="card" aria-live="polite">
     <div id="result"><p class="foot" style="margin:0">가격표를 불러오는 중이에요…</p></div>
   </section>
@@ -145,14 +121,13 @@ h1 { font-size: 26px; line-height: 1.35; margin: 12px 0 8px; letter-spacing: -0.
   <div class="foot">
     <p>금액은 앱 충전 탭과 같은 가격표로 계산해요. 시간당 이용 금액은 금액을 걸리는 시간으로 나눈 값이에요.</p>
     <p>일반 삭제는 시간당 약 1,800개 기준이고, 캡챠를 푸는 시간은 빠져 있어요. 실제 시간은 갤러리 수와 조건에 따라 달라질 수 있어요.</p>
-    <p><a href="./help.html#ultra">초고속 삭제 도움말</a> · <a href="./help.html#ultra-iphone">앱 없이 신청하는 방법</a></p>
+    <p><a href="./help.html#ultra">초고속 삭제 도움말</a></p>
   </div>
 </main>
 
 <script id="calc">
 // 앱(ProxyCleanerPricing.calculateQuote·ProxyCleanerText.kt)과 같은 계산. 바꾸면 앱 쪽도 같이 본다.
 var DIRECT_PER_HOUR = 1800;
-var NO_APP_EXTRA = 3000;
 
 function quotePrice(p, count) {
   var calc = 0;
@@ -217,14 +192,12 @@ function perHour(price, seconds) { return seconds <= 0 ? 0 : Math.round(price * 
 </script>
 <script>
 var PRICING_URL = "https://raw.githubusercontent.com/dccleaner3/dccleaner/main/pricing.json";
-var KAKAO_FALLBACK = "https://open.kakao.com/o/srjxdlWi";
 var MAX_COUNT = 9999999;
-var pricing = null, count = 10000, noApp = false;
+var pricing = null, count = 10000;
 var countInputs = Array.prototype.slice.call(document.querySelectorAll(".count-input"));
 
 function won(n) { return n.toLocaleString("ko-KR") + "원"; }
 function num(n) { return n.toLocaleString("ko-KR"); }
-function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
 
 function validPricing(p) {
   return p && typeof p.baseUnitPrice === "number" && typeof p.minimumPrice === "number" &&
@@ -249,9 +222,7 @@ function render() {
   var box = document.getElementById("result");
   if (!(count > 0)) { box.innerHTML = '<p class="foot" style="margin:0">지울 글·댓글 수를 넣어 주세요.</p>'; return; }
   var dSec = directSeconds(count), fSec = fastSeconds(pricing, count);
-  var fPrice = quotePrice(pricing, count) + (noApp ? NO_APP_EXTRA : 0);
-  var kakao = typeof pricing.kakaoOpenChatUrl === "string" && pricing.kakaoOpenChatUrl.indexOf("https://open.kakao.com/") === 0
-    ? pricing.kakaoOpenChatUrl : KAKAO_FALLBACK;
+  var fPrice = quotePrice(pricing, count);
   var saved = shownQuoteSeconds(dSec) - shownProxySeconds(fSec);
 
   var hourLabel = '<dt>시간당 이용 금액</dt>';
@@ -261,20 +232,15 @@ function render() {
     '<dl class="row">' + hourLabel + '<dd>0원</dd></dl></div>';
 
   var fast = '<div class="col fast"><h2>초고속 삭제</h2><p class="note">' +
-    (noApp ? "카카오톡으로 맡기면 끝 · 캡챠 없음" : "캡챠 없음 · 앱을 꺼도 계속") + '</p>' +
+    "캡챠 없음 · 앱을 꺼도 계속" + '</p>' +
     '<dl class="row"><dt>걸리는 시간</dt><dd>' + proxyDuration(fSec) + '</dd></dl>' +
-    '<dl class="row"><dt>금액</dt><dd>' + won(fPrice) + (noApp ? '<small>앱 가격 + 3,000원</small>' : '') + '</dd></dl>' +
+    '<dl class="row"><dt>금액</dt><dd>' + won(fPrice) + '</dd></dl>' +
     '<dl class="row">' + hourLabel + '<dd>' + won(perHour(fPrice, fSec)) + '</dd></dl></div>';
 
-  var compare = noApp
-    ? '<p class="offline">일반 삭제는 앱이 있어야 쓸 수 있어요</p><div class="compare single">' + fast + '</div>'
-    : '<div class="compare">' + direct + fast + '</div>' +
+  var compare = '<div class="compare">' + direct + fast + '</div>' +
       '<p class="summary">초고속이 <b>' + exactDuration(saved) + '</b> 더 빨라요<span>캡챠 없이, 기기를 켜 두지 않아도 돼요</span></p>';
 
-  var cta = noApp
-    ? '<a class="cta" href="' + esc(kakao) + '" target="_blank" rel="noopener">카카오톡으로 신청하기</a>' +
-      '<p class="cta-sub">지울 글·댓글 수를 알려 주시면 금액을 확인해 드려요</p>'
-    : '<a class="cta" href="https://github.com/dccleaner3/dccleaner/releases" target="_blank" rel="noopener">무료로 앱 받기</a>' +
+  var cta = '<a class="cta" href="https://github.com/dccleaner3/dccleaner/releases" target="_blank" rel="noopener">무료로 앱 받기</a>' +
       '<p class="cta-sub">초고속은 앱에서 ' + won(pricing.minimumPrice) + '부터 신청해요<br>Android · Windows · macOS · <a href="./iphone.html">iOS</a></p>';
 
   box.innerHTML = compare + cta;
@@ -315,8 +281,6 @@ countInputs.forEach(function (input) {
   });
   input.addEventListener("blur", function (e) { var n = fieldCount(e.target); e.target.value = n ? num(n) : ""; });
 });
-document.getElementById("no-app").addEventListener("change", function (e) { noApp = e.target.checked; render(); });
-if (/(^|[?&])iphone=1/.test(location.search)) { document.getElementById("no-app").checked = true; noApp = true; }
 loadPricing();
 </script>
 </body>

@@ -240,11 +240,11 @@ class DeleteMethodPickerTest {
             val end = run + waitMinutes * 60_000L
             wait.end(end)
             assertFalse(wait.waiting)
-            return methodSpeedTexts(DeleteTimeEstimator.estimateHourlyDeletionRate(wait.countedMillis(end), 0, 150), pricing)[FAST]
+            return methodSpeedTexts(DeleteTimeEstimator.estimateHourlyDeletionRate(wait.countedMillis(end), 150), pricing)[FAST]
         }
         assertEquals("×5", methodSpeedTexts(1_800, pricing)[FAST])
         // 예전(대기 전부 셈): 51분 방치면 150 ÷ 56분 = 시간당 160개 → "×50+".
-        assertEquals("×50+", methodSpeedTexts(DeleteTimeEstimator.estimateHourlyDeletionRate(56 * 60_000L, 0, 150), pricing)[FAST])
+        assertEquals("×50+", methodSpeedTexts(DeleteTimeEstimator.estimateHourlyDeletionRate(56 * 60_000L, 150), pricing)[FAST])
         // 2분까지만 세서 51분·30분 방치 모두 7분에 150개(시간당 1,285개) → ×7.
         assertEquals("×7", fastAfterCaptcha(51))
         assertEquals("×7", fastAfterCaptcha(30))

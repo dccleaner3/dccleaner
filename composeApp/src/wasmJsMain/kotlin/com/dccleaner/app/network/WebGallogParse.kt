@@ -3,8 +3,8 @@ package com.dccleaner.app.network
 import com.dccleaner.app.model.CollectedPost
 import com.dccleaner.app.model.GallListResult
 import com.dccleaner.app.model.UserInfo
+import com.dccleaner.app.model.gallogHeadingCount
 import com.dccleaner.app.model.PostListResult
-import com.dccleaner.app.recap.RecapGuestHome
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.plus
 import kotlinx.datetime.DateTimeUnit
@@ -83,31 +83,28 @@ internal fun parseGallogDate(dateText: String?, today: LocalDate): LocalDate? {
 }
 
 /**
- * 갤로그 목록 한 쪽을 푼다([gno]가 있으면 그 갤러리). [guest]면 로그인 없이 남의 공개 갤로그를 읽는 중.
+ * 갤로그 목록 한 쪽을 푼다([gno]가 있으면 그 갤러리).
  * 앱 Cleaner.readGallogList(gno, type, page)와 같은 결과를 낸다([gno]가 비면 전체 목록이라 갤러리 맞춤 검사는 늘 맞음).
  */
-internal fun parseGallogListPage(html: String, postType: String, guest: Boolean, today: LocalDate, gno: String = ""): GallogListRead {
+internal fun parseGallogListPage(html: String, postType: String, today: LocalDate, gno: String = ""): GallogListRead {
     val doc = parse(html)
-    val privateMark = doc.documentElement!!.all("div.option_sort.gallog span.greybox").any { it.jsoupText() == "비공개" }
-    if (guest && privateMark) return GallogListRead(PostListResult.Failed, "비공개", privateGallog = true, loggedOut = true)
     val list = doc.querySelector(".cont_listbox, .gallog_empty, div.option_sort.gallog") != null
     when {
-        !guest && gallogLoggedOut(doc) || !list && !GALLOG_PAST_END_SCRIPT.containsMatchIn(html) ->
-            return if (!guest && gallogLoggedOut(doc)) GallogListRead(PostListResult.Failed, "로그인 풀림", privateMark, loggedOut = true)
-            else GallogListRead(PostListResult.Failed, if (html.isBlank()) "빈 응답" else "읽을 수 없는 페이지", privateMark)
+        gallogLoggedOut(doc) || !list && !GALLOG_PAST_END_SCRIPT.containsMatchIn(html) ->
+            return if (gallogLoggedOut(doc)) GallogListRead(PostListResult.Failed, "로그인 풀림", loggedOut = true)
+            else GallogListRead(PostListResult.Failed, if (html.isBlank()) "빈 응답" else "읽을 수 없는 페이지")
         !list -> return GallogListRead(PostListResult.Success(emptyList()))
     }
-    if (requestedGalleryUnavailable(doc, html, gno)) return GallogListRead(PostListResult.Success(emptyList(), totalCount = 0), privateGallog = privateMark)
+    if (requestedGalleryUnavailable(doc, html, gno)) return GallogListRead(PostListResult.Success(emptyList(), totalCount = 0))
     val matched = gno.isEmpty() || selectedGalleryNo(html) == gno
     val totalCount = (doc.querySelector("div.option_sort.gallog > span.num") as? Element)?.jsoupText()
         ?.filter(Char::isDigit)?.takeIf(String::isNotEmpty)?.toIntOrNull()
     val rows = doc.documentElement!!.all(".cont_listbox > li")
-    if (rows.isEmpty()) return GallogListRead(PostListResult.Success(emptyList(), requestedGalleryMatched = matched, totalCount = totalCount), privateGallog = privateMark)
+    if (rows.isEmpty()) return GallogListRead(PostListResult.Success(emptyList(), requestedGalleryMatched = matched, totalCount = totalCount))
     val collected = rows.reversed().mapNotNull { row ->
         val postNo = row.getAttribute("data-no").orEmpty()
         if (postNo.isEmpty()) return@mapNotNull null
         val link = row.querySelector(".gall_linkbox .link") as? Element
-        val dccon = link?.querySelector(".written_dccon") as? Element
         CollectedPost(
             postNo = postNo,
             // jsoup attr()는 없는 속성이면 빈 글자를 준다.
@@ -115,16 +112,10 @@ internal fun parseGallogListPage(html: String, postType: String, guest: Boolean,
             isDccon = link?.querySelector(".comment_dccon") != null,
             text = (link?.querySelector(if (postType == "posting") ".galltit strong" else "p.txt") as? Element)?.jsoupText().orEmpty(),
             date = parseGallogDate((link?.querySelector(".date") as? Element)?.jsoupText(), today)?.toString(),
-            galleryName = (link?.querySelector(".gall_name") as? Element)?.jsoupOwnText()?.takeIf(String::isNotEmpty),
-            dcconUrl = dccon?.let {
-                it.getAttribute("src").orEmpty().ifBlank { it.getAttribute("data-src").orEmpty() }
-                    .ifBlank { it.querySelector("source")?.getAttribute("src").orEmpty() }
-            }?.takeIf(String::isNotBlank),
-            commentCount = if (postType == "posting") gallogCommentNum((link?.querySelector(".comment_num") as? Element)?.jsoupText()) else null
+            galleryName = (link?.querySelector(".gall_name") as? Element)?.jsoupOwnText()?.takeIf(String::isNotEmpty)
         )
     }
-    return GallogListRead(PostListResult.Success(collected.map(CollectedPost::postNo), requestedGalleryMatched = matched, totalCount = totalCount, collectedPosts = collected),
-        privateGallog = privateMark)
+    return GallogListRead(PostListResult.Success(collected.map(CollectedPost::postNo), requestedGalleryMatched = matched, totalCount = totalCount, collectedPosts = collected))
 }
 
 /** 목록 위 갤러리 고르기에서 지금 고른 갤러리 번호(앱 selectedGallogGalleryNo와 같음). */
@@ -147,12 +138,13 @@ internal fun parseGallogPageCount(html: String, gno: String): Int {
         !list -> return if (GALLOG_PAST_END_SCRIPT.containsMatchIn(html)) 1 else -1
     }
     if (requestedGalleryUnavailable(doc, html, gno)) return 1
-    val paging = doc.documentElement!!.all(".bottom_paging_box > a")
-    if (paging.isEmpty()) return 1
-    val last = paging.last()
-    return if (last.jsoupText() == "끝") last.getAttribute("href").orEmpty().split("&p=").lastOrNull()?.toIntOrNull() ?: 1
-        else last.jsoupText().toIntOrNull() ?: 1
+    return lastPageOf(doc.documentElement!!.all(".bottom_paging_box > a").map { it.jsoupText() to it.getAttribute("href").orEmpty() })
 }
+
+/** 전체 목록 위 "전체(1,234)" 탭의 개수(앱 gallogAllTabCount와 같다). */
+private fun allTabCount(doc: Document): Int? =
+    gallogHeadingCount(doc.documentElement!!.all("button").map { it.jsoupText() }, "전체").replace(",", "").toIntOrNull()
+        ?.takeIf { it > 0 || doc.querySelector("a.btn_top_loginout") != null && !gallogLoggedOut(doc) }
 
 /** 갤로그 글·댓글 목록의 갤러리 고르기(앱 Cleaner.getGallList와 같은 규칙). */
 internal fun parseGallList(html: String): GallListResult {
@@ -161,30 +153,18 @@ internal fun parseGallList(html: String): GallListResult {
     val list = doc.querySelector(".cont_listbox, .gallog_empty, div.option_sort.gallog") != null
     if (!list) return GallListResult.Blocked
     val items = doc.documentElement!!.all("div.option_sort.gallog > div > ul > li")
-    if (items.size <= 1) return GallListResult.Success(emptyMap())
+    if (items.size <= 1) return GallListResult.Success(emptyMap(), allTabCount(doc))
     val galleries = LinkedHashMap<String, String>()
     items.drop(1).forEach { li -> li.getAttribute("data-value")?.takeIf(String::isNotEmpty)?.let { galleries[it] = li.jsoupText() } }
-    return GallListResult.Success(galleries)
+    return GallListResult.Success(galleries, allTabCount(doc))
 }
 
 /** 갤로그 첫 화면의 닉네임·글·댓글 수(앱 parseUserInfo와 같은 규칙). 닉네임 자리가 없으면 null. */
 internal fun parseGallogUserInfo(html: String, userId: String): UserInfo? {
     val doc = parse(html)
     val nickname = (doc.querySelector("#top_bg > div.galler_info > strong") as? Element)?.jsoupText()?.takeIf(String::isNotBlank) ?: return null
-    fun count(section: Int) = (doc.querySelector(
-        "#container > article > div > div.wrap_right > section > section:nth-child($section) > div > header > div > h2 > span"
-    ) as? Element)?.jsoupText().orEmpty().let { if (it.length > 2 && it.startsWith("(") && it.endsWith(")")) it.substring(1, it.length - 1) else it }
-    return UserInfo(nickname = nickname, article_num = count(2), comment_num = count(3), userId = userId)
-}
-
-/** 갤로그 첫 화면(앱 parseRecapGuestHome과 같은 규칙). */
-internal fun parseGuestHomePage(html: String): RecapGuestHome? {
-    val doc = parse(html)
-    val nickname = (doc.querySelector(".galler_info .nick_name") as? Element)?.jsoupText()?.takeIf(String::isNotEmpty) ?: return null
-    fun private(kind: String): Boolean? = doc.documentElement!!.all("div.cont_head")
-        .firstOrNull { it.querySelector("h2.tit")?.getAttribute("onclick")?.contains("/$kind'") == true }
-        ?.all("span.greybox")?.any { it.jsoupText() == "비공개" }
-    return RecapGuestHome(nickname, private("posting") ?: return null, private("comment") ?: return null)
+    val headings = doc.documentElement!!.all("#container h2").map { it.jsoupText() }
+    return UserInfo(nickname = nickname, article_num = gallogHeadingCount(headings, "게시물"), comment_num = gallogHeadingCount(headings, "댓글"), userId = userId)
 }
 
 /**

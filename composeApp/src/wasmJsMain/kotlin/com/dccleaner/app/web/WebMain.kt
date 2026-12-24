@@ -2,68 +2,34 @@ package com.dccleaner.app.web
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.platform.Font
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ComposeViewport
 import com.dccleaner.app.model.dccleanerUiColors
-import com.dccleaner.app.recap.WebGallogGate
-import com.dccleaner.app.recap.loggedInUidFrom
-import com.dccleaner.app.recap.normalizeGallogUid
-import com.dccleaner.app.recap.webLoggedInUid
-import com.dccleaner.app.ui.screen.RECAP_TAB
-import com.dccleaner.app.ui.recap.webRankingFontBytes
-import com.dccleaner.app.ui.shared.LocalPinnedBottomBar
-import com.dccleaner.app.ui.shared.PinnedBottomBarHost
-import com.dccleaner.app.ui.theme.DccleanerTheme
+import com.dccleaner.app.network.WebGallogGate
+import com.dccleaner.app.network.loggedInUidFrom
+import com.dccleaner.app.ui.ranking.webRankingFontBytes
 import kotlinx.browser.document
-import kotlinx.browser.window
 import org.w3c.dom.HTMLElement
-import kotlin.math.roundToInt
 
-// 아이폰 사파리(유저스크립트): 앱의 클리너(일반 삭제)와 "내 디시 리캡"을 같은 코드로 갤로그 페이지 위에 띄운다.
+// 아이폰 사파리(유저스크립트): 앱 화면을 같은 코드로 갤로그 페이지 위에 띄운다.
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
     val host = document.getElementById("dcc-app") as? HTMLElement ?: document.body!!
-    // 리캡 기간이 끝났으면 이 사이트 저장소에 남겨 둔 리캡을 지운다(앱 시작과 같음).
-    runCatching { com.dccleaner.app.ui.recap.dropClosedKeptMyRecaps() }
+    com.dccleaner.app.runtime.deleteOldRecapResults()
     ComposeViewport(host) { WebApp() }
 }
 
@@ -92,10 +58,8 @@ private fun WebApp() {
     var ready by remember { mutableStateOf(false) }
     var me by remember { mutableStateOf<String?>(null) }
     var loginNotice by remember { mutableStateOf<String?>(null) }
-    val autoStart = remember { webTakeAutoStart() }
-    val openTab = remember { webTakeOpenTab() }
     LaunchedEffect(Unit) {
-        // 캔버스로 그려 기기 글꼴을 못 쓴다: 한글 글꼴을 받아 모자란 글자에 쓰고, 공유 이미지 글꼴로도 쓴다.
+        // 캔버스로 그려 기기 글꼴을 못 쓴다: 한글 글꼴을 받아 모자란 글자에 쓰고, 갤창랭킹 이미지 글꼴로도 쓴다.
         webFontBytes()?.let { bytes ->
             webRankingFontBytes = bytes
             runCatching { fonts.preload(FontFamily(Font("dcc-ko", bytes))) }
@@ -104,14 +68,6 @@ private fun WebApp() {
         withFrameNanos { }
         if (!webMarkReady()) return@LaunchedEffect
         loggedInUid().let { (uid, notice) -> me = uid; loginNotice = notice }
-        webLoggedInUid = me
-        // 남의 갤로그에서 리캡 "로그인하고 만들기"로 로그인했으면 내 갤로그로 옮겨 가 거기서 바로 만든다(확인 창 말과 같게).
-        val mine = me
-        if (autoStart && !webAutoHop() && mine != null && !mine.equals(pageUid(), ignoreCase = true)) {
-            webMarkLoginReturn(mine, hop = true)
-            webGo(window.location.origin + "/" + mine)
-            return@LaunchedEffect
-        }
         ready = true
     }
     if (!ready) {
@@ -124,10 +80,9 @@ private fun WebApp() {
         if (loginNotice == null || me != null || WebGallogGate.blockedLeftMillis() == null) return@LaunchedEffect
         WebGallogGate.awaitOpen { minutes -> loginNotice = blockedNotice(minutes) }
         loggedInUid().let { (uid, notice) -> me = uid; loginNotice = notice }
-        webLoggedInUid = me
     }
     // 로그인한 사람이 바뀌면(막힘이 풀려 확인됨) 화면 상태를 새로 만든다.
     key(me) {
-        WebCleanerApp(me, recapAutoStart = autoStart, openTab = if (autoStart || openTab == "recap") RECAP_TAB else 0, loginNotice = loginNotice)
+        WebCleanerApp(me, loginNotice = loginNotice)
     }
 }

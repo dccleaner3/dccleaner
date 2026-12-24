@@ -14,7 +14,7 @@ actual fun fixed(value: Double, digits: Int): String {
     if (value.isNaN() || value.isInfinite()) return value.toString()
     val sign = if (value < 0 || (value == 0.0 && 1 / value < 0)) "-" else ""
     var text = abs(value).toString()
-    // shortcut: 지수 표기(아주 크거나 작은 값)는 이진 반올림으로 대신한다, 리캡 값은 퍼센트·평균이라 안 나온다.
+    // shortcut: 지수 표기(아주 크거나 작은 값)는 이진 반올림으로 대신한다, 쓰는 값은 퍼센트·평균이라 안 나온다.
     if ('e' in text || 'E' in text) {
         val scale = 10.0.pow(digits)
         text = (round(abs(value) * scale) / scale).toString()

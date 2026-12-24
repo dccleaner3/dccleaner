@@ -1,6 +1,5 @@
 package com.dccleaner.app.ui.card
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Info
@@ -44,10 +42,9 @@ fun StoppedDeleteNotice(
     Surface(
         onClick = onRestart,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        color = uiColors.warning.copy(alpha = 0.10f),
+        color = uiColors.warning.copy(alpha = 0.14f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, uiColors.warning.copy(alpha = 0.45f)),
-        shape = RoundedCornerShape(12.dp)
+        shape = MaterialTheme.shapes.medium
     ) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Info, contentDescription = null, tint = uiColors.warning, modifier = Modifier.size(20.dp))

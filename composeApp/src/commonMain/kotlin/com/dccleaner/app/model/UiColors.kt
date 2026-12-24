@@ -24,12 +24,12 @@ data class UiColors(
 fun dccleanerUiColors(darkTheme: Boolean): UiColors =
     if (darkTheme) {
         UiColors(
-            primary = Color(0xFF80B6FF),
-            background = Color(0xFF111114),
-            card = Color(0xFF1C1C20),
-            surfaceVariant = Color(0xFF28282D),
-            outline = Color(0xFF38383D),
-            textSecondary = Color(0xFFAEB4BC),
+            primary = Color(0xFF6AA6FF),
+            background = Color(0xFF101215),
+            card = Color(0xFF1B1D22),
+            surfaceVariant = Color(0xFF272A31),
+            outline = Color(0xFF32363E),
+            textSecondary = Color(0xFFA3ABB8),
             success = Color(0xFF66BB6A),
             warning = Color(0xFFFFB74D),
             warningText = Color(0xFFFFB74D),
@@ -41,19 +41,19 @@ fun dccleanerUiColors(darkTheme: Boolean): UiColors =
         )
     } else {
         UiColors(
-            primary = Color(0xFF0066CC),
-            background = Color(0xFFF2F2F7),
+            primary = Color(0xFF1A63E8),
+            background = Color(0xFFF3F4F8),
             card = Color.White,
-            surfaceVariant = Color(0xFFF2F2F7),
-            outline = Color(0xFFE1E1E6),
-            textSecondary = Color(0xFF676B72),
+            surfaceVariant = Color(0xFFF3F4F8),
+            outline = Color(0xFFE6E8ED),
+            textSecondary = Color(0xFF5B6472),
             success = Color(0xFF2E7D32),
             warning = Color(0xFFFF9800),
             warningText = Color(0xFF9A4D00),
             onWarning = Color(0xFF2B1600),
             danger = Color(0xFFD32F2F),
             onDanger = Color.White,
-            headerStart = Color(0xFF0066CC),
+            headerStart = Color(0xFF1A63E8),
             headerEnd = Color(0xFF0F5FAE)
         )
     }

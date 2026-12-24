@@ -47,6 +47,26 @@ class WebGuestbookTest {
         // ci_c 쿠키가 없으면 ci_t 칸을 빼고 보낸다(앱과 같음).
         fake.cleaner(ciC = null).writeGuestbook("you1", "x")
         assertEquals(listOf("memo", "is_secret"), fake.sent.last().keys)
+        assertEquals("0", fake.sent.last().fields["is_secret"])
+        fake.cleaner().writeGuestbook("you1", "x", secret = true)
+        assertEquals("1", fake.sent.last().fields["is_secret"])
+    }
+
+    /** 막힘(200·빈 본문): 글 보기는 기다렸다 다시 받고, 방명록 빈 답은 확인 못 함으로 두고 갤로그 첫 화면으로 막힘을 본다. */
+    @Test fun blankAnswersAreBlocksLikeTheApp() = runTest {
+        val saved = CommentListPace.boardPages
+        CommentListPace.boardPages = CommentListPace(gapMillis = 0, pauseMillis = 0)
+        try {
+            var views = 0
+            val home = mutableListOf<String>()
+            val cleaner = WebCleaner("me1", get = { home += it; WebReply(200, "<html></html>", it) }, post = { u, _ -> WebReply(500, "", u) }, cookie = { null },
+                boardGet = { url -> views++; if (views <= 3) WebReply(200, "", url) else WebReply(404, "", url) },
+                postFrom = { url, _, _ -> WebReply(200, "", url) })
+            assertEquals(0, cleaner.getPostDetails("https://gall.dcinside.com/board/view/?id=g&no=1")?.viewCount)
+            assertEquals(4, views)
+            assertEquals(GuestbookSendResult.Unknown(), cleaner.writeGuestbook("you1", "x"))
+            assertEquals(listOf("https://gallog.dcinside.com/"), home)
+        } finally { CommentListPace.boardPages = saved }
     }
 
     @Test fun answersAreJudgedLikeTheApp() = runTest {
@@ -135,11 +155,20 @@ class WebGuestbookTest {
         val store = mutableMapOf<String, String>()
         val cache = WebGuestbookSent(read = { store[it] }, write = { k, v -> store[k] = v; true }, remove = { store.remove(it); true })
         val gb = com.dccleaner.app.web.WebGuestbook(this, cache, traces = sink)
-        gb.start(FakeGuestbook { WebReply(200, """{"result":"success"}""", "") }.cleaner(), listOf("you1"), "안녕", currentId = { "me1" })
+        gb.start(FakeGuestbook { WebReply(200, """{"result":"success"}""", "") }.cleaner(), listOf("you1"), "안녕", secret = false, currentId = { "me1" })
         testScheduler.advanceUntilIdle()
         assertEquals("me1", saved.first()?.loginId)
         assertNull(saved.last())
         assertEquals(2, saved.size)
+    }
+
+    @Test fun startSendsTheChosenSecretValueToEveryone() = runTest {
+        val fake = FakeGuestbook { WebReply(200, """{"result":"success"}""", "") }
+        val gb = com.dccleaner.app.web.WebGuestbook(this, WebGuestbookSent(read = { null }, write = { _, _ -> true }, remove = { true }))
+        gb.start(fake.cleaner(), listOf("you1", "you2"), "안녕", secret = true, currentId = { "me1" })
+        gb.secret = false
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("1", "1"), fake.sent.map { it.fields["is_secret"] })
     }
 
     // 앱 GuestbookSentRecorder와 같다: 기록을 못 적었거나 못 읽은 사람은 다음 성공 때 다시 적고, 못 읽은 채 덮어써 지난 기록을 지우지 않는다.
@@ -156,7 +185,7 @@ class WebGuestbookTest {
         var calls = 0
         val gb = com.dccleaner.app.web.WebGuestbook(this, cache)
         gb.start(FakeGuestbook { calls++; if (calls == 2) writeFails = false; WebReply(200, """{"result":"success"}""", "") }.cleaner(),
-            listOf("you1", "you2", "you3"), "안녕", currentId = { "me1" })
+            listOf("you1", "you2", "you3"), "안녕", secret = false, currentId = { "me1" })
         testScheduler.advanceUntilIdle()
         assertEquals(setOf("old1", "you1", "you2", "you3"), cache.load("me1"))
     }
@@ -167,6 +196,7 @@ class WebGuestbookTest {
         assertFailsWith<IllegalArgumentException> { fetchGuestbookUserList("ftp://x/list") { WebReply(200, "a", it) } }
         assertEquals("유저 리스트를 불러오지 못했어요. (404)",
             assertFailsWith<IllegalStateException> { fetchGuestbookUserList("https://x/list") { WebReply(404, "", it) } }.message)
+        assertFailsWith<ListSiteBusyException> { fetchGuestbookUserList("https://x/list") { WebReply(429, "", it) } }
         assertEquals("링크에서 유저 ID를 찾지 못했어요.",
             assertFailsWith<IllegalStateException> { fetchGuestbookUserList("https://x/list") { WebReply(200, "<pre>\n</pre>", it) } }.message)
         assertEquals("u1\nu2", fetchGuestbookUserList(" https://x/list ") { WebReply(200, "u1\nu2", it) })

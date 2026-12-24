@@ -1,7 +1,9 @@
 package com.dccleaner.app.ranking
 
-import com.dccleaner.app.recap.JvmSync
-import com.dccleaner.app.recap.isOutOfMemory
+import com.dccleaner.app.network.CommentListPace
+import com.dccleaner.app.remote.fetchCommentListPace
+import com.dccleaner.app.util.JvmSync
+import com.dccleaner.app.util.isOutOfMemory
 import com.dccleaner.app.runtime.ResultFiles
 import com.dccleaner.app.runtime.deleteEngineDispatcher
 import com.dccleaner.app.runtime.lockOn
@@ -41,7 +43,7 @@ sealed interface GalleryRankingState {
 object GalleryRankingRunner {
     private val scope = CoroutineScope(SupervisorJob() + deleteEngineDispatcher)
     /** 테스트는 가짜 디시 서버를 붙인 크롤러로 바꿔 끼운다. */
-    internal var crawler = GalleryRankingCrawler(defaultRankingHttp())
+    internal var crawler = GalleryRankingCrawler(defaultRankingHttp(), fetchPace = ::fetchCommentListPace)
     private var job: Job? = null
     @Volatile private var commentsJob: Job? = null
     @Volatile private var skipping = false
@@ -65,7 +67,8 @@ object GalleryRankingRunner {
                     throw e
                 } catch (e: GalleryRankingException) {
                     GalleryRankingState.Failed(request, e.message.orEmpty(), e.badInput)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    // 메모리 부족 같은 Error도 실패로 끝낸다(놓치면 안드로이드는 같이 돌던 삭제·방명록까지 앱째 꺼진다).
                     GalleryRankingState.Failed(request, "잠시 후 다시 시도해 주세요")
                 }
                 // 안드로이드는 끝나면 서비스가 내려가 프로세스가 곧 정리될 수 있어, 완성 상태로 바꾸기 전에 파일에 먼저 둔다.
@@ -162,6 +165,8 @@ object GalleryRankingRunner {
         val limit = Semaphore(GalleryRankingCrawler.REQUEST_LIMIT)
         // 건너뛰기는 댓글 일꾼들만 멈춘다(목록을 다 읽은 뒤에만 보인다). 전체 취소(cancel)는 이 범위에서 그대로 던져진다.
         // 건너뛰기를 누른 뒤 일꾼이 마침 다 끝났어도, 화면이 '건너뛰었어요'라 했으니 글로만 만든다.
+        // 받는 동안 기다리지 않는다: 그사이는 지금 속도로 받다가, 오면 바꾼다. 밖의 scope라 서버가 느려도 랭킹 끝이 늦어지지 않는다.
+        scope.launch { runCatching { crawler.updatePace() } }
         coroutineScope {
             val comments = launch { crawler.collectComments(gallery, targets, acc::addComment, ::publish, limit) }
             commentsJob = comments
@@ -192,7 +197,7 @@ private const val ETA_MIN_LIST_FRACTION = 0.01f
  * 글·댓글을 다 모을 때까지 남은 시간(초). 목록을 읽는 동안 댓글도 함께 받으니 둘 중 늦게 끝나는 쪽이 다 끝나는 시간이다.
  * - 목록: [start]부터 지금까지의 목록 진행 속도로 남은 진행률을 나눈다.
  * - 댓글: 지금까지 읽은 목록 쪽당 생긴 댓글 쪽 × 남은 목록 쪽(같은 속도로 어림) + 생겼지만 아직 안 받은 댓글 쪽을 댓글 받는 속도로 나눈다.
- * 댓글 속도는 [start]부터 잰다. 목록을 다 읽은 뒤([listDone])엔 받을 쪽이 쌓여 있어 빨라질 수 있으니(상한은 앱 전체 1초 7개), 그 뒤로 10초가 지나면 [commentsFrom]부터 잰다.
+ * 댓글 속도는 [start]부터 잰다. 목록을 다 읽은 뒤([listDone])엔 받을 쪽이 쌓여 있어 빨라질 수 있으니(상한은 앱 전체 속도 CommentListPace), 그 뒤로 10초가 지나면 [commentsFrom]부터 잰다.
  * 너무 이르거나 속도를 아직 모르면 null.
  */
 internal fun totalEtaSeconds(start: EtaSample, now: EtaSample, listDone: Boolean, commentsFrom: EtaSample? = null): Long? {
@@ -224,10 +229,14 @@ internal fun totalEtaSeconds(start: EtaSample, now: EtaSample, listDone: Boolean
 internal class TotalEtaClock(private val now: () -> Long = ::crawlNanos) {
     private var start: EtaSample? = null
     private var commentsFrom: EtaSample? = null
+    private var last: EtaSample? = null
 
     @JvmSync fun estimate(progress: CrawlProgress): Long? {
         val sample = EtaSample(now() / 1_000_000_000.0, progress.listFraction, progress.listPages,
             progress.commentRequestsDone, progress.commentRequestsTotal)
+        // 디시가 막아 한참(막히면 1분은 쉰다) 멈췄다 이어지면 그 뒤로는 느리게 받으니, 앞의 빠른 속도를 섞지 않고 새로 잰다.
+        if (last.let { it != null && sample.seconds - it.seconds >= CommentListPace.BLOCK_PAUSE_MILLIS / 2_000 }) { start = null; commentsFrom = null }
+        last = sample
         val listDone = when (progress.stage) {
             CrawlProgress.Stage.POSTS -> if (progress.seeking || progress.reachedDate == null) return null else false
             CrawlProgress.Stage.COMMENTS -> true.also { if (commentsFrom == null) commentsFrom = sample }

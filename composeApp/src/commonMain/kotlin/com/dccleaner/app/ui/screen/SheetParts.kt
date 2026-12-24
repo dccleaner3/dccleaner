@@ -1,14 +1,18 @@
 package com.dccleaner.app.ui.screen
 
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -20,9 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +43,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.UiColors
+import com.dccleaner.app.ui.theme.PrimaryButton
 import com.dccleaner.app.ui.theme.dccleanerSwitchColors
 
 /**
@@ -68,8 +70,16 @@ internal fun SheetLayout(
 ) {
     Column(Modifier.fillMaxWidth().sheetHeight().navigationBarsPadding().imePadding()) {
         if (fixedTop != null) Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), content = fixedTop)
+        val scroll = rememberScrollState()
         Column(
-            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
+            // 아래에 더 있으면 끝을 흐려 알린다.
+            Modifier.fillMaxWidth().weight(1f).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+                drawContent()
+                if (scroll.canScrollForward) {
+                    val top = size.height - 24.dp.toPx()
+                    drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), top, size.height), Offset(0f, top), blendMode = BlendMode.DstIn)
+                }
+            }.verticalScroll(scroll).padding(horizontal = 20.dp)
         ) {
             content()
             Spacer(Modifier.height(24.dp))
@@ -98,7 +108,7 @@ internal fun SheetSectionTitle(
     trailingEnabled: Boolean = true
 ) {
     Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         if (trailing != null) {
             // 버튼이 생기거나 사라져도 아래 내용이 들썩이지 않게 줄 높이에 넣지 않고(누르는 영역은 그대로),
             // 글자 오른쪽 끝을 본문 오른쪽 끝에 맞춘다.
@@ -116,50 +126,39 @@ internal fun SheetSectionTitle(
     }
 }
 
-@Composable
-internal fun SheetErrorText(message: String) {
-    Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(vertical = 8.dp))
-}
-
 /** 시트 맨 위의 켜기/끄기 줄. 줄 전체를 눌러도 바뀐다. */
 @Composable
 internal fun SheetSwitchRow(
     uiColors: UiColors,
     checked: Boolean,
     title: String,
-    subtitle: String,
+    subtitle: String?,
     onCheckedChange: (Boolean) -> Unit,
-    subtitleColor: Color = Color.Unspecified
+    subtitleColor: Color = Color.Unspecified,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall,
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                color = if (enabled) Color.Unspecified else uiColors.textSecondary)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
                 color = subtitleColor.takeOrElse { MaterialTheme.colorScheme.onSurfaceVariant })
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = null, colors = dccleanerSwitchColors(uiColors))
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled, colors = dccleanerSwitchColors(uiColors))
     }
 }
 
 /** 시트 아래에 고정된 요약과 완료 버튼. 요약이 없으면 버튼이 가로를 다 쓴다. */
 @Composable
 internal fun SheetDoneBar(uiColors: UiColors, summary: (@Composable RowScope.() -> Unit)? = null, onDone: () -> Unit) {
-    HorizontalDivider(color = uiColors.outline)
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (summary != null) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { summary() }
-        Button(
-            onClick = onDone, shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.heightIn(min = 52.dp).then(if (summary == null) Modifier.weight(1f) else Modifier),
-            colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary)
-        ) {
-            Text("완료", modifier = Modifier.padding(horizontal = 12.dp))
-        }
+        PrimaryButton("완료", onDone, if (summary == null) Modifier.weight(1f) else Modifier)
     }
 }

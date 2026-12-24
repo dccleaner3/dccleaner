@@ -99,6 +99,16 @@ class GalleryRankingRunnerTest {
         it is GalleryRankingState.Running && it.progress.stage == CrawlProgress.Stage.COMMENTS
     }
 
+    /** 속도를 알려 주는 서버가 답하지 않거나 오류여도 랭킹은 그대로 끝난다. */
+    @Test fun slowOrBrokenPaceServerDoesNotHoldTheRanking() {
+        for (fetch in listOf<suspend () -> Int?>({ kotlinx.coroutines.awaitCancellation() }, { error("서버 오류") })) {
+            GalleryRankingRunner.crawler = GalleryRankingCrawler(OkHttpRankingHttp(client), fetchPace = fetch)
+            assertTrue(GalleryRankingRunner.start(request))
+            assertIs<GalleryRankingState.Done>(awaitState { it !is GalleryRankingState.Running })
+            GalleryRankingRunner.reset()
+        }
+    }
+
     /** 다 만들면 파일에 두고, 비어 있을 때 되살리고, 새로 만들기·취소(로그아웃)·실패면 지운다. 만드는 중엔 지난 결과를 남긴다. 깨진 파일은 되살리지 않고 지운다. */
     @Test fun keepsFinishedResultInAFile() {
         val savedDir = ResultFiles.dir
@@ -235,7 +245,8 @@ class GalleryRankingRunnerTest {
         down = true
         assertTrue(GalleryRankingRunner.start(request))
         val failed = assertIs<GalleryRankingState.Failed>(awaitState { it !is GalleryRankingState.Running })
-        assertEquals("갤러리를 찾지 못했어요. 주소나 ID를 확인해 주세요", failed.message)
+        assertEquals("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요", failed.message)
+        assertFalse(failed.badInput, "맞는 주소를 틀렸다고 하지 않는다")
         assertReleasedAwake()
         down = false // 디시가 돌아오면 같은 조건으로 다시 만들 수 있다
         assertTrue(GalleryRankingRunner.start(request))
@@ -352,5 +363,19 @@ class GalleryRankingRunnerTest {
     @Test fun skipOutsideCommentStageDoesNothing() {
         GalleryRankingRunner.skipComments()
         assertEquals(GalleryRankingState.Idle, GalleryRankingRunner.state.value)
+    }
+
+    /** 메모리가 모자라면(큰 연간 집계) 앱이 꺼지거나 "만드는 중"에 멈추지 않고 실패로 끝나 다시 시도할 수 있다. */
+    @Test fun outOfMemoryEndsAsAFailure() {
+        GalleryRankingRunner.crawler = GalleryRankingCrawler(object : RankingHttp {
+            override suspend fun get(url: String): RankingHttp.Reply? = throw OutOfMemoryError("test")
+            override suspend fun post(url: String, form: List<Pair<String, String>>, headers: Map<String, String>): RankingHttp.Reply? = null
+            override suspend fun bytes(url: String): ByteArray? = null
+        })
+        assertTrue(GalleryRankingRunner.start(request))
+        val failed = assertIs<GalleryRankingState.Failed>(awaitState { it !is GalleryRankingState.Running })
+        assertEquals("잠시 후 다시 시도해 주세요", failed.message)
+        assertReleasedAwake()
+        assertTrue(GalleryRankingRunner.start(request), "실패 뒤 다시 시작하지 못함")
     }
 }

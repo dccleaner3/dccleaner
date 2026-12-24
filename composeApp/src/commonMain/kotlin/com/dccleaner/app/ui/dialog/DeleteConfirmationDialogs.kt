@@ -1,10 +1,32 @@
 package com.dccleaner.app.ui.dialog
 
-import com.dccleaner.app.ui.proxy.ultraAccent
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.dccleaner.app.ui.proxy.ULTRA_STRONG
+import com.dccleaner.app.ui.theme.tabularNums
+import com.dccleaner.app.ui.theme.SoftButton
+import com.dccleaner.app.ui.theme.PrimaryButton
+import com.dccleaner.app.ui.theme.IconChip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,15 +40,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -54,7 +72,6 @@ import com.dccleaner.app.model.formatWon
 import com.dccleaner.app.model.ProxyGalleryHint
 import com.dccleaner.app.model.PROXY_TOO_MANY_GALLERIES_MESSAGE
 import com.dccleaner.app.ui.proxy.UltraButton
-import androidx.compose.foundation.BorderStroke
 
 /** Extra checks shown when the deletion runs on the proxy cleaner server. */
 data class ProxyStartSummary(
@@ -85,27 +102,49 @@ data class ProxyStartSummary(
 /** 글+댓글을 함께 지울 때 시작 확인 창의 한 단계. */
 data class DeleteDialogPhase(val label: String, val galleryNames: List<String>, val filters: List<String>)
 
+/** 이 창의 주인공: 몇 개를 지우나(크게), 얼마나 걸리나(그 아래). [text]는 [directEstimateText] 모양. */
 @Composable
-private fun PhaseSummary(index: Int?, phase: DeleteDialogPhase, uiColors: UiColors, restrictedNote: Boolean = false) {
+private fun EstimateHero(text: String, uiColors: UiColors, showTime: Boolean) {
+    Column(Modifier.fillMaxWidth()) {
+        Text("삭제 대상", style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
+        BasicText(text.substringBefore('\n').replace("\u2060", "").removePrefix("삭제 대상 "),
+            style = MaterialTheme.typography.headlineMedium.tabularNums.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface),
+            maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = if (LocalDensity.current.fontScale >= 1.2f) 24.sp else 32.sp))
+        if (showTime) text.substringAfter('\n', "").takeIf { it.isNotEmpty() }?.let {
+            Text(it, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
+        }
+    }
+}
+
+/** 지울 종류 하나: 갤러리(누르면 전부 펼침)와 적용 조건 전부. 조건은 접지 않는다. */
+@Composable
+private fun PhaseSummary(index: Int?, phase: DeleteDialogPhase, uiColors: UiColors, restrictedNote: Boolean = false, galleryCount: Int = phase.galleryNames.size) {
     var expanded by remember { mutableStateOf(false) }
-    // 갤러리 상자와 같은 이유로 글자색을 직접 정한다(다크에서 기본값이 파랑).
-    Surface(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), color = uiColors.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurface, shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth()) {
+        // 차례로 지울 때는 순서 번호, 아니면 종류 그림.
+        if (index != null) Box(Modifier.size(28.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f), CircleShape), contentAlignment = Alignment.Center) {
+            Text("${index + 1}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        } else IconChip(if (phase.label == "게시글") Icons.AutoMirrored.Filled.Article else Icons.AutoMirrored.Filled.Chat)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { expanded = !expanded }.heightIn(min = 48.dp),
+                verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
-                    Text("${index?.let { "${it + 1}. " }.orEmpty()}${phase.label} · 갤러리 ${formatNumber(phase.galleryNames.size.toLong())}개", fontWeight = FontWeight.SemiBold)
+                    Text("${phase.label} · 갤러리 ${formatNumber(galleryCount.toLong())}개".keepWords(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     if (!expanded) GallerySummaryLine(phase.galleryNames, uiColors)
                 }
                 Icon(
-                    if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, tint = uiColors.textSecondary,
                     contentDescription = if (expanded) "${phase.label} 갤러리 접기" else "${phase.label} 갤러리 펼치기"
                 )
             }
-            if (expanded) phase.galleryNames.forEach { Text(it, modifier = Modifier.padding(top = 6.dp)) }
-            Spacer(Modifier.height(8.dp))
-            phase.filters.ifEmpty { listOf("조건 없이 모두 지워요") }.forEach { ConditionBullet(it, uiColors) }
-            if (restrictedNote) RestrictedPostsNote(uiColors)
+            if (expanded) phase.galleryNames.forEach { Text(it, Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.bodyMedium) }
+            Spacer(Modifier.height(4.dp))
+            // 거르는 조건은 무엇이 지워지는지라 진하게, "조건 없이"는 보통.
+            phase.filters.ifEmpty { listOf("조건 없이 모두 지워요") }.forEach {
+                ConditionBullet(it, if (phase.filters.isEmpty()) uiColors.textSecondary else MaterialTheme.colorScheme.onSurface)
+            }
+            if (restrictedNote) ConditionBullet("삭제 제한 말머리 글: 작업 중에 물어봐요", uiColors.textSecondary)
         }
     }
 }
@@ -120,15 +159,12 @@ private fun GallerySummaryLine(names: List<String>, uiColors: UiColors) {
     }
 }
 
-@Composable
-private fun RestrictedPostsNote(uiColors: UiColors) = ConditionBullet("삭제 제한 말머리 글: 작업 중에 물어봐요", uiColors)
-
 /** 조건 한 줄. 줄이 넘치면 글머리표 뒤에 맞춰 낱말 단위로 바꾼다(정규식·작성일 문장이 길어 좁은 창에서 두 줄이 된다). */
 @Composable
-internal fun ConditionBullet(text: String, uiColors: UiColors) = Text(
-    "• $text".keepWords(),
-    color = uiColors.textSecondary,
-    style = LocalTextStyle.current.copy(textIndent = TextIndent(restLine = 12.sp))
+internal fun ConditionBullet(text: String, color: Color) = Text(
+    "• $text".keepWords(), Modifier.padding(top = 2.dp),
+    color = color,
+    style = MaterialTheme.typography.bodyMedium.copy(textIndent = TextIndent(restLine = 12.sp))
 )
 
 @Composable
@@ -158,6 +194,8 @@ fun StartDeletionDialog(
     twoCaptchaConfigured: Boolean = false,
     /** [directEstimate] 중 조건 때문에 절반 속도로 지우는 개수. */
     directHalvedCount: Int = 0,
+    /** 끝나면 방명록에 가동 기록을 남기는지(더보기 설정). 초고속은 남기지 않아 알리지 않는다. */
+    recordGuestbookLog: Boolean = false,
     /** 남은 삭제 개수를 못 읽었을 때 "다시 확인". null이면 버튼이 없다. */
     onRetryBalance: (() -> Unit)? = null
 ) {
@@ -167,7 +205,9 @@ fun StartDeletionDialog(
     val proxyBlocked = proxy?.activeJob == true || proxy?.starting == true ||
         (activeProxy != null && (activeProxy.balance == null || activeProxy.galleryHint == ProxyGalleryHint.TooMany))
     val targetLabel = if (deleteType == "posting") "게시글" else "댓글"
-    var galleriesExpanded by remember { mutableStateOf(false) }
+    // 폰을 눕히면 창이 낮아 큰 글씨와 같은 문제가 생긴다. 창 안에서 높이를 재면 안 된다: 안드로이드 창은 내용에 맞춰 줄어드니
+    // 줄어든 높이로 글자를 줄이고, 그래서 또 줄어 창이 끝없이 떨린다(2026-12-23). 40dp는 창 위아래 여백.
+    val short = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } - 40.dp < 400.dp
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -180,96 +220,56 @@ fun StartDeletionDialog(
         Surface(
             modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(20.dp).heightIn(max = 760.dp),
             color = uiColors.card,
-            shape = RoundedCornerShape(28.dp)
+            shape = MaterialTheme.shapes.extraLarge
         ) {
+            // 좁거나 큰 글씨면 제목·개수를 줄여 조건이 첫 화면에 들어오게 한다.
+            val tight = short || LocalDensity.current.fontScale >= 1.2f
+            // 아주 큰 글씨면 무엇을 지우는지가 먼저 보이게 걸리는 시간을 아래로 보낸다.
+            val timeLast = short || LocalDensity.current.fontScale >= 1.6f
+            val guestbookNote = "끝나면 내 방명록에 기록해요".keepWords().takeIf { recordGuestbookLog && !useProxy }
+            val listState = rememberLazyListState()
             Column {
+                Box(Modifier.weight(1f, fill = false)) {
                 LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false),
-                    contentPadding = PaddingValues(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    state = listState,
+                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = if (tight) 20.dp else 24.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (tight) 14.dp else 20.dp)
                 ) {
-                    if (phases.isNotEmpty()) {
-                        item {
-                            // 좁은 창에서 "삭제할까/요?"로 끊기지 않게 어구 사이에서 줄을 바꾼다.
-                            // 초고속은 "동시에"를 제목에 둔다(사용자 2026-12-03, 아래 회색 줄을 옮김).
-                            Text(if (useProxy) "글과 댓글을\n동시에 삭제할까요?"
-                                else "${phases.joinToString("과 ") { it.label }}을\n차례로 삭제할까요?",
-                                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(4.dp))
-                            // 차례·동시는 제목과 아래 번호 붙은 상자가 말한다.
-                            Text("지운 글·댓글은 되돌릴 수 없어요", color = uiColors.danger, fontWeight = FontWeight.Medium)
-                        }
-                        // 삭제 제한 말머리 글 안내는 게시글 단계에만 해당하므로 그 상자 안 조건 목록에 붙인다.
-                        phases.forEachIndexed { index, phase ->
-                            item { PhaseSummary(index.takeUnless { useProxy }, phase, uiColors, questionPostsMayBeExcluded && phase.label == "게시글") }
-                        }
-                    } else item {
-                        Text("${targetLabel}을 삭제할까요?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text("지운 글·댓글은 되돌릴 수 없어요", color = uiColors.danger, fontWeight = FontWeight.Medium)
+                    // 몇 개를 지우고 얼마나 걸리는지는 시작 전에 가장 먼저 볼 것이라 제목 바로 아래에 크게 둔다(초고속은 개수만).
+                    val estimate = if (proxy != null && useProxy) "삭제 대상 ${if (proxy.estimateIsUpperBound) "최대 " else ""}${formatNumber(proxy.estimatedCount.toLong())}개"
+                        else directEstimateText(directEstimate, twoCaptchaConfigured, directHalvedCount)
+                    item {
+                        // 좁은 창에서 "삭제할까/요?"로 끊기지 않게 어구 사이에서 줄을 바꾼다.
+                        // 초고속은 "동시에"를 제목에 둔다(사용자 2026-12-03, 아래 회색 줄을 옮김).
+                        Text(when {
+                            phases.isEmpty() -> "${targetLabel}을 삭제할까요?".keepWords()
+                            phases.size == 1 -> "${phases[0].label}을 삭제할까요?".keepWords()
+                            useProxy -> "글과 댓글을\n동시에 삭제할까요?".keepWords()
+                            else -> "${phases.joinToString("과 ") { it.label }}을\n차례로 삭제할까요?".keepWords()
+                        }.let { if (short) it.replace('\n', ' ') else it }, style = if (tight) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
+                    estimate?.let { item { EstimateHero(it, uiColors, showTime = !timeLast) } }
+                    // 삭제 제한 말머리 글 안내는 게시글에만 해당하므로 그 조건 목록에 붙인다.
                     if (phases.isEmpty()) item {
-                        Surface(
-                            onClick = { galleriesExpanded = !galleriesExpanded },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = uiColors.surfaceVariant,
-                            // 이 회색은 다크에서 강조 상자 색과 같아 기본 글자색이 파랑이 된다(라이트는 검정). 직접 정한다.
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("삭제할 갤러리 · ${formatNumber(selectedGalleryCount.toLong())}개", fontWeight = FontWeight.SemiBold)
-                                    if (!galleriesExpanded) GallerySummaryLine(selectedGalleryNames, uiColors)
-                                }
-                                Icon(
-                                    if (galleriesExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (galleriesExpanded) "갤러리 목록 접기" else "갤러리 목록 펼치기"
-                                )
-                            }
-                        }
+                        PhaseSummary(null, DeleteDialogPhase(targetLabel, selectedGalleryNames, activeFilters), uiColors, questionPostsMayBeExcluded, selectedGalleryCount)
+                    } else phases.forEachIndexed { index, phase ->
+                        item { PhaseSummary(index.takeUnless { useProxy || phases.size == 1 }, phase, uiColors, questionPostsMayBeExcluded && phase.label == "게시글") }
                     }
-                    if (phases.isEmpty() && galleriesExpanded) items(selectedGalleryNames) { galleryName ->
-                        Text(galleryName, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-                        HorizontalDivider(color = uiColors.outline)
+                    if (timeLast) estimate?.substringAfter('\n', "")?.takeIf { it.isNotEmpty() }?.let {
+                        item { Text(it, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary) }
                     }
-                    if (phases.isEmpty()) item {
-                        Spacer(Modifier.height(4.dp))
-                        Text("적용 조건", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        activeFilters.ifEmpty { listOf("조건 없이 모두 지워요") }.forEach { ConditionBullet(it, uiColors) }
-                        if (questionPostsMayBeExcluded) RestrictedPostsNote(uiColors)
-                    }
-                    // 일반 삭제도 얼마나 지우고 얼마나 걸릴지 시작 전에 보여 준다(초고속은 아래 카드가 개수를 보여 준다).
-                    directEstimateText(directEstimate, twoCaptchaConfigured, directHalvedCount)?.takeIf { activeProxy == null }?.let { text ->
-                        item {
-                            Text(text, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
-                        }
-                    }
-                    // 초고속도 삭제 대상 개수는 일반 삭제와 같은 자리(조건 아래)에 둔다.
-                    if (proxy != null && useProxy) item {
-                        Text("삭제 대상 ${if (proxy.estimateIsUpperBound) "최대 " else ""}${formatNumber(proxy.estimatedCount.toLong())}개",
-                            style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
+                    // 아주 큰 글씨·눕힌 폰에서는 버튼 위에 고정하면 무엇을 지우는지가 가려져 목록 끝에 둔다.
+                    if (guestbookNote != null && timeLast) item {
+                        Text(guestbookNote, style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
                     }
                     // 방식은 클리너 탭 "어떻게 지울까요"에서 고르고, 이 창은 고른 방식만 보여 준다(사용자 2026-12-07: 스위치 없앰).
                     // 일반을 골랐으면 초고속 상자를 두지 않는다. 초고속을 골랐는데 최근부터 삭제 때문에 못 쓰면 그 까닭과 해결 버튼만 둔다.
-                    // 누르는 상자가 아니라 테두리 없이 연한 바탕만 둔다(시작 버튼이 초고속 색을 보여 준다).
                     if (proxy != null && useProxy) item {
-                        Surface(
-                            color = if (useProxy) ultraAccent(uiColors).copy(alpha = 0.08f) else uiColors.surfaceVariant,
-                            shape = RoundedCornerShape(12.dp),
-                            // 갤러리 상자와 같은 이유(다크에서 기본 글자색이 파랑)로 직접 정한다.
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                // 초고속 표시는 앱 다른 곳과 같은 번개 아이콘(이모지는 기기마다 모양이 다름).
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Bolt, contentDescription = null, tint = ultraAccent(uiColors), modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("초고속 삭제", fontWeight = FontWeight.Bold)
-                                }
+                        Row(Modifier.fillMaxWidth()) {
+                            IconChip(Icons.Default.Bolt, Color.White, SolidColor(ULTRA_STRONG))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("초고속 삭제", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 val speed = proxy.speedMultiplier?.takeIf { it > 1 }
                                     ?.let { "평균 ${it}배 빠르게" } ?: "더 빠르게"
                                 Text(
@@ -282,6 +282,10 @@ fun StartDeletionDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = uiColors.textSecondary
                                 )
+                                // 조건은 저장돼 다음에도 켜진 채라 설정을 다시 안 열어도 여기서 알 수 있게 한다.
+                                newestFirstSlowNotice(if (phases.isEmpty()) activeFilters else phases.flatMap { it.filters })?.let {
+                                    Text(it.keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.warningText)
+                                }
                                 if (useProxy) {
                                     // 갤러리가 너무 많으면 시작할 수 없어 빨간 안내가 카드 마지막 줄이 되게 잔고 안내를 숨긴다.
                                     val tooMany = !proxy.activeJob && proxy.galleryHint == ProxyGalleryHint.TooMany
@@ -308,8 +312,9 @@ fun StartDeletionDialog(
                                     val quote = proxy.chargeQuote
                                     // 결제 전에 금액을 먼저 보여 준다. 잔고가 없는 건 오류가 아니라 다음 단계다.
                                     if ((needsCharge || partial) && !proxy.activeJob) Surface(
-                                        color = uiColors.card,
-                                        shape = RoundedCornerShape(10.dp),
+                                        color = uiColors.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        shape = MaterialTheme.shapes.small,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (partial) 4.dp else 12.dp)) {
@@ -330,8 +335,7 @@ fun StartDeletionDialog(
                                     if (!tooMany) Text(
                                         proxy.balance?.takeIf { !needsCharge && !partial && !proxy.activeJob }
                                             ?.let { "남은 ${formatNumber(it)}개 중 지운 만큼만 빠져요" }?.keepWords() ?: "지운 만큼만 빠져요",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = uiColors.textSecondary
+                                        style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
                             }
@@ -346,38 +350,52 @@ fun StartDeletionDialog(
                     if (adviseAddComments && remainingCommentCount > 0 && activeProxy?.activeJob == false &&
                         (activeProxy.balance ?: 0L) > 0) item { AddCommentsAdvice(uiColors, onAddComments) }
                 }
-                HorizontalDivider(color = uiColors.outline)
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (activeProxy != null && !needsCharge) UltraButton(
-                        text = when {
-                            activeProxy.starting -> "초고속 삭제 요청 중…"
-                            activeProxy.activeJob -> activeJobLabel(activeProxy)
-                            else -> "초고속 삭제 시작"
-                        },
-                        onClick = onConfirm,
-                        enabled = !checkingSession && !proxyBlocked,
-                        modifier = Modifier.fillMaxWidth()
-                    ) else Button(
-                        onClick = if (needsCharge) onCharge else onConfirm,
-                        enabled = needsCharge || (!checkingSession && !proxyBlocked),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (needsCharge) uiColors.primary else uiColors.danger
-                        ),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(
+                // 조건이 더 있으면 글 끝이 흐려져 아래로 이어진다는 것이 보인다.
+                if (listState.canScrollForward) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(36.dp)
+                    .background(Brush.verticalGradient(listOf(uiColors.card.copy(alpha = 0f), uiColors.card))))
+                }
+                if (listState.canScrollForward) HorizontalDivider(color = uiColors.outline)
+                Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp)) {
+                    // 스위치가 더보기에 있어 켜 둔 걸 잊을 수 있다. 본인 계정으로 글이 써지니 목록이 길어도 늘 보이게 여기서 알린다.
+                    if (guestbookNote != null && !timeLast) Text(guestbookNote, Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        color = uiColors.textSecondary, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                    // 누르기 바로 전에 읽게 버튼 위에 고정한다(목록이 길어도 늘 보인다).
+                    Text("지운 글·댓글은 되돌릴 수 없어요", Modifier.fillMaxWidth().padding(bottom = 12.dp), color = uiColors.danger,
+                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                    val start: @Composable (Modifier, Boolean) -> Unit = { modifier, brief ->
+                        if (activeProxy != null && !needsCharge) UltraButton(
+                            text = when {
+                                activeProxy.starting -> "초고속 삭제 요청 중…"
+                                activeProxy.activeJob -> activeJobLabel(activeProxy)
+                                else -> "초고속 삭제 시작"
+                            },
+                            onClick = onConfirm,
+                            enabled = !checkingSession && !proxyBlocked,
+                            modifier = modifier
+                        ) else PrimaryButton(
                             when {
                                 needsCharge -> "삭제 개수 충전하기"
-                                checkingSession -> "로그인 상태 확인 중…"
+                                checkingSession -> if (brief) "확인 중…" else "로그인 상태 확인 중…"
                                 else -> "삭제 시작"
-                            }
+                            },
+                            onClick = if (needsCharge) onCharge else onConfirm,
+                            enabled = needsCharge || (!checkingSession && !proxyBlocked),
+                            danger = !needsCharge, tight = true, modifier = modifier
                         )
                     }
-                    TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("돌아가기") }
+                    BoxWithConstraints {
+                        val narrow = maxWidth / LocalDensity.current.fontScale
+                        // "삭제 시작"은 짧아 더 좁아도 나란히 들어간다(쌓으면 지울 것이 화면 밖으로 밀린다).
+                        // 로그인 확인이 끝날 때 배치가 바뀌면 "돌아가기"를 누르려던 손가락 밑에 "삭제 시작"이 오므로 확인 중인지는 보지 않는다.
+                        val short = activeProxy == null
+                        if (narrow >= 215.dp || short && narrow >= 170.dp) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SoftButton("돌아가기", onDismiss, Modifier.weight(1f), tight = true)
+                            start(Modifier.weight(if (narrow >= 215.dp) 1.8f else 1.1f), narrow < 215.dp)
+                        } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            start(Modifier.fillMaxWidth(), false)
+                            SoftButton("돌아가기", onDismiss, Modifier.fillMaxWidth())
+                        }
+                    }
                 }
             }
         }
@@ -389,8 +407,8 @@ fun StartDeletionDialog(
 private fun AddCommentsAdvice(uiColors: UiColors, onAddComments: () -> Unit) {
     Surface(
         color = uiColors.primary.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, uiColors.primary.copy(alpha = 0.45f)),
-        shape = RoundedCornerShape(12.dp),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -398,14 +416,7 @@ private fun AddCommentsAdvice(uiColors: UiColors, onAddComments: () -> Unit) {
                 fontWeight = FontWeight.Bold, color = uiColors.primary)
             Text("글과 댓글을 동시에 지워서 따로 지우는 것보다 빨리 끝나요.",
                 style = MaterialTheme.typography.bodyMedium)
-            Button(
-                onClick = onAddComments,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text("댓글도 동시에 지우기", fontWeight = FontWeight.Bold)
-            }
+            SoftButton("댓글도 동시에 지우기", onAddComments, Modifier.fillMaxWidth(), color = uiColors.primary)
             Text("댓글 갤러리와 조건을 확인한 뒤 시작해요",
                 style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
@@ -431,3 +442,10 @@ internal fun directEstimateText(estimate: Pair<Int, Boolean>?, twoCaptchaConfigu
 
 /** 초고속 작업이 돌거나 마무리 중이라 시작할 수 없을 때 꺼진 초고속 시작 버튼 글자. 왜 못 누르는지 버튼에서 바로 보이게 한다. */
 private fun activeJobLabel(proxy: ProxyStartSummary) = if (proxy.settling) "초고속 삭제 마무리 중" else "초고속 삭제 진행 중"
+
+/** 초고속 시작 창의 "최근부터라 느려요" 한 줄. [filters]는 [com.dccleaner.app.model.conditionLines] 문장들, 최근부터가 없으면 null. */
+internal fun newestFirstSlowNotice(filters: List<String>): String? {
+    val items = listOf("글", "댓글").filter { "최근 ${it}부터 지워요" in filters }
+    if (items.isEmpty()) return null
+    return "최근 ${items.joinToString("·")}부터라 느려요\n다 지울 거면 꺼 주세요"
+}

@@ -4,7 +4,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,22 +12,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.ui.dialog.formatNumber
+import com.dccleaner.app.ui.theme.ProgressBar
 
 /**
  * 일반 삭제 진행 창을 닫았을 때 클리너 탭 맨 위에 두는 진행 바. 초고속 삭제의 진행 띠처럼 누르면 진행 창을 다시 연다.
@@ -48,10 +46,9 @@ fun DeleteRunningBand(
     Surface(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-        color = uiColors.primary.copy(alpha = 0.08f),
+        color = uiColors.primary.copy(alpha = 0.08f).compositeOver(uiColors.card),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, uiColors.primary.copy(alpha = 0.4f)),
-        shape = RoundedCornerShape(12.dp)
+        shape = MaterialTheme.shapes.medium
     ) {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -76,13 +73,7 @@ fun DeleteRunningBand(
                 Text(if (finished) "결과 보기 ›" else if (waitingCaptcha) "캡챠 풀기 ›" else "진행 보기 ›", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = uiColors.primary)
             }
             if (!finished) Spacer(Modifier.height(10.dp))
-            if (!finished) LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                color = uiColors.primary,
-                trackColor = uiColors.primary.copy(alpha = 0.15f),
-                drawStopIndicator = {}
-            )
+            if (!finished) ProgressBar(progress, uiColors.primary, height = 6.dp)
         }
     }
 }

@@ -85,8 +85,6 @@ class CaptchaResumeFlowVerifyTest {
         override fun getPostAgeDays(postNo: String): Long? = 10
         override fun has2CaptchaKey() = false
         override fun restore2CaptchaKey(key: String) = Unit
-        override fun resetCaptchaState() = Unit
-        override fun getPostList(): List<String> = queue.toList()
     }
 
     @AfterTest fun cleanUp() {

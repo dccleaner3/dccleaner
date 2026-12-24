@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
@@ -25,7 +26,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
@@ -55,59 +55,67 @@ private const val PREVIEW_ROWS = 1500
 
 /*
  * 배치(좌표는 900 기준). 디시 앱에서는 폰 폭으로 줄여 보므로(저장 840px이 약 0.45배) 글자는 28 이상(저장 26px),
- * 순위·닉·주인공 값은 32 이상(저장 30px)으로 쓴다. 바탕은 검정, 묶음은 둥근 회색 판(iOS 설정 목록처럼),
- * 위계는 흰색 → 밝은 회색 → 회색 세 단계로만 나누고 1~3위만 메달 색 동그라미로 살짝 띄운다.
+ * 순위·닉·주인공 값은 32 이상(저장 30px)으로 쓴다. 바탕은 어둡고 혼자 1위만 파란 카드다.
+ * 순위만 한 사람에 카드 한 장이고 나머지(요약·부문별 1위·인기글·키워드 순위)는 카드 없이 선으로만 나눠 순위가 먼저 보이게 한다.
  */
-private const val TITLE = 300f
-private const val FOOTER = 120f
-private const val SECTION_HEAD = 100f
-private const val SECTION_GAP = 32f
-/** 판 위의 작은 회색 머리말. */
-private const val CAPTION = 56f
+private const val HEADER = 404f
+/** 기간일 때 머리에 더 들어가는 날짜 줄. */
+private const val DATE_LINE = 44f
+private const val FOOTER = 136f
+private const val SECTION_HEAD = 92f
+private const val SECTION_GAP = 28f
+/** 묶음 안의 작은 회색 머리말. */
+private const val CAPTION = 48f
 private const val GROUP_GAP = 24f
-/** 판의 왼쪽·오른쪽 바깥 여백. */
-private const val SIDE = 24f
-/** 판 안 글자가 시작·끝나는 x. */
-private const val LEFT = 52f
-private const val RIGHT = WIDTH - 52f
-/** 큰 제목(머리·기준 이름)의 x. */
-private const val TITLE_X = 40f
-private const val RADIUS = 26f
-private const val MIN_TEXT = 28f
-/** 카드에서 닉이 시작하는 x. 그 왼쪽은 순위 자리. */
-private const val CARD_X = 128f
-private const val TABLE_X = 116f
+/** 카드·선·큰 제목이 시작·끝나는 x. */
+private const val LEFT = 40f
+private const val RIGHT = WIDTH - 40f
+private const val RADIUS = 22f
+internal const val MIN_TEXT = 28f
+/** 카드 안 글자가 시작·끝나는 x. 시작 왼쪽은 순위 자리. */
+private const val CARD_X = 124f
+/** 순위 숫자 칸(가운데 x 84). 네 자리까지 [MIN_TEXT] 크기로 잘리지 않고 닉과도 안 닿는 폭. */
+internal const val RANK_WIDTH = 72f
+private const val CARD_RIGHT = RIGHT - 20f
+private const val CARD_GAP = 8f
+private const val POPULAR_X = 96f
 private const val EMPTY = 104f
-/** 타임라인 시각 눈금 줄(판 맨 위). */
-private const val AXIS_HEAD = 56f
-/** 갤 요약 세 칸짜리 줄. */
-private const val SUMMARY_ROW = 108f
-private const val SUMMARY_COLUMNS = 3
-private const val AWARD_ROW = 84f
+/** 타임라인 시각 눈금 줄(첫 카드 위). */
+private const val AXIS_HEAD = 44f
+private const val SUMMARY_ROW = 64f
+private const val SUMMARY_COLUMNS = 2
+private const val COLUMN_GAP = 40f
+private const val COLUMN = (WIDTH - LEFT * 2 - COLUMN_GAP) / 2
+private const val AWARD_ROW = 80f
 /** 값 이름이 길어 값 아래 작은 줄로 내린 부문별 1위 줄. */
-private const val AWARD_ROW_TALL = 116f
+private const val AWARD_ROW_TALL = 112f
 /** 부문별 1위 닉에 남길 최소 폭. 이보다 좁아지면 값 이름을 아래 줄로 내린다. */
 private const val AWARD_NICK_MIN = 220f
-private const val AWARD_NICK_X = 236f
-private const val POPULAR_ROW = 108f
+private const val AWARD_NICK_X = 208f
+private const val POPULAR_ROW = 104f
 private const val CLOUD_HEIGHT = 440f
-private const val KEYWORD_ROW = 68f
+private const val KEYWORD_ROW = 64f
 
-private val Background = Color(0xFF000000)
-private val Cell = Color(0xFF1C1C1E)
-private val Fill = Color(0xFF2C2C2E)
-private val Separator = Color(0xFF38383A)
+/** 디시 야간 모드에서 눈부시지 않고 밝은 모드에서도 눈에 띄게 늘 어두운 바탕을 쓴다. 미리보기 끝 흐림도 이 색이다. */
+internal val RankingImageBackground = Color(0xFF101317)
+private val Cell = Color(0xFF1D222A)
+private val Track = Color(0xFF3A4350)
+private val Separator = Color(0xFF2C3541)
 private val Label = Color.White
-/** 주인공이 아닌 값. */
-private val Body = Color(0xFFD1D1D6)
-private val Secondary = Color(0xFFAEAEB2)
-private val Tertiary = Color(0xFF7C7C80)
-private val Accent = Color(0xFF64D2FF)
-private val Medal = listOf(Color(0xFFFFD60A), Color(0xFFD1D1D6), Color(0xFFD9A066))
-/** 각 순위 1위 줄에 까는 아주 옅은 금색. */
-private val FirstTint = Color(0xFFFFD60A).copy(alpha = 0.07f)
-/** 1위 줄의 주인공 값은 이만큼 크게. */
-private const val FIRST_SCALE = 1.25f
+private val Secondary = Color(0xFFB4BDC7)
+private val Accent = Color(0xFF8DBBFF)
+private val Bar = Color(0xFF5B9DF9)
+/** 머리·바닥 띠. */
+private val Band = Color(0xFF191F28)
+private val BandCell = Color(0xFF2C3541)
+private val BandSecondary = Color(0xFFC4CCD4)
+/** 혼자 1위 카드. */
+private val TopCell = Color(0xFF1B4FA8)
+private val TopTrack = Color(0xFF3E6DBD)
+private val TopSecondary = Color(0xFFDCE6F5)
+private val TopAccent = Color(0xFFBFD8FF)
+private val TopBar = Color.White
+private val Medal = listOf(Color(0xFFFFC93C), Color(0xFFC5CDD6), Color(0xFFE3A06F))
 /** 이미지는 기기 밀도와 상관없이 픽셀 단위로 잰다(1sp = 1px). */
 private val Px = Density(1f)
 
@@ -187,7 +195,7 @@ internal class RankingImage(
         fun startPage() {
             page = Page().also(pages::add)
             val number = pages.size
-            place(headerHeight(result)) { y -> pen.header(this, result, if (pages.size > 1) " ($number/${pages.size})" else "", y, headCover) }
+            place(headerHeight(result), advance = headerHeight(result) + 12f) { y -> pen.header(this, result, if (pages.size > 1) " ($number/${pages.size})" else "", y, headCover) }
         }
         fun sectionHead() {
             val (label, caption) = section to note
@@ -220,27 +228,17 @@ internal class RankingImage(
             if (title != null) place(CAPTION) { y -> pen.caption(this, title, y) }
             place(height, advance = height + GROUP_GAP, draw)
         }
-        /** 줄 여러 개로 된 판. 장 끝에서 나누고, 장마다 둥근 판과 판 머리([drawHead])를 다시 깐다. */
-        fun rows(headHeight: Float, drawHead: DrawScope.(y: Float) -> Unit, heights: List<Float>,
-                 drawRow: DrawScope.(i: Int, first: Boolean, y: Float) -> Unit) {
-            var start = 0
-            while (true) {
-                var end = start
-                var height = headHeight
-                while (end < heights.size && height + heights[end] + GROUP_GAP <= room()) height += heights[end++]
-                if (end == start) height += heights[end++]
-                val frame = height
-                place(frame, advance = 0f) { y -> pen.frame(this, y, frame) }
-                if (headHeight > 0f) place(headHeight, draw = drawHead)
-                for (i in start until end) {
-                    val first = i == start
-                    place(heights[i]) { y -> drawRow(i, first, y) }
+        /** 카드 여러 장. 장 끝에서 나누고, 장마다 머리([drawHead])를 다시 단다. */
+        fun rows(headHeight: Float, drawHead: DrawScope.(y: Float) -> Unit, heights: List<Float>, drawRow: DrawScope.(i: Int, y: Float) -> Unit) {
+            if (headHeight > 0f) place(headHeight, draw = drawHead)
+            heights.forEachIndexed { i, height ->
+                if (i > 0 && height + GROUP_GAP > room()) {
+                    nextPage()
+                    if (headHeight > 0f) place(headHeight, draw = drawHead)
                 }
-                page.bottom += GROUP_GAP
-                start = end
-                if (start == heights.size) break
-                nextPage()
+                place(height, advance = height + CARD_GAP) { y -> drawRow(i, y) }
             }
+            page.bottom += GROUP_GAP - CARD_GAP
         }
         val shownExtras = result.availableExtras.filter(extras::contains)
         startPage()
@@ -265,13 +263,15 @@ internal class RankingImage(
             } else {
                 // 타임라인은 활동시간과 바로 이어지는 시간순에만 넣는다(다른 묶음까지 넣으면 길기만 하다).
                 val bars = withTimeline && sort == RankingSort.TIME
-                val layouts = users.map { pen.cardLines(result, sort, it) }
+                // 공동 1위까지 파랗게 칠하면 파란 덩어리로 이어져 강조가 사라진다. 그때는 금메달만 단다.
+                val soleTop = places.count { it == 1 } == 1
+                val layouts = users.mapIndexed { i, user -> pen.cardLines(result, sort, user, soleTop && places[i] == 1) }
                 val heights = layouts.map { cardHeight(it, bars) }
                 val head = if (bars) AXIS_HEAD else 0f
                 beginSection(sort.title, caption, head + heights.first() + GROUP_GAP)
                 markRankStart()
-                rows(head, { y -> pen.axisHead(this, CARD_X, y) }, heights) { i, first, y ->
-                    pen.card(this, result, sort, users[i], icons[users[i].iconUrl], i, places[i], first, layouts[i], y, bars)
+                rows(head, { y -> pen.axis(this, y) }, heights) { i, y ->
+                    pen.card(this, result, sort, users[i], icons[users[i].iconUrl], places[i], soleTop && places[i] == 1, layouts[i], y, bars)
                 }
             }
         }
@@ -323,7 +323,7 @@ internal class RankingImage(
     private fun draw(target: ImageBitmap, page: Page, from: Float) {
         val to = from + target.height / SCALE
         CanvasDrawScope().draw(Px, LayoutDirection.Ltr, Canvas(target), Size(target.width.toFloat(), target.height.toFloat())) {
-            drawRect(Background)
+            drawRect(RankingImageBackground)
             scale(SCALE, Offset.Zero) {
                 page.blocks.forEach { block ->
                     // 글자가 조각 밖으로 살짝 나가는 곳이 있어 여유를 두고 고른다.
@@ -380,34 +380,36 @@ internal fun fitName(nick: String, tail: String, iconWidth: Float, maxWidth: Flo
     return NameFit(shown, fitted, shownTail, icon)
 }
 
-/** 하루짜리는 제목에 날짜가 이미 있어 날짜 줄을 뺀다. */
+/** 날짜 줄([dateInTitle]이면 없음). [headerHeight]와 같은 조건이어야 배치가 맞는다. */
 private fun GalleryRankingResult.dateLine(perDay: Boolean): String? =
-    if (dates.isSingleDay) null else dateLabel() + if (perDay) "  ·  하루 평균" else ""
+    if (dateInTitle) null else dateLabel() + if (averaged(perDay)) "  ·  하루 평균" else ""
 
-private fun headerHeight(result: GalleryRankingResult) = if (result.dates.isSingleDay) TITLE - 44f else TITLE
+private fun headerHeight(result: GalleryRankingResult) = if (result.dateInTitle) HEADER else HEADER + DATE_LINE
 
 /**
  * 갤 대문 자리(트로피 자리). 대문은 550×350이라 같은 비율로 자르지 않고 담는다.
  * 시안 3개(작은 네모·동그라미·맨 위 띠) 중 채점 1등: 동그라미는 로고 양끝이 잘리고, 띠는 위아래가 잘리고 순위가 밀렸다.
  */
-private const val COVER_W = 236f
-private const val COVER_H = 150f
-private const val COVER_RADIUS = 22f
+private const val COVER_W = 330f
+private const val COVER_H = 210f
+private const val COVER_RADIUS = 26f
+private const val TROPHY_TILE = 180f
+private const val TITLE_TAIL = " 갤창"
 
 /** 색이 다른 글자 조각. 한 줄을 여러 조각으로 이어 그린다. */
 private class Span(val text: String, val color: Color, val bold: Boolean = false)
 
-/** 카드 아래 회색 한 줄(없으면 null)과 말버릇 줄. */
-private class CardLines(val stats: List<Span>?, val habit: String) {
-    val count get() = (if (stats == null) 0 else 1) + if (habit.isEmpty()) 0 else 1
+/** 카드 아래 회색 한 줄(없으면 null)과 말버릇. 말버릇은 회색 줄 오른쪽 끝에 두고, 자리가 모자라면([habitBelow]) 다음 줄로 내린다. */
+private class CardLines(val stats: List<Span>?, val habit: String, val habitBelow: Boolean) {
+    val count get() = (if (stats == null) 0 else 1) + if (habitBelow) 1 else 0
 }
 
-/** 카드 회색 줄 글자 크기(저장 28px)와 줄 간격. */
-private const val CARD_LINE = 32f
-private const val CARD_LINE_GAP = 46f
+private const val CARD_LINE = 30f
+private const val CARD_LINE_GAP = 40f
 
-/** 위아래 여백 + 닉 줄 48 + 회색 줄마다 46 + 타임라인 32. */
-private fun cardHeight(lines: CardLines, timeline: Boolean): Float = 100f + lines.count * CARD_LINE_GAP + if (timeline) 32f else 0f
+/** 닉 줄 84(위아래 여백 포함) + 회색 줄마다 40 + 타임라인. */
+private fun cardHeight(lines: CardLines, timeline: Boolean): Float =
+    84f + (if (lines.count > 0) lines.count * CARD_LINE_GAP - 2f else 0f) + if (timeline) 32f else 0f
 
 /**
  * 카드 아래 회색 줄에 적는 기준: 시간·글·댓글 중 지금 보는 기준을 뺀 나머지(그 부문 순위와 함께)만.
@@ -416,17 +418,14 @@ private fun cardHeight(lines: CardLines, timeline: Boolean): Float = 100f + line
 internal fun GalleryRankingResult.cardDetailSorts(sort: RankingSort): List<RankingSort> =
     RankingSort.MAIN.filter { it != sort && it in availableSorts }
 
-/** 한 줄 칸 수. 세 칸이면 칸이 남는데 두 칸이면 꼭 맞을 때(댓글을 건너뛴 4칸)는 두 칸으로(혼자 남은 칸이 빠진 것처럼 보인다). */
-private fun summaryColumns(tiles: Int) = if (tiles % SUMMARY_COLUMNS != 0 && tiles % 2 == 0) 2 else SUMMARY_COLUMNS
-
-private fun summaryHeight(tiles: Int) = (tiles + summaryColumns(tiles) - 1) / summaryColumns(tiles) * SUMMARY_ROW
+private fun summaryHeight(tiles: Int) = (tiles + SUMMARY_COLUMNS - 1) / SUMMARY_COLUMNS * SUMMARY_ROW
 private fun popularHeight(posts: Int) = if (posts == 0) EMPTY else posts * POPULAR_ROW
 private fun keywordListHeight(words: Int) = (words.coerceAtMost(10) + 1) / 2 * KEYWORD_ROW
 
 /** 구름에 놓인 말 하나. [x]는 이미지 기준, [y]는 판 안. */
 private class CloudWord(val text: String, val x: Float, val y: Float, val size: Float, val color: Color)
 
-private val CloudColors = listOf(Label, Color(0xFFAEAEB2), Accent, Color(0xFF8E8E93))
+private val CloudColors = listOf(Label, Secondary, Accent, Secondary)
 /** 구름 1위 글자 크기. 2위(최대 64)보다 확실히 크다. */
 private const val CLOUD_FIRST = 84f
 /** 구름에 꼭 넣는 앞쪽 말 수(아래 키워드 순위와 같다). */
@@ -438,7 +437,7 @@ private const val CLOUD_MUST = 10
  */
 private fun layoutCloud(words: List<Pair<String, Int>>, pen: Pen): List<CloudWord> {
     if (words.isEmpty()) return emptyList()
-    val left = LEFT; val right = RIGHT; val top = 20f; val bottom = CLOUD_HEIGHT - 20f
+    val left = LEFT + 20f; val right = RIGHT - 20f; val top = 20f; val bottom = CLOUD_HEIGHT - 20f
     val cx = (left + right) / 2; val cy = (top + bottom) / 2
     val (low, high) = kotlin.math.sqrt(words.minOf { it.second }.toFloat()) to kotlin.math.sqrt(words.maxOf { it.second }.toFloat())
     val placed = ArrayList<FloatArray>()
@@ -448,7 +447,7 @@ private fun layoutCloud(words: List<Pair<String, Int>>, pen: Pen): List<CloudWor
         var size = when {
             index == 0 -> CLOUD_FIRST
             high == low -> 36f
-            else -> 24f + (kotlin.math.sqrt(count.toFloat()) - low) / (high - low) * 40f
+            else -> MIN_TEXT + (kotlin.math.sqrt(count.toFloat()) - low) / (high - low) * 36f
         }
         // 아주 긴 말은 칸에 들어갈 때까지 줄인다.
         while (size > 20f && pen.measure(word, size, true).size.width > right - left) size -= 2f
@@ -580,44 +579,44 @@ private class Pen(private val measurer: TextMeasurer, private val font: FontFami
         return layout
     }
 
-    fun header(scope: DrawScope, result: GalleryRankingResult, pageLabel: String, top: Float, cover: ImageBitmap? = null) = with(scope) {
-        val width = WIDTH - TITLE_X * 2
-        var y = top
-        var beside = width - 140f
-        val date = result.dateLine(perDay)
+    fun header(scope: DrawScope, result: GalleryRankingResult, pageLabel: String, y: Float, cover: ImageBitmap? = null) = with(scope) {
+        drawRect(Band, Offset(0f, y), Size(WIDTH, headerHeight(result)))
+        // 그림은 제목 두 줄의 세로 가운데에 맞춘다.
+        val middle = y + 206f
+        val art = if (cover == null) TROPHY_TILE else COVER_W
         if (cover == null) {
-            // 오른쪽 위 장식: 회색 동그라미 안 금색 트로피(도형으로 그려 기기마다 같다).
-            drawCircle(Cell, 56f, Offset(WIDTH - 96f, y + 118f))
-            trophy(this, WIDTH - 96f, y + 118f, 60f, Medal[0])
-        } else {
-            // 갤 이름부터 집계 줄까지 묶음의 세로 가운데에 맞춘다.
-            val textBottom = if (date == null) 218f else 262f
-            coverImage(this, cover, WIDTH - TITLE_X - COVER_W, y + (52f + textBottom - COVER_H) / 2, COVER_W, COVER_H)
-            beside = width - COVER_W - 28f
-        }
-        text(this, result.gallery.name, TITLE_X, y + 52f, 30f, Accent, bold = true, maxWidth = beside)
-        text(this, result.title() + pageLabel, TITLE_X, y + 96f, 56f, Label, bold = true, maxWidth = beside, shrink = true)
-        if (date != null) text(this, date, TITLE_X, y + 184f, 30f, Secondary, maxWidth = beside)
+            drawRoundRect(BandCell, Offset(RIGHT - art, middle - art / 2), Size(art, art), CornerRadius(36f))
+            trophy(this, RIGHT - art / 2, middle, 100f, Medal[0])
+        } else coverImage(this, cover, RIGHT - COVER_W, middle - COVER_H / 2, COVER_W, COVER_H)
+        val beside = RIGHT - LEFT - art - 28f
+        text(this, result.gallery.name, LEFT, y + 44f, 32f, BandSecondary, bold = true, maxWidth = RIGHT - LEFT)
+        // "12월 19일 / 갤창 리스트": 언제인지가 첫 줄에 크게 오게 나누고, 두 줄 글자 크기는 같게 맞춘다.
+        val title = result.title()
+        val lines = listOf(title.substringBefore(TITLE_TAIL), title.substring(title.lastIndexOf(TITLE_TAIL) + 1) + pageLabel)
+        val size = generateSequence(88f) { it - 2f }.first { s -> s <= 48f || lines.all { measure(it, s, true).size.width <= beside } }
+        lines.forEachIndexed { i, line -> centered(this, line, LEFT, middle - 48f + i * 96f, size, Color.White, bold = true, maxWidth = beside) }
+        val date = result.dateLine(perDay)
+        if (date != null) text(this, date, LEFT, y + 320f, 30f, BandSecondary, maxWidth = RIGHT - LEFT)
         val counts = buildList {
-            add(Span("글 ", Secondary)); add(Span(grouped(result.postCount.toLong()), Label, true)); add(Span("개", Secondary))
+            add(Span("글 ", BandSecondary)); add(Span(grouped(result.postCount.toLong()), Color.White, true)); add(Span("개", BandSecondary))
             if (!result.commentsSkipped) {
-                add(Span("  ·  댓글 ", Secondary)); add(Span(grouped(result.commentCount.toLong()), Label, true)); add(Span("개", Secondary))
+                add(Span("  ·  댓글 ", BandSecondary)); add(Span(grouped(result.commentCount.toLong()), Color.White, true)); add(Span("개", BandSecondary))
             }
-            if (result.commentsSkipped) add(Span("  ·  댓글 제외", Secondary))
+            if (result.commentsSkipped) add(Span("  ·  댓글 제외", BandSecondary))
         }
-        spans(this, counts, TITLE_X, y + if (date == null) 184f else 228f, 30f, beside)
+        spans(this, counts, LEFT, y + if (date == null) 320f else 320f + DATE_LINE, 30f, RIGHT - LEFT)
     }
 
     /**
      * 대문을 둥근 네모에 자르지 않고 담는다(비율이 다르면 남는 칸은 판 색). 흰 바탕 로고는 1위보다 튀지 않게 15% 어둡게 하고,
-     * 어두운 사진이 검정 바탕에 녹지 않게 아주 옅은 테두리를 두른다.
+     * 어두운 사진이 머리 띠에 녹지 않게 아주 옅은 테두리를 두른다.
      */
     private fun coverImage(scope: DrawScope, image: ImageBitmap, left: Float, top: Float, w: Float, h: Float) = with(scope) {
         val fit = minOf(w / image.width, h / image.height)
         val (dw, dh) = image.width * fit to image.height * fit
         val shape = Path().apply { addRoundRect(RoundRect(left, top, left + w, top + h, CornerRadius(COVER_RADIUS))) }
         clipPath(shape) {
-            drawRect(Cell, Offset(left, top), Size(w, h))
+            drawRect(BandCell, Offset(left, top), Size(w, h))
             drawImage(image, IntOffset.Zero, IntSize(image.width, image.height),
                 IntOffset(floor(left + (w - dw) / 2).toInt(), floor(top + (h - dh) / 2).toInt()), IntSize(ceil(dw).toInt(), ceil(dh).toInt()),
                 filterQuality = FilterQuality.High)
@@ -635,94 +634,89 @@ private class Pen(private val measurer: TextMeasurer, private val font: FontFami
         edge.map { p -> pixels[p].let { (it shr 16 and 0xFF) + (it shr 8 and 0xFF) + (it and 0xFF) } / 765.0 }.average() > 0.85
     }
 
+    /** 바닥 띠. 저장 줄 올림으로 생기는 마지막 한 줄까지 덮게 조금 더 그린다. */
     fun footer(scope: DrawScope, y: Float) {
-        text(scope, "디시클리너 갤창랭킹", WIDTH / 2, y + 44f, 28f, Secondary, bold = true, align = Align.CENTER)
+        scope.drawRect(Band, Offset(0f, y + 32f), Size(WIDTH, FOOTER - 32f + 4f))
+        centered(scope, "디시클리너 갤창랭킹", LEFT, y + 84f, 30f, Color.White, bold = true)
     }
 
     /** 묶음 이름(크게, 왼쪽)과 값 설명(회색, 오른쪽). */
     fun sectionHead(scope: DrawScope, label: String, caption: String, y: Float) = with(scope) {
-        val captionWidth = if (caption.isEmpty()) 0f else minOf(measure(caption, 28f, false).size.width.toFloat(), (RIGHT - TITLE_X) / 2) + 24f
-        text(this, label, TITLE_X, y + 32f, 44f, Label, bold = true, maxWidth = RIGHT - TITLE_X - captionWidth)
-        if (caption.isNotEmpty()) text(this, caption, RIGHT, y + 46f, 28f, Secondary, align = Align.END, maxWidth = (RIGHT - TITLE_X) / 2)
+        val captionWidth = if (caption.isEmpty()) 0f else minOf(measure(caption, 28f, false).size.width.toFloat(), (RIGHT - LEFT) / 2) + 24f
+        text(this, label, LEFT, y + 22f, 46f, Label, bold = true, maxWidth = RIGHT - LEFT - captionWidth)
+        if (caption.isNotEmpty()) text(this, caption, RIGHT, y + 39f, 28f, Secondary, align = Align.END, maxWidth = (RIGHT - LEFT) / 2)
     }
 
     fun caption(scope: DrawScope, value: String, y: Float) {
-        text(scope, value, LEFT, y + 14f, 28f, Secondary, maxWidth = RIGHT - LEFT)
+        text(scope, value, LEFT, y + 6f, 28f, Secondary, bold = true, maxWidth = RIGHT - LEFT)
     }
 
-    fun frame(scope: DrawScope, y: Float, height: Float) =
-        scope.drawRoundRect(Cell, Offset(SIDE, y), Size(WIDTH - SIDE * 2, height), CornerRadius(RADIUS))
+    private fun frame(scope: DrawScope, y: Float, height: Float, color: Color = Cell) =
+        scope.drawRoundRect(color, Offset(LEFT, y), Size(RIGHT - LEFT, height), CornerRadius(RADIUS))
 
-    /** iOS 목록처럼 글자 시작점부터 판 오른쪽 끝까지 긋는 가는 선. */
-    private fun separator(scope: DrawScope, y: Float, from: Float, to: Float = WIDTH - SIDE, color: Color = Separator) =
-        scope.drawLine(color, Offset(from, y), Offset(to, y), 1.5f)
-
-    /** 1위 줄: 판 안쪽에 옅은 금색 판을 한 겹 더 깐다. */
-    private fun firstTint(scope: DrawScope, y: Float, height: Float) =
-        scope.drawRoundRect(FirstTint, Offset(SIDE + 8f, y + 6f), Size(WIDTH - SIDE * 2 - 16f, height - 12f), CornerRadius(20f))
+    private fun separator(scope: DrawScope, y: Float, from: Float = LEFT, to: Float = RIGHT) =
+        scope.drawLine(Separator, Offset(from, y), Offset(to, y), 2f)
 
     fun empty(scope: DrawScope, label: String, y: Float) {
         frame(scope, y, EMPTY)
-        centered(scope, label, WIDTH / 2, y + EMPTY / 2, 30f, Secondary, align = Align.CENTER, maxWidth = RIGHT - LEFT)
+        centered(scope, label, WIDTH / 2, y + EMPTY / 2, 30f, Secondary, align = Align.CENTER, maxWidth = RIGHT - LEFT - 40f, shrink = true)
     }
 
-    /** 1~3위는 메달 색 동그라미 안에 검은 숫자, 나머지는 회색 숫자만. [index]는 0부터(같은 값이면 앞사람과 같은 번호). */
-    private fun rank(scope: DrawScope, index: Int, cx: Float, cy: Float, radius: Float, size: Float, maxWidth: Float) {
-        val number = "${index + 1}"
-        if (index < 3) {
-            scope.drawCircle(Medal[index], radius, Offset(cx, cy))
-            centered(scope, number, cx, cy, size, Background, bold = true, align = Align.CENTER)
-        } else centered(scope, number, cx, cy, size, Secondary, bold = true, align = Align.CENTER, maxWidth = maxWidth, shrink = true)
+    /** 1~3위는 메달 색 동그라미 안에 검은 숫자, 나머지는 회색 숫자만. [place]는 1부터. */
+    private fun rank(scope: DrawScope, place: Int, cx: Float, cy: Float) {
+        if (place <= 3) scope.drawCircle(Medal[place - 1], 28f, Offset(cx, cy))
+        centered(scope, "$place", cx, cy, 32f, if (place <= 3) Band else Secondary, bold = true, align = Align.CENTER, maxWidth = RANK_WIDTH, shrink = true)
     }
 
     /**
-     * 닉(흰 굵게) + 꼬리 "(아이디)"·"(IP)"(회색 작게) + 아이콘(28px, 베스트콘 40px)을 [maxWidth] 안에 그린다.
+     * 닉(굵게) + 꼬리 "(아이디)"·"(IP)"(회색 작게) + 아이콘(28px, 베스트콘 40px)을 [maxWidth] 안에 그린다.
      * 줄이는 순서는 [fitName]. 그린 끝 x(아이콘까지)를 돌려준다.
      */
-    private fun drawName(scope: DrawScope, user: RankedUser, icon: ImageBitmap?, x: Float, cy: Float, maxWidth: Float, size: Float): Float {
+    private fun drawName(scope: DrawScope, user: RankedUser, icon: ImageBitmap?, x: Float, cy: Float, maxWidth: Float, size: Float,
+                         color: Color = Label, tailColor: Color = Secondary, onBlue: Boolean = false): Float {
         val iconSize = if ("bestcon" in user.iconUrl) 40f else 28f
+        val iconGap = 8f
         val tailSize = maxOf(MIN_TEXT, size - 6f)
-        val fit = fitName(user.nick, if (user.idLabel.isBlank()) "" else "(${user.idLabel})", if (icon != null) iconSize + 8f else 0f,
+        val fit = fitName(user.nick, if (user.idLabel.isBlank()) "" else "(${user.idLabel})", if (icon != null) iconSize + iconGap else 0f,
             maxWidth, size, minOf(size, maxOf(size * 0.6f, MIN_TEXT)),
             nickWidth = { text, s -> measure(text, s, true).size.width.toFloat() },
             tailWidth = { text -> measure(text, tailSize, false).size.width.toFloat() })
         val top = cy - size * 0.6f + (size - fit.nickSize) / 2
-        val nick = text(scope, fit.nick, x, top, fit.nickSize, Label, bold = true)
+        val nick = text(scope, fit.nick, x, top, fit.nickSize, color, bold = true)
         var end = x + nick.size.width
         if (fit.tail.isNotEmpty()) {
             // 줄인 닉과 꼬리의 글자 바닥선을 맞춘다.
             val tailLayout = measure(fit.tail, tailSize, false)
-            text(scope, fit.tail, end + 4f, top + nick.firstBaseline - tailLayout.firstBaseline, tailSize, Secondary)
+            text(scope, fit.tail, end + 4f, top + nick.firstBaseline - tailLayout.firstBaseline, tailSize, tailColor)
             end += tailLayout.size.width + 4f
         }
         if (icon != null && fit.icon) {
-            scope.drawImage(icon,
-                // y가 음수(띠 위로 걸침)여도 양수일 때와 같은 쪽으로 내려야 띠 경계에서 어긋나지 않는다.
-                dstOffset = IntOffset((end + 8f).toInt(), floor(cy - iconSize / 2).toInt()),
-                dstSize = IntSize(iconSize.toInt(), iconSize.toInt()))
-            end += iconSize + 8f
+            // y가 음수(띠 위로 걸침)여도 양수일 때와 같은 쪽으로 내려야 띠 경계에서 어긋나지 않는다.
+            val at = IntOffset((end + iconGap).toInt(), floor(cy - iconSize / 2).toInt())
+            val box = IntSize(iconSize.toInt(), iconSize.toInt())
+            // 파란 아이콘(베스트콘·부매니저)은 파란 1위 카드에 묻혀 모양을 따라 흰 선을 두른다.
+            if (onBlue && ("bestcon" in user.iconUrl || "sub_manager" in user.iconUrl)) for (dx in -2..2 step 2) for (dy in -2..2 step 2)
+                scope.drawImage(icon, dstOffset = at + IntOffset(dx, dy), dstSize = box, colorFilter = ColorFilter.tint(Color.White))
+            scope.drawImage(icon, dstOffset = at, dstSize = box)
+            end += iconSize + iconGap
         }
         return end
     }
 
-    /** 갤 요약: 한 줄에 세 칸씩. 첫 숫자(참여, 댓글을 건너뛰었으면 글 쓴 사람)만 파랑으로 띄운다. 순위가 빨리 나오게 낮게 둔다. */
+    /** 갤 요약: 한 줄에 두 칸씩 이름 왼쪽·값 오른쪽. 순위가 빨리 나오게 낮게 둔다. */
     fun summary(scope: DrawScope, lines: List<Pair<String, String>>, y: Float) = with(scope) {
-        frame(this, y, summaryHeight(lines.size))
-        val columns = summaryColumns(lines.size)
-        val column = (WIDTH - SIDE * 2) / columns
         lines.forEachIndexed { i, (label, value) ->
-            val col = i % columns
-            val x = SIDE + col * column + 28f
-            val top = y + (i / columns) * SUMMARY_ROW
-            if (i >= columns && col == 0) separator(this, top, LEFT, RIGHT)
-            if (col > 0) drawLine(Separator, Offset(SIDE + col * column, top + 22f), Offset(SIDE + col * column, top + SUMMARY_ROW - 22f), 1.5f)
-            text(this, label, x, top + 18f, 28f, Secondary, maxWidth = column - 40f)
-            text(this, value, x, top + 54f, 36f, if (i == 0) Accent else Label, bold = true, maxWidth = column - 40f, shrink = true)
+            val x = LEFT + i % SUMMARY_COLUMNS * (COLUMN + COLUMN_GAP)
+            val top = y + i / SUMMARY_COLUMNS * SUMMARY_ROW
+            val cy = top + SUMMARY_ROW / 2
+            val name = centered(this, label, x, cy, 28f, Secondary)
+            centered(this, value, x + COLUMN, cy, 36f, Label, bold = true, align = Align.END, maxWidth = COLUMN - name.size.width - 16f, shrink = true)
+            separator(this, top + SUMMARY_ROW, x, x + COLUMN)
         }
     }
 
-    private fun awardValue(result: GalleryRankingResult, sort: RankingSort, user: RankedUser) =
-        listOf(Span(shortLabel(sort) + " ", Secondary), Span(result.value(user, sort, perDay), Label, true))
+    private fun awardNumber(result: GalleryRankingResult, sort: RankingSort, user: RankedUser) = measure(result.value(user, sort, perDay), 36f, true).size.width
+    private fun awardName(sort: RankingSort) = measure(shortLabel(sort), 28f, false).size.width
 
     /**
      * 값 이름까지 한 줄에 넣어도 닉 자리가 [AWARD_NICK_MIN] 남는지. 아니면 값 이름을 값 아래 작은 줄로 내린다.
@@ -730,25 +724,23 @@ private class Pen(private val measurer: TextMeasurer, private val font: FontFami
      */
     fun awardFits(result: GalleryRankingResult, sort: RankingSort, user: RankedUser) =
         result.awardWinners(sort, perDay).size <= 1 &&
-            measureSpans(awardValue(result, sort, user), 28f).size.width + 20f + AWARD_NICK_MIN <= RIGHT - AWARD_NICK_X
+            awardNumber(result, sort, user) + 12f + awardName(sort) + 20f + AWARD_NICK_MIN <= RIGHT - AWARD_NICK_X
 
-    /** 부문별 1위: 부문 이름(금색) · 닉 · 값. 값(숫자)은 늘 다 보이고, 값 이름이 길면 값 아래 작은 줄로 내린다. */
+    /** 부문별 1위: 부문 이름 · 닉 · 값. 값(숫자)은 늘 다 보이고, 값 이름이 길면 값 아래 작은 줄로 내린다. */
     fun awards(scope: DrawScope, result: GalleryRankingResult, awards: List<Pair<RankingSort, RankedUser>>, heights: List<Float>,
                icons: Map<String, ImageBitmap>, y: Float) = with(scope) {
-        frame(this, y, heights.sum())
         var top = y
         awards.forEachIndexed { i, (sort, user) ->
             val tall = heights[i] > AWARD_ROW
-            val cy = top + if (tall) 42f else AWARD_ROW / 2
-            if (i > 0) separator(this, top, LEFT)
-            trophy(this, LEFT + 14f, cy, 30f, Medal[0])
-            centered(this, sort.award.orEmpty(), LEFT + 38f, cy, 30f, Medal[0], bold = true, maxWidth = 140f)
-            val valueWidth = if (!tall) {
-                val value = awardValue(result, sort, user)
-                spans(this, value, RIGHT, cy - 28f * 0.6f, 28f, align = Align.END).size.width
-            } else {
-                text(this, shortLabel(sort), RIGHT, top + 70f, 26f, Secondary, align = Align.END, maxWidth = RIGHT - AWARD_NICK_X)
-                centered(this, result.value(user, sort, perDay), RIGHT, cy, 28f, Label, bold = true, align = Align.END).size.width
+            val cy = top + if (tall) 40f else AWARD_ROW / 2
+            separator(this, top + heights[i])
+            centered(this, sort.award.orEmpty(), LEFT, cy, 30f, Accent, bold = true, maxWidth = AWARD_NICK_X - LEFT - 12f)
+            centered(this, result.value(user, sort, perDay), RIGHT, cy, 36f, Label, bold = true, align = Align.END)
+            var valueWidth = awardNumber(result, sort, user).toFloat()
+            if (tall) text(this, shortLabel(sort), RIGHT, top + 64f, 28f, Secondary, align = Align.END, maxWidth = RIGHT - AWARD_NICK_X)
+            else {
+                centered(this, shortLabel(sort), RIGHT - valueWidth - 12f, cy + 2f, 28f, Secondary, align = Align.END)
+                valueWidth += 12f + awardName(sort)
             }
             // 공동 1위면 한 명만 두지 않는다: 둘이면 "A·B", 셋 이상이면 "A 외 N명".
             val winners = result.awardWinners(sort, perDay).ifEmpty { listOf(user) }
@@ -757,8 +749,8 @@ private class Pen(private val measurer: TextMeasurer, private val font: FontFami
                 1 -> drawName(this, user, icons[user.iconUrl], AWARD_NICK_X, cy, room, 32f)
                 2 -> {
                     val end = drawName(this, winners[0], icons[winners[0].iconUrl], AWARD_NICK_X, cy, room / 2 - 16f, 32f)
-                    centered(this, "·", end + 10f, cy, 30f, Secondary, bold = true, align = Align.CENTER)
-                    drawName(this, winners[1], icons[winners[1].iconUrl], end + 22f, cy, AWARD_NICK_X + room - end - 22f, 32f)
+                    centered(this, "·", end + 14f, cy, 30f, Secondary, bold = true, align = Align.CENTER)
+                    drawName(this, winners[1], icons[winners[1].iconUrl], end + 28f, cy, AWARD_NICK_X + room - end - 28f, 32f)
                 }
                 else -> {
                     val others = result.awardOthers(sort, winners)
@@ -774,18 +766,17 @@ private class Pen(private val measurer: TextMeasurer, private val font: FontFami
     /** 인기글 한 묶음: 순위 · 제목(크게), 아래에 값 · 개념글 · 글쓴이. */
     fun popular(scope: DrawScope, head: String, posts: List<PopularPost>, y: Float) = with(scope) {
         if (posts.isEmpty()) return@with empty(this, "해당하는 글이 없어요", y)
-        frame(this, y, popularHeight(posts.size))
         posts.forEachIndexed { i, post ->
             val top = y + i * POPULAR_ROW
-            if (i > 0) separator(this, top, TABLE_X)
-            rank(this, i, 76f, top + 38f, 22f, 28f, 60f)
-            text(this, post.title.ifBlank { "(제목 없음)" }, TABLE_X, top + 18f, 32f, Label, bold = true, maxWidth = RIGHT - TABLE_X)
+            separator(this, top + POPULAR_ROW)
+            centered(this, "${i + 1}", LEFT + 20f, top + 34f, 34f, Medal.getOrElse(i) { Label }, bold = true, align = Align.CENTER)
+            text(this, post.title.ifBlank { "(제목 없음)" }, POPULAR_X, top + 14f, 34f, Label, bold = true, maxWidth = RIGHT - POPULAR_X)
             val meta = listOfNotNull(
-                Span(popularValue(post), Body, true),
+                Span(popularValue(post), Label, true),
                 if (post.concept) Span("  ·  개념글", Accent) else null,
                 Span("  ·  ${post.writer}", Secondary)
             )
-            spans(this, meta, TABLE_X, top + 62f, 28f, RIGHT - TABLE_X)
+            spans(this, meta, POPULAR_X, top + 58f, 28f, RIGHT - POPULAR_X)
         }
     }
 
@@ -798,81 +789,76 @@ private class Pen(private val measurer: TextMeasurer, private val font: FontFami
     fun keywordList(scope: DrawScope, words: List<Pair<String, Int>>, y: Float) = with(scope) {
         val top10 = words.take(10)
         val half = (top10.size + 1) / 2
-        val height = keywordListHeight(words.size)
-        frame(this, y, height)
-        drawLine(Separator, Offset(WIDTH / 2, y + 20f), Offset(WIDTH / 2, y + height - 20f), 1.5f)
         top10.forEachIndexed { i, (word, count) ->
-            val x = if (i < half) LEFT else WIDTH / 2 + 28f
-            val right = if (i < half) WIDTH / 2 - 28f else RIGHT
-            val top = y + (i % half) * KEYWORD_ROW
+            val x = LEFT + i / half * (COLUMN + COLUMN_GAP)
+            val top = y + i % half * KEYWORD_ROW
             val cy = top + KEYWORD_ROW / 2
-            if (i % half > 0) separator(this, top, x, right)
-            centered(this, "${i + 1}", x + 14f, cy, 30f, if (i < 3) Medal[i] else Secondary, bold = true, align = Align.CENTER)
-            val countText = centered(this, "글 ${grouped(count.toLong())}개", right, cy, 28f, Secondary, align = Align.END)
+            separator(this, top + KEYWORD_ROW, x, x + COLUMN)
+            centered(this, "${i + 1}", x + 20f, cy, 30f, Secondary, bold = true, align = Align.CENTER)
+            val countText = centered(this, "글 ${grouped(count.toLong())}개", x + COLUMN, cy, 28f, Secondary, align = Align.END)
             // 긴 말은 개수 앞에서 말줄임한다.
-            centered(this, word, x + 44f, cy, 30f, Label, bold = true, maxWidth = right - countText.size.width - 16f - (x + 44f))
+            centered(this, word, x + 56f, cy, 32f, Label, bold = true, maxWidth = COLUMN - countText.size.width - 16f - 56f)
         }
     }
 
     /** 카드 아래 회색 한 줄: [cardDetailSorts] 값과 그 부문 순위. 넘치면 글자를 줄여 맞춘다(숫자를 자르지 않게). */
-    fun cardLines(result: GalleryRankingResult, sort: RankingSort, user: RankedUser): CardLines {
+    fun cardLines(result: GalleryRankingResult, sort: RankingSort, user: RankedUser, top: Boolean): CardLines {
+        val (gray, strong, blue) = if (top) listOf(TopSecondary, Label, TopAccent) else listOf(Secondary, Label, Accent)
         val segments = result.cardDetailSorts(sort).map { s ->
             val value = result.value(user, s, perDay)
             val rank = when (s) { RankingSort.POST -> user.postRank; RankingSort.COMMENT -> user.commentRank; else -> 0 }
-            listOfNotNull(Span(shortLabel(s) + " ", Secondary), Span(value, if (value == "−") Tertiary else Body, true),
-                if (rank > 0 && value != "−") Span(" ${rank}위", Accent, true) else null)
+            listOfNotNull(Span(shortLabel(s) + " ", gray), Span(value, if (value == "−") gray else strong, true),
+                if (rank > 0 && value != "−") Span(" ${rank}위", blue, true) else null)
         }
-        val line = segments.takeIf { it.isNotEmpty() }?.reduce { line, segment -> line + Span("  ·  ", Tertiary) + segment }
+        val line = segments.takeIf { it.isNotEmpty() }?.reduce { line, segment -> line + Span("  ·  ", gray) + segment }
         // 말버릇·디시콘 비율은 댓글로 센다.
-        return CardLines(line, if (result.dates.isSingleDay && !result.commentsSkipped) habits(user) else "")
+        val habit = if (result.dates.isSingleDay && !result.commentsSkipped) habits(user) else ""
+        val beside = line?.let { CARD_RIGHT - CARD_X - measureSpans(it, CARD_LINE).size.width - 28f } ?: 0f
+        return CardLines(line, habit, habit.isNotEmpty() && measure(habit, MIN_TEXT, false).size.width > beside)
     }
 
-    /** 카드형 한 줄: 순위 · 닉 · 오른쪽 주인공 값(파랑, 1위는 더 크게 + 옅은 금색 바탕), 아래에 회색 줄들과 타임라인. */
+    /** 한 사람 카드: 순위 · 닉 · 오른쪽 주인공 값, 아래에 회색 줄과 타임라인. [top](혼자 1위)는 파란 카드에 값도 조금 더 크다. */
     fun card(scope: DrawScope, result: GalleryRankingResult, sort: RankingSort, user: RankedUser, icon: ImageBitmap?,
-             index: Int, place: Int, first: Boolean, lines: CardLines, y: Float, timeline: Boolean) = with(scope) {
-        if (place == 1) firstTint(this, y, cardHeight(lines, timeline))
-        if (!first) separator(this, y, CARD_X)
-        val cy = y + 50f
-        rank(this, place - 1, 80f, cy, 26f, 30f, 64f)
-        val heroSize = if (place == 1) 36f * FIRST_SCALE else 36f
-        val hero = centered(this, result.value(user, sort, perDay), RIGHT, cy, heroSize, Accent, bold = true, align = Align.END,
+             place: Int, top: Boolean, lines: CardLines, y: Float, timeline: Boolean) = with(scope) {
+        val gray = if (top) TopSecondary else Secondary
+        frame(this, y, cardHeight(lines, timeline), if (top) TopCell else Cell)
+        val cy = y + 42f
+        rank(this, place, 84f, cy)
+        val hero = centered(this, result.value(user, sort, perDay), CARD_RIGHT, cy, if (top) 46f else 40f, Label, bold = true, align = Align.END,
             maxWidth = 300f, shrink = true)
-        drawName(this, user, icon, CARD_X, cy, RIGHT - hero.size.width - 20f - CARD_X, 34f)
-        var lineY = y + 82f
+        drawName(this, user, icon, CARD_X, cy, CARD_RIGHT - hero.size.width - 16f - CARD_X, 34f, Label, gray, onBlue = top)
+        var lineY = y + 72f
         lines.stats?.let { line ->
-            spans(this, line, CARD_X, lineY, CARD_LINE, RIGHT - CARD_X, shrink = true)
+            spans(this, line, CARD_X, lineY, CARD_LINE, CARD_RIGHT - CARD_X, shrink = true)
+            if (!lines.habitBelow) text(this, lines.habit, CARD_RIGHT, lineY + 1f, MIN_TEXT, gray, align = Align.END)
             lineY += CARD_LINE_GAP
         }
-        if (lines.habit.isNotEmpty()) {
-            text(this, lines.habit, CARD_X, lineY, CARD_LINE, Accent, maxWidth = RIGHT - CARD_X)
+        if (lines.habitBelow) {
+            text(this, lines.habit, CARD_X, lineY, MIN_TEXT, gray, maxWidth = CARD_RIGHT - CARD_X)
             lineY += CARD_LINE_GAP
         }
-        if (timeline) drawTimeline(this, user, CARD_X, lineY + 10f, RIGHT - CARD_X, 14f)
+        if (timeline) drawTimeline(this, user, lineY + 10f, if (top) TopTrack else Track, if (top) TopBar else Bar, if (top) TopCell else Cell)
     }
 
-    /** 카드형 판 맨 위 시각 눈금(타임라인과 같은 x). */
-    fun axisHead(scope: DrawScope, x: Float, y: Float) {
-        axis(scope, x, y + 10f, RIGHT - x)
-        separator(scope, y + AXIS_HEAD, LEFT)
+    /** 첫 카드 위 시각 눈금(타임라인과 같은 x). */
+    fun axis(scope: DrawScope, y: Float) = listOf(0, 6, 12, 18, 24).forEach { hour ->
+        val align = when (hour) { 0 -> Align.START; 24 -> Align.END; else -> Align.CENTER }
+        text(scope, "${hour}시", CARD_X + hour / 24f * (CARD_RIGHT - CARD_X), y + 2f, 28f, Secondary, align = align)
     }
 
-    /** 시각 눈금. 좁으면 0·12·24시만. */
-    private fun axis(scope: DrawScope, x: Float, y: Float, width: Float) =
-        (if (width >= 400f) listOf(0, 6, 12, 18, 24) else listOf(0, 12, 24)).forEach { hour ->
-            val align = when (hour) { 0 -> Align.START; 24 -> Align.END; else -> Align.CENTER }
-            text(scope, "${hour}시", x + hour / 24f * width, y, 28f, Tertiary, align = align)
-        }
-
-    private fun drawTimeline(scope: DrawScope, user: RankedUser, x: Float, y: Float, width: Float, barHeight: Float) = with(scope) {
-        drawRoundRect(Fill, Offset(x, y), Size(width, barHeight), CornerRadius(barHeight / 2))
+    /** 바탕 줄은 6·12·18시에서 [gap] 색으로 살짝 끊어 위 눈금과 이어 읽히게 한다. */
+    private fun drawTimeline(scope: DrawScope, user: RankedUser, y: Float, track: Color, bar: Color, gap: Color) = with(scope) {
+        val width = CARD_RIGHT - CARD_X
+        val barHeight = 14f
+        drawRoundRect(track, Offset(CARD_X, y), Size(width, barHeight), CornerRadius(barHeight / 2))
         listOf(6, 12, 18).forEach { hour ->
-            val hx = x + hour / 24f * width
-            drawLine(Color(0xFF48484A), Offset(hx, y), Offset(hx, y + barHeight), 1.5f)
+            val x = CARD_X + hour / 24f * width
+            drawLine(gap, Offset(x, y), Offset(x, y + barHeight), 3f)
         }
         user.dayBlocks.forEach { block ->
-            val bx = x + block.first / 1440f * width
-            val bw = ((block.last - block.first + 1) / 1440f * width).coerceAtLeast(4f)
-            drawRoundRect(Accent, Offset(bx, y), Size(bw, barHeight), CornerRadius(minOf(bw, barHeight) / 2))
+            val x = CARD_X + block.first / 1440f * width
+            val w = ((block.last - block.first + 1) / 1440f * width).coerceAtLeast(4f)
+            drawRoundRect(bar, Offset(x, y), Size(w, barHeight), CornerRadius(minOf(w, barHeight) / 2))
         }
     }
 

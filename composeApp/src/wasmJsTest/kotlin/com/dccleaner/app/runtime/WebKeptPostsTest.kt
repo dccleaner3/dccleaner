@@ -2,7 +2,6 @@ package com.dccleaner.app.runtime
 
 import com.dccleaner.app.model.RestrictedGallery
 import com.dccleaner.app.model.RestrictedSnapshot
-import com.dccleaner.app.recap.looksLikeImage
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -43,14 +42,5 @@ class WebKeptPostsTest {
         assertEquals(RestrictedSnapshot(), decodeWebRestricted(encodeWebRestricted(RestrictedSnapshot())))
         assertNull(decodeWebRestricted("깨짐"))
         assertNull(decodeWebRestricted(null))
-    }
-
-    @Test fun onlyImageBytesPassAsDccon() {
-        assertTrue(looksLikeImage("GIF89a....".encodeToByteArray()))
-        assertTrue(looksLikeImage(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D)))
-        assertTrue(looksLikeImage(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())))
-        assertTrue(looksLikeImage("RIFF\u0000\u0000\u0000\u0000WEBPVP8".encodeToByteArray()))
-        assertFalse(looksLikeImage("<html>403</html>".encodeToByteArray()))
-        assertFalse(looksLikeImage(ByteArray(0)))
     }
 }

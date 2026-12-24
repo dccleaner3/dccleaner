@@ -1,8 +1,20 @@
 package com.dccleaner.app.web
 
 import com.dccleaner.app.model.DeleteConditions
+import com.dccleaner.app.model.GallListResult
+import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
+import com.dccleaner.app.model.RestrictedGallery
+import com.dccleaner.app.model.RestrictedSnapshot
 import com.dccleaner.app.model.conditionLines
+import com.dccleaner.app.runtime.DccleanerTaskController
 import com.dccleaner.app.runtime.StopTrace
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -285,5 +297,99 @@ class WebCleanerSettingsTest {
         assertNull(decodeStopTrace(""))
         assertNull(decodeStopTrace("tester"))
         assertNull(decodeStopTrace("tester\nx\n1"))
+    }
+
+    // ----- 갤러리 목록을 받는 사이의 선택 -----
+    private val posts = mapOf("a" to "가", "b" to "나", "c" to "다")
+    private val comments = mapOf("a" to "가", "d" to "라")
+    private val lists = mapOf("posting" to posts, "comment" to comments)
+    private val noLists = mapOf("posting" to emptyMap<String, String>(), "comment" to emptyMap())
+
+    /** 글을 설정하다 받는 사이 댓글로 바꿨다: 글 선택은 글 목록·글 저장분으로만 맞춘다(댓글 갤러리로 잘리거나 넓어지지 않는다). */
+    @Test
+    fun switchingTypeWhileListsLoadKeepsEachTypesOwnSelection() {
+        // 다시 받는 중: 글은 b·c만, 댓글은 전체를 골라 두었다.
+        val again = refreshedSelections("comment", selected = listOf("a", "d"), other = listOf("b", "c"), emptyMap(), lists, lists,
+            mapOf("posting" to listOf("b", "c"), "comment" to null))
+        assertEquals(listOf("b", "c"), again.other)
+        assertEquals(listOf("a", "d"), again.selected)
+        // 처음 받는 중에 바꾸면 두 선택이 모두 비어 있다: 각자의 저장분을 되살린다.
+        val first = refreshedSelections("comment", selected = emptyList(), other = emptyList(), emptyMap(), noLists, lists,
+            mapOf("posting" to listOf("b"), "comment" to null))
+        assertEquals(listOf("b"), first.other)
+        assertEquals(listOf("a", "d"), first.selected)
+    }
+
+    @Test
+    fun untouchedOtherTypeStaysWholeUnlessASelectionWasSaved() {
+        val saved = mapOf("posting" to null, "comment" to listOf("d"))
+        assertEquals(listOf("d"), refreshedSelections("posting", emptyList(), null, emptyMap(), noLists, lists, saved).other)
+        assertNull(refreshedSelections("posting", emptyList(), null, emptyMap(), noLists, lists, saved + ("comment" to null)).other)
+        // 목록을 이미 받은 적 있으면 저장분으로 바꾸지 않는다.
+        assertNull(refreshedSelections("posting", listOf("a"), null, emptyMap(), lists, lists, saved).other)
+        // 오류로 빈 목록이 오면 선택을 기억해 둔다.
+        val lost = refreshedSelections("posting", listOf("a"), listOf("d"), emptyMap(), lists, noLists, saved)
+        assertEquals(mapOf("posting" to listOf("a"), "comment" to listOf("d")), lost.remembered)
+        val back = refreshedSelections("posting", lost.selected, lost.other, lost.remembered, noLists, lists, saved)
+        assertEquals(listOf("a"), back.selected)
+        assertEquals(listOf("d"), back.other)
+    }
+
+    /** 처음 받다가 글 목록만 온 뒤 끊기고 다시 받는다(사파리를 1분 넘게 떠났다 옴): 저장한 선택이 비거나 "전체"가 되지 않는다. */
+    @Test
+    fun interruptedFirstLoadStillRestoresTheSavedSelection() = runTest {
+        val saved = mapOf("posting" to listOf("b"), "comment" to listOf("d"))
+        var shown: Map<String, Map<String, String>> = noLists
+        var commentHangs = true
+        suspend fun load() {
+            readGalleryLists(shown) { type ->
+                if (type == "comment" && commentHangs) awaitCancellation()
+                GallListResult.Success(lists.getValue(type))
+            }?.let { shown = it }
+        }
+        val first = launch { load() }
+        runCurrent()
+        first.cancelAndJoin()
+        commentHangs = false
+        val before = shown
+        load()
+        // 글을 켜 두었을 때(빈 선택이던 경우)와 댓글만 켜 두었을 때("전체"이던 경우).
+        assertEquals(listOf("b"), refreshedSelections("posting", emptyList(), null, emptyMap(), before, shown, saved).selected)
+        assertEquals(listOf("b"), refreshedSelections("comment", emptyList(), null, emptyMap(), before, shown, saved).other)
+    }
+
+    @Test
+    fun galleryListsKeepTheOldListWhenBlockedAndStopWhenLoggedOut() = runTest {
+        var reads = 0
+        assertEquals(mapOf("posting" to posts, "comment" to comments),
+            readGalleryLists(lists + ("posting" to posts)) { reads++; GallListResult.Blocked })
+        assertEquals(2, reads)
+        assertEquals(lists, readGalleryLists(noLists) { if (reads++ == 2) GallListResult.Blocked else GallListResult.Success(lists.getValue(it)) })
+        assertNull(readGalleryLists(lists) { GallListResult.SessionExpired })
+    }
+
+    /** 말머리 질문 g1·g2에 [press]로 답하고, 다른 탭 확인(100ms)이 끝난 뒤 시작한 갤러리들. */
+    private fun TestScope.startedAfter(press: ((gallery: String, delete: Boolean) -> Unit) -> Unit): List<List<String>> {
+        val started = mutableListOf<List<String>>()
+        val controller = DccleanerTaskController(scope = backgroundScope)
+        controller.restoreRestricted(RestrictedSnapshot("task", listOf(RestrictedGallery("g1", "갤1", listOf("1")), RestrictedGallery("g2", "갤2", listOf("2"))), loginId = "me"))
+        val answer = RestrictedAnswer(controller)
+        press { gallery, delete -> answer.press(this@startedAfter, gallery, delete, { delay(100); false }) { started += it.map { g -> g.key } }; runCurrent() }
+        advanceUntilIdle()
+        return started
+    }
+
+    @Test
+    fun deletePressedTwiceStartsOnce() = runTest {
+        assertEquals(listOf(listOf("g1")), startedAfter { it("g1", true); it("g1", true) })
+    }
+
+    /** "삭제" 뒤 기다리는 동안 누른 "건너뛰기"가 이긴다. 모두 삭제였으면 건너뛴 갤러리만 빠진다. */
+    @Test
+    fun skipPressedWhileDeleteWaitsIsKept() = runTest {
+        val all = RESTRICTED_ALL_GALLERIES
+        assertEquals(emptyList(), startedAfter { it("g1", true); it("g1", false) })
+        assertEquals(emptyList(), startedAfter { it(all, true); it(all, false) })
+        assertEquals(listOf(listOf("g2")), startedAfter { it(all, true); it("g1", false) })
     }
 }

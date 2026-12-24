@@ -45,7 +45,7 @@ private fun memoTextWithLineBreaks(element: Element): String =
 internal fun normalizeRunLogText(text: String): String =
     text.replace("\r\n", "\n").replace('\r', '\n').lines().joinToString("\n") { it.trim() }.trim()
 
-/** 연·월 → (글, 댓글). 앱 parseCleanerRunLog와 같은 식. 없는 달(13월 등)은 버린다. */
+/** 연·월 → (글, 댓글). 앱 parseCleanerRunLog와 같은 식. 없는 달(13월 등)은 버린다. 같은 달이 여러 번이면(기록이 둘 이상) 큰 수. */
 internal fun parseRunLog(text: String): Map<Pair<Int, Int>, Pair<Int, Int>> {
     val lineRegex = Regex("""(20\d{2})\.(\d{2})\s*[-–]\s*글\s*([\d,]+)개,\s*댓글\s*([\d,]+)개""")
     return lineRegex.findAll(text).mapNotNull { match ->
@@ -53,7 +53,7 @@ internal fun parseRunLog(text: String): Map<Pair<Int, Int>, Pair<Int, Int>> {
         val m = month.toInt()
         if (m !in 1..12) return@mapNotNull null
         (year.toInt() to m) to ((posts.replace(",", "").toIntOrNull() ?: 0) to (comments.replace(",", "").toIntOrNull() ?: 0))
-    }.toMap()
+    }.groupBy({ it.first }, { it.second }).mapValues { (_, counts) -> counts.maxOf { it.first } to counts.maxOf { it.second } }
 }
 
 /** 앱 formatCleanerRunLog와 같은 글자(달은 오래된 순, 수는 쉼표). */
@@ -79,11 +79,11 @@ internal fun nextRunLogText(existingMemo: String?, year: Int, month: Int, delete
 }
 
 /** 방명록 쓰기 폼(앱 Cleaner.writeGuestbook과 같은 칸·순서). ci_t는 있을 때만. */
-internal fun guestbookWriteForm(ciT: String, memo: String): LinkedHashMap<String, String> =
+internal fun guestbookWriteForm(ciT: String, memo: String, secret: Boolean = false): LinkedHashMap<String, String> =
     linkedMapOf<String, String>().apply {
         if (ciT.isNotBlank()) put("ci_t", ciT)
         put("memo", memo)
-        put("is_secret", "0")
+        put("is_secret", if (secret) "1" else "0")
     }
 
 /** 앱 GuestbookUserListFetcher.extractUserListText: 페이지에 pre가 있으면 그 글자, 없으면 받은 글자 그대로에서 빈 줄을 뺀다. */

@@ -35,6 +35,15 @@ class DesktopGallerySelectionStoreTest {
             file.writeText(broken)
             DesktopGallerySelectionStore(file).save("tester", "posting", listOf("a"))
             assertEquals(broken, file.readText())
+            // 못 읽어 전체로 보인 뒤에는, 파일이 다시 읽혀도 그 전체로 원래 선택을 덮지 않는다.
+            val store = DesktopGallerySelectionStore(file)
+            assertNull(store.get("other", "posting"))
+            assertEquals(false, store.readFailed) // 새로고침 중의 읽기 실패는 저장을 막지 않는다.
+            assertNull(store.restore("other", "posting"))
+            assertEquals(true, store.readFailed)
+            file.writeText("posting.other=c\n")
+            store.save("other", "posting", null)
+            assertEquals(listOf("c"), DesktopGallerySelectionStore(file).get("other", "posting"))
         } finally { root.deleteRecursively() }
     }
 

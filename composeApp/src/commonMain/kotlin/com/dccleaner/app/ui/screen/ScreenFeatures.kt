@@ -1,8 +1,9 @@
 package com.dccleaner.app.ui.screen
 
+import com.dccleaner.app.platform.PlatformFamily
+import com.dccleaner.app.platform.currentPlatform
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -16,7 +17,7 @@ class ScreenFeatures(
     val postDetailConditions: Boolean = true,
     /** 글 제목·댓글 내용 정규식 조건. */
     val regexConditions: Boolean = true,
-    /** "끝나면 방명록에 기록 남기기". */
+    /** 더보기의 "내 방명록에 기록 남기기". */
     val guestbookLog: Boolean = true,
     /** 더보기·로그인 화면의 방명록·반고닉 글 찾기와 다크 모드·문의하기·앱 정보. */
     val moreTools: Boolean = true,
@@ -26,12 +27,11 @@ class ScreenFeatures(
     val galleryRanking: Boolean = true,
     /** 있으면 아이디·비밀번호 로그인 칸 대신 이걸 그린다(아이폰은 디시 로그인 화면으로 보낸다). */
     val loginPrompt: (@Composable () -> Unit)? = null,
-    /** 있으면 리캡 화면을 이걸로 그린다(맞출 높이, 위치를 재는 Modifier, 확인을 거치는 로그아웃). */
-    val recapContent: (@Composable (fitHeight: Dp, modifier: Modifier, onLogout: () -> Unit) -> Unit)? = null,
     /** 캡챠 화면 큰 버튼 글자와 그 위 안내·주의 줄(아이폰은 같은 탭에서 지우면 멈춰서 새 탭으로 연다). */
     val captchaGallogButton: String = "갤로그 열기",
     val captchaGuide: String = "PC 버전 갤로그에서 글·댓글 하나를 지워\u00A0주세요",
-    val captchaWarning: String = "모바일 갤로그에서는 안 돼요",
+    /** PC는 버튼이 PC 갤로그를 열어 모바일 갤로그로 갈 일이 없다. */
+    val captchaWarning: String? = "모바일 갤로그에서는 안 돼요".takeIf { currentPlatform.family == PlatformFamily.Android },
     /** 삭제 진행 카드의 "앱은 켜 두세요" 대신 보일 한 줄. */
     val keepOpenNote: String? = null,
     /** [keepOpenNote] 아래 경고 글자색 한 줄(아이폰: 사파리를 떠나면 멈춘다). 일반 삭제가 도는 동안만. */
@@ -46,12 +46,7 @@ class ScreenFeatures(
      */
     val inBrowser: Boolean = false,
     /** 있으면 업데이트를 누른 뒤 "설치했으면 새로고침해 주세요" 띠를 남기고 그 버튼이 이걸 부른다(아이폰: 페이지 새로고침). */
-    val reloadPage: (() -> Unit)? = null,
-    /**
-     * 있으면 앱이 받지 못한 디시콘 그림([url])을 이걸로 그린다. 사파리는 디시콘 파일을 읽을 수 없지만(디시가 다른 사이트 읽기를 막음)
-     * 페이지가 그림으로 띄우는 건 되어서, 아이폰은 이 자리 뒤에 페이지 그림을 깔아 보인다.
-     */
-    val pageDcconImage: (@Composable (url: String, description: String, modifier: Modifier) -> Unit)? = null
+    val reloadPage: (() -> Unit)? = null
 )
 
 val LocalScreenFeatures = staticCompositionLocalOf { ScreenFeatures() }

@@ -1,5 +1,6 @@
 package com.dccleaner.app.network
 
+import java.util.concurrent.CopyOnWriteArrayList
 import com.dccleaner.app.runtime.GuestbookExecutionRunner
 import com.dccleaner.app.storage.GuestbookSentUserCache
 import java.nio.file.Files
@@ -63,6 +64,28 @@ class GuestbookWriteFakeDcTest {
             result.failReasons
         )
         assertNull(result.autoStopReason)
+    }
+
+    @Test fun secretSwitchSetsIsSecretAndTheRunLogStaysPublic() {
+        val bodies = CopyOnWriteArrayList<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val sent = exchange.requestBody.readBytes().decodeToString()
+            if (exchange.requestURI.path.endsWith("guestbook_ajax/write")) bodies += sent
+            val reply = """{"result":"fail"}""".toByteArray()
+            exchange.sendResponseHeaders(200, reply.size.toLong())
+            exchange.responseBody.use { it.write(reply) }
+        }
+        server.start()
+        try {
+            val cleaner = Cleaner().apply { guestbookBaseUrl = "http://127.0.0.1:${server.address.port}" }
+            runBlocking {
+                cleaner.writeGuestbook("you", "hi", secret = true)
+                cleaner.writeGuestbook("you", "hi", secret = false)
+                cleaner.writeGuestbook("you", "hi")
+            }
+            assertEquals(listOf("memo=hi&is_secret=1", "memo=hi&is_secret=0", "memo=hi&is_secret=0"), bodies.toList())
+        } finally { server.stop(0) }
     }
 
     @Test fun loggedOutAnswersStopAfterTenInARow() = withFakeGallog({ id ->

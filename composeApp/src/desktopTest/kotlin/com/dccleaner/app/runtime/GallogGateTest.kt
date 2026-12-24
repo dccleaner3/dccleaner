@@ -1,6 +1,5 @@
 package com.dccleaner.app.runtime
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -25,8 +24,8 @@ class GallogGateTest {
         val sent = mutableListOf<Sent>()
         var inFlight = 0
         var maxInFlight = 0
-        // 리캡·새로고침 3개·갤러리 종류가 한꺼번에 몰린 경우. 응답은 30ms씩 걸린다.
-        val names = listOf("recap", "refresh1", "refresh2", "refresh3", "kinds")
+        // 삭제·새로고침 3개·갤러리 종류가 한꺼번에 몰린 경우. 응답은 30ms씩 걸린다.
+        val names = listOf("delete", "refresh1", "refresh2", "refresh3", "kinds")
         val jobs = names.map { who ->
             launch {
                 gate.pass {
@@ -47,7 +46,7 @@ class GallogGateTest {
     fun aFeatureThatAlreadyWaitsItsOwnGapIsNotSlowedDown() = runBlocking {
         val gate = RequestGate { 90 }
         val waits = mutableListOf<Long>()
-        // 리캡처럼 응답 뒤 간격을 스스로 쉬는 기능 하나만 돌면 문에서 더 기다리지 않는다.
+        // 삭제처럼 응답 뒤 간격을 스스로 쉬는 기능 하나만 돌면 문에서 더 기다리지 않는다.
         repeat(3) {
             gate.pass { delay(10) }
             delay(95)
@@ -67,30 +66,11 @@ class GallogGateTest {
     }
 
     @Test
-    fun deferrableWorkWaitsForRecapReading() = runBlocking {
-        val recapDone = CompletableDeferred<Unit>()
-        val started = CompletableDeferred<Unit>()
-        val reading = launch { GallogWork.reading { started.complete(Unit); recapDone.await() } }
-        started.await()
-        assertTrue(GallogWork.isReading)
-        var quiet = false
-        val waiter = launch { GallogWork.awaitQuiet(); quiet = true }
-        delay(50)
-        assertFalse(quiet)
-        recapDone.complete(Unit)
-        withTimeout(2_000) { reading.join(); waiter.join() }
-        assertTrue(quiet)
-        assertFalse(GallogWork.isReading)
-    }
-
-    @Test
     fun everyRequestStartsTheGapAfterTheLastStartPostsAlsoWaitAfterTheResponse() = runBlocking {
         val saved = Triple(GallogWork.startGapMillis, GallogWork.gapMillis, GallogWork.blockMillis)
-        val savedSlow = GallogWork.slowStartGapMillis
         GallogWork.resetForTest()
-        // 1.3초 → 100ms, 2초 → 500ms, 0.9초(POST) → 300ms로 줄여 본다. 응답은 30ms. 느린 기계에서도 규칙이 섞이지 않게 넉넉히 벌렸다.
+        // 1.3초 → 100ms(막히면 200ms), 0.9초(POST) → 300ms로 줄여 본다. 응답은 30ms. 느린 기계에서도 규칙이 섞이지 않게 넉넉히 벌렸다.
         GallogWork.startGapMillis = 100
-        GallogWork.slowStartGapMillis = 500
         GallogWork.gapMillis = 300
         GallogWork.blockMillis = 1
         suspend fun burst(get: Boolean): List<Sent> {
@@ -121,11 +101,10 @@ class GallogGateTest {
             assertFailsWith<GallogBlockedException> { GallogWork.send<Unit>(get = true, blank = { true }) {} }
             assertTrue(GallogWork.slowed)
             delay(5)
-            burst(get = true).zipWithNext().forEach { (a, b) -> assertTrue(b.start - a.start >= 499, "막힌 뒤엔 GET이 시작 뒤 느린 간격: ${b.start - a.start}ms") }
+            burst(get = true).zipWithNext().forEach { (a, b) -> assertTrue(b.start - a.start >= 199, "막힌 뒤엔 GET이 시작 뒤 느린 간격: ${b.start - a.start}ms") }
         } finally {
             GallogWork.resetForTest()
             GallogWork.startGapMillis = saved.first
-            GallogWork.slowStartGapMillis = savedSlow
             GallogWork.gapMillis = saved.second
             GallogWork.blockMillis = saved.third
         }
@@ -134,11 +113,9 @@ class GallogGateTest {
     @Test
     fun postsAreNeverRefusedOrCountedAsABlockOnlyGetsAre() = runBlocking {
         val saved = GallogWork.gapMillis to GallogWork.startGapMillis
-        val savedSlow = GallogWork.slowStartGapMillis
         GallogWork.resetForTest()
         GallogWork.gapMillis = 0
         GallogWork.startGapMillis = 0
-        GallogWork.slowStartGapMillis = 0
         try {
             // 삭제·방명록(POST)의 빈 응답은 몇 번이 와도 막힘이 아니다(예전 그대로 그 글만 제외).
             repeat(3) { GallogWork.send<Unit>(get = false, blank = { true }) {} }
@@ -162,17 +139,15 @@ class GallogGateTest {
             GallogWork.resetForTest()
             GallogWork.gapMillis = saved.first
             GallogWork.startGapMillis = saved.second
-            GallogWork.slowStartGapMillis = savedSlow
         }
     }
 
     @Test
     fun mixedPostsAndGetsAndTheBlockCheckKeepTheStartGap() = runBlocking {
-        val saved = Triple(GallogWork.startGapMillis, GallogWork.gapMillis, GallogWork.slowStartGapMillis)
+        val saved = GallogWork.startGapMillis to GallogWork.gapMillis
         GallogWork.resetForTest()
-        // 1.3초 → 200ms, 2초 → 400ms, 0.9초 → 100ms. 응답은 20ms라 "응답 뒤 100ms"만 지키면 시작 간격이 200ms보다 짧아진다.
+        // 1.3초 → 200ms(늦추면 400ms), 0.9초 → 100ms. 응답은 20ms라 "응답 뒤 100ms"만 지키면 시작 간격이 200ms보다 짧아진다.
         GallogWork.startGapMillis = 200
-        GallogWork.slowStartGapMillis = 400
         GallogWork.gapMillis = 100
         val starts = mutableListOf<Long>()
         suspend fun one(get: Boolean) = GallogWork.send<Unit>(get = get, blank = { false }) { synchronized(starts) { starts += now() }; delay(20) }
@@ -198,8 +173,62 @@ class GallogGateTest {
             GallogWork.resetForTest()
             GallogWork.startGapMillis = saved.first
             GallogWork.gapMillis = saved.second
-            GallogWork.slowStartGapMillis = saved.third
         }
+    }
+
+    /** 막힐 때마다 두 배(1.3 → 2.6 → 5.2 → 10.4초), 풀린 적 없는 같은 막힘은 다시 세지 않고, 마지막 막힘 하루 뒤 원래대로. 앱을 다시 켜도 남는다. */
+    @Test
+    fun everyNewBlockDoublesTheGapAndADayLaterItIsNormalAgain() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("gallog-slow").toFile()
+        val file = java.io.File(dir, "gallog_block.txt")
+        val saved = GallogWork.startGapMillis to GallogWork.clock
+        GallogWork.resetForTest()
+        try {
+            var now = 1_000_000_000L
+            GallogWork.clock = { now }
+            GallogWork.startGapMillis = 0
+            GallogWork.storeFile = file
+            fun gap(): Long { GallogWork.startGapMillis = 1_300; return GallogWork.currentGapMillis.also { GallogWork.startGapMillis = 0 } }
+            suspend fun block() { assertFailsWith<GallogBlockedException> { GallogWork.send<Unit>(get = true, blank = { true }) {} }; now += GallogWork.BLOCK_MILLIS }
+            suspend fun open() = GallogWork.send<Unit>(get = true, blank = { false }) {}
+            assertEquals(1_300, gap())
+            // 한 쪽만 빈 답(막힘 아님)은 이번 실행만 늦추고 막힌 횟수에 넣지 않는다.
+            assertFailsWith<java.io.IOException> { GallogWork.send<Unit>(get = true, blank = { true }, confirm = { false }) {} }
+            assertEquals(2_600, gap())
+            block(); assertEquals(2_600, gap())
+            block(); assertEquals(2_600, gap())
+            open(); block(); assertEquals(5_200, gap())
+            open(); block(); assertEquals(10_400, gap())
+            open(); block(); assertEquals(10_400, gap())
+            open()
+            GallogWork.resetForTest()
+            assertEquals(1_300, gap())
+            GallogWork.storeFile = file
+            assertEquals(10_400, gap())
+            now += 24 * 60 * 60_000L
+            assertEquals(1_300, gap())
+            block(); assertEquals(2_600, gap())
+            // 예전 판이 남긴 "slow"(시각 없음)는 읽은 때부터 하루.
+            GallogWork.resetForTest()
+            file.writeText("slow\n\n")
+            GallogWork.storeFile = file
+            assertEquals(2_600, gap())
+            assertEquals("slow 1 $now", file.readLines()[0])
+            now += 24 * 60 * 60_000L
+            assertEquals(1_300, gap())
+        } finally {
+            GallogWork.storeFile = null
+            GallogWork.startGapMillis = saved.first
+            GallogWork.clock = saved.second
+            GallogWork.resetForTest()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun guestbookGapStartsAtOneSecondAfterABlock() {
+        val gaps = (0..3).map { GallogSlow(it, 5).guestbookGap(10, GallogSlow.GUESTBOOK_GAP_MILLIS) }
+        assertEquals(listOf(0L, 1_000L, 2_000L, 4_000L), gaps)
     }
 
     @Test

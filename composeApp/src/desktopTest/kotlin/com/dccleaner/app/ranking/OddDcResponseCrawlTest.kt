@@ -12,7 +12,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.test.Test
@@ -78,7 +77,7 @@ class OddDcResponseCrawlTest {
 
     private fun collect(dc: FakeDc): Int = runBlocking {
         // 막힘에서 1분씩 쉬지 않게(쉬는 시간은 blockedListWaitsLongerAndShowsTheBlock이 따로 본다).
-        val crawler = GalleryRankingCrawler(dc.client, listBlockRetryMillis = 100)
+        val crawler = GalleryRankingCrawler(dc.client, ownPages = CommentListPace(gapMillis = 0, pauseMillis = 100))
         val today = kstToday()
         var posts = 0
         try {
@@ -97,16 +96,17 @@ class OddDcResponseCrawlTest {
         assertEquals(0, blanks)
     }
 
-    /** 막혔으면 더 긴 한도까지 기다리고 그동안 막힘을 알리며, 그만둔 뒤엔 알림이 꺼진다. */
+    /** 막혔으면 더 긴 한도까지 기다리고 그동안 막힘을 알린다. */
     @Test fun blockedListWaitsLongerAndShowsTheBlock(): Unit = runBlocking {
         val dc = rankingDc { page -> if (page == 2) FakeDc.ok("") else null }
-        val crawler = GalleryRankingCrawler(dc.client, listGiveUpMillis = 500, listBlockGiveUpMillis = 2_500, listBlockRetryMillis = 300)
+        val pages = CommentListPace(gapMillis = 0, pauseMillis = 300, giveUpMillis = 2_500)
+        val crawler = GalleryRankingCrawler(dc.client, listGiveUpMillis = 500, ownPages = pages)
         val today = kstToday()
         var seenBlocked = false
         val started = System.nanoTime()
         try {
             coroutineScope {
-                val watch = launch { while (true) { if (GalleryRankingCrawler.listBlockedMillis() != null) seenBlocked = true; delay(50) } }
+                val watch = launch { while (true) { if (pages.blockedMillis() != null) seenBlocked = true; delay(50) } }
                 assertFailsWith<GalleryRankingException> {
                     withTimeout(30_000) {
                         crawler.collectPosts(RankingGallery("g", GalleryKind.MAJOR, "테스트"), today.minusDays(3)..today, CommentTargets(), {}, {})
@@ -117,7 +117,6 @@ class OddDcResponseCrawlTest {
         } finally { FakeDc.close(dc) }
         assertTrue((System.nanoTime() - started) / 1_000_000 >= 2_500, "막혔는데 짧은 한도로 그만둠")
         assertTrue(seenBlocked, "막힌 동안 안내 신호가 없음")
-        assertEquals(null, GalleryRankingCrawler.listBlockedMillis())
     }
 
     /** 기간 시작에 닿으면 같이 보낸 뒷쪽이 막혀 있어도 기다리지 않고 끝낸다. */
@@ -134,7 +133,6 @@ class OddDcResponseCrawlTest {
         } finally { FakeDc.close(dc) }
         assertTrue(posts > 0)
         assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000, "막힌 뒷쪽을 기다림")
-        assertEquals(null, GalleryRankingCrawler.listBlockedMillis())
     }
 
     /** 글 목록을 계속 못 받으면 몇 초가 아니라 정한 시간만큼 기다린 뒤 그만둔다. */
@@ -259,6 +257,52 @@ class OddDcResponseCrawlTest {
             assertEquals("미국 주식 마이너 갤러리", gallery.name)
             assertFailsWith<GalleryRankingException> { GalleryRankingCrawler(FakeDc { FakeDc.Reply(404, "") }.client).resolve("nogallery") }
         } finally { FakeDc.close(dc) }
+    }
+
+    /** 막힌 동안(200·빈 본문) 시작하면 '주소를 확인해 주세요'가 아니라 풀릴 때까지 기다린다. 기다리지 않는 곳은 막혔다고 알린다. */
+    @Test fun blockedGalleryCheckIsNotAWrongAddress(): Unit = runBlocking {
+        var asked = 0
+        // 막힘 두 번 → 기다리는 중 서버 오류 한 번 → 풀림
+        val dc = FakeDc { asked++; if (asked <= 2) FakeDc.ok("") else if (asked == 3) FakeDc.Reply(520, "") else FakeDc.ok(listPage("테스트", listOf(Row(1, "a", "u", "", kstNow())))) }
+        val blockedDc = FakeDc { FakeDc.ok("") }
+        try {
+            // 정식 갤을 못 보고 마이너로 넘어가면 종류가 달라진다.
+            assertEquals(GalleryKind.MAJOR, GalleryRankingCrawler(dc.client, ownPages = CommentListPace(gapMillis = 0, pauseMillis = 50)).resolve("https://gall.dcinside.com/board/lists/?id=gg").kind)
+            val e = assertFailsWith<GalleryRankingException> { GalleryRankingCrawler(blockedDc.client, ownPages = CommentListPace(gapMillis = 0, giveUpMillis = 0)).resolve("nogallery") }
+            assertTrue(!e.badInput)
+            assertTrue("잠시" in e.message.orEmpty(), e.message)
+            val search = com.dccleaner.app.userposts.UserPostSearchCrawler(blockedDc.client)
+            assertFailsWith<com.dccleaner.app.userposts.UserPostSearchException> { withTimeout(5_000) { search.resolveGallery("nogallery") } }
+        } finally { FakeDc.close(dc); FakeDc.close(blockedDc) }
+    }
+
+    /** 글 목록과 댓글이 함께 막혔다 풀려도 글·댓글 수는 막히지 않았을 때와 같다. */
+    @Test fun listAndCommentsBlockedTogetherLoseNothing(): Unit = runBlocking {
+        suspend fun run(block: Boolean): Pair<Int, Int> {
+            val lists = java.util.concurrent.atomic.AtomicInteger(if (block) 3 else 0)
+            val pages = java.util.concurrent.atomic.AtomicInteger(if (block) 3 else 0)
+            val base = rankingDc { page -> if (page >= 2 && lists.getAndDecrement() > 0) FakeDc.ok("") else null }
+            val dc = FakeDc { request ->
+                if (request.url.encodedPath == "/board/comment/" && pages.getAndDecrement() > 0) FakeDc.ok("") else base.route(request)
+            }
+            val crawler = GalleryRankingCrawler(dc.client, CommentListPace(gapMillis = 0, pauseMillis = 50), ownPages = CommentListPace(gapMillis = 0, pauseMillis = 50))
+            val gallery = RankingGallery("g", GalleryKind.MAJOR, "테스트")
+            val posts = java.util.concurrent.atomic.AtomicInteger()
+            val comments = java.util.concurrent.atomic.AtomicInteger()
+            val targets = CommentTargets()
+            try {
+                withTimeout(30_000) {
+                    coroutineScope {
+                        launch { crawler.collectComments(gallery, targets, { _, _ -> comments.incrementAndGet() }, {}) }
+                        crawler.collectPosts(gallery, kstToday().minusDays(3)..kstToday(), targets, { posts.incrementAndGet() }, {})
+                    }
+                }
+            } finally { FakeDc.close(dc); FakeDc.close(base) }
+            assertEquals(0, targets.missedPages)
+            return posts.get() to comments.get()
+        }
+        assertEquals(250 to 3, run(block = false))
+        assertEquals(250 to 3, run(block = true))
     }
 
     @Test fun postsAreCollectedToTheEndWhenTheLastPageRedirects() {

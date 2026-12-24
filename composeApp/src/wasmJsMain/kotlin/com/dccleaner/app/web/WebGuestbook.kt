@@ -1,11 +1,14 @@
 package com.dccleaner.app.web
 
+import com.dccleaner.app.network.WebGallogGate
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dccleaner.app.network.WebCleaner
+import com.dccleaner.app.network.ListSiteBusyException
 import com.dccleaner.app.network.extractUserListText
+import com.dccleaner.app.network.isListSiteBusy
 import com.dccleaner.app.platform.currentTimeMillis
 import com.dccleaner.app.runtime.GuestbookExecutionRunner
 import com.dccleaner.app.runtime.StopTrace
@@ -20,7 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // 아이폰 사파리: 더보기 "방명록"(여러 사람에게 보내기). 앱 DesktopApp의 방명록 상태·보내기와 같은 순서·규칙.
-// 보내는 간격은 갤로그 문(WebGallogGate.post, 앱 GallogWork와 같은 간격)이 지킨다.
+// 갤로그 문(WebGallogGate.post)이 한 번에 하나씩 보낸다. 간격은 막힌 적 있을 때만 둔다(앱 GallogWork와 같음).
 
 /**
  * 이 계정으로 방명록을 보내는 데 성공한 식별코드(앱 GuestbookSentUserCache). 디시 페이지가 못 읽는 Userscripts 저장소에 둔다.
@@ -67,6 +70,7 @@ internal class WebGuestbook(
 ) {
     var userListText by mutableStateOf("")
     var messageText by mutableStateOf("")
+    var secret by mutableStateOf(false)
     var showConfirmDialog by mutableStateOf(false)
     var showProgressDialog by mutableStateOf(false)
     var isSending by mutableStateOf(false)
@@ -96,7 +100,7 @@ internal class WebGuestbook(
     fun stop() { stopRequested = true }
 
     /** 앱 DesktopApp onStartGuestbookSend와 같다. [currentId]가 보내는 사람과 달라지면(로그인이 풀림) 멈춘다. */
-    fun start(cleaner: WebCleaner, ids: List<String>, message: String, currentId: () -> String?) {
+    fun start(cleaner: WebCleaner, ids: List<String>, message: String, secret: Boolean, currentId: () -> String?) {
         showProgressDialog = true
         stopRequested = false
         scope.launch {
@@ -110,7 +114,8 @@ internal class WebGuestbook(
                 val result = GuestbookExecutionRunner.run(
                     userIds = ids,
                     message = message,
-                    send = cleaner::writeGuestbook,
+                    send = { id, text -> cleaner.writeGuestbook(id, text, secret) },
+                    checkOpen = { WebGallogGate.checkOpen() },
                     onResult = { userId, success ->
                         // 디시가 성공이라고 답한 사람만 바로 적는다(탭이 닫혀도 남게).
                         if (success && senderId.isNotBlank()) { unsaved += userId; flush() }
@@ -151,6 +156,7 @@ internal suspend fun fetchGuestbookUserList(
     require(scheme == "https" || scheme == "http") { "http 또는 https 링크만 사용할 수 있어요." }
     val reply = request(trimmed)
     if (reply.status == 0) error("유저 리스트를 불러오지 못했어요.")
+    if (isListSiteBusy(reply.status)) throw ListSiteBusyException(reply.status)
     if (reply.status !in 200..299) error("유저 리스트를 불러오지 못했어요. (${reply.status})")
     return extractUserListText(reply.text).takeIf { it.isNotBlank() } ?: error("링크에서 유저 ID를 찾지 못했어요.")
 }

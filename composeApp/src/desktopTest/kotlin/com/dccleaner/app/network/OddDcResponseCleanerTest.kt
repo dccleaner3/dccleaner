@@ -1,6 +1,5 @@
 package com.dccleaner.app.network
 
-import com.dccleaner.app.model.DeleteResult
 import com.dccleaner.app.model.GallListResult
 import com.dccleaner.app.model.PostListResult
 import kotlinx.coroutines.runBlocking
@@ -11,6 +10,7 @@ import java.net.HttpCookie
 import java.net.URI
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -82,12 +82,12 @@ class OddDcResponseCleanerTest {
         } finally { FakeDc.close(dc) }
     }
 
-    /** 댓글 자동 정리의 글 목록. 리다이렉트 스크립트·로그인 풀린 페이지는 "글 없음"이 아니라 "모름"(null)이어야 한다. */
+    /** 댓글 자동 정리의 글 목록. 로그인 풀린 페이지는 "글 없음"이 아니라 "모름"(null)이어야 한다. */
     @Test fun recentWrittenPostsOnOddPagesIsUnknown(): Unit = withGallog({
         add("posting", "22", "프로그래밍", "programming", 3)
     }) { cleaner, gallog, _ ->
         assertEquals(3, cleaner.getRecentWrittenPosts(1)?.size)
-        assertEquals(null, cleaner.getRecentWrittenPosts(2), "끝을 넘은 쪽(리다이렉트 스크립트)을 '글 0개'로 읽음")
+        assertEquals(emptyList(), cleaner.getRecentWrittenPosts(2), "끝을 넘은 뒤쪽은 못 받은 것이 아니라 글이 없는 것")
         gallog.loggedIn = false
         assertEquals(null, cleaner.getRecentWrittenPosts(1), "로그인 풀린 비공개 갤로그를 '글 0개'로 읽음")
     }
@@ -175,7 +175,7 @@ class OddDcResponseCleanerTest {
             assertTrue(pageReads <= 2, "한 쪽뿐인 방명록을 ${pageReads}번 읽음(없는 2~5쪽까지 매번 읽음): ${dc.requests}")
         } finally { FakeDc.close(dc) }
     }
-    /** 원글 글쓴이: 못 읽음(5xx·빈 응답)은 null, 읽었는데 글쓴이 코드가 빈 글(유동)은 빈 글자, 내 글은 내 코드. */
+    /** 원글 글쓴이: 못 읽음(5xx)은 null, 빈 응답만 이어지면 막힘, 읽었는데 글쓴이 코드가 빈 글(유동)은 빈 글자, 내 글은 내 코드. */
     @Test fun postWriterTellsAFailedRequestFromAnAnonymousPost(): Unit = runBlocking {
         var reply = FakeDc.Reply(500, "")
         val dc = FakeDc { reply }
@@ -185,7 +185,7 @@ class OddDcResponseCleanerTest {
         try {
             assertEquals(null, cleaner.getPostWriterUid(url))
             reply = FakeDc.ok("")
-            assertEquals(null, cleaner.getPostWriterUid(url))
+            assertFailsWith<BoardBlockedException> { cleaner.getPostWriterUid(url) }
             reply = FakeDc.ok("""<div class="gall_writer ub-writer" data-nick="ㅇㅇ" data-uid="" data-ip="1.2"></div>""")
             assertEquals("", cleaner.getPostWriterUid(url))
             reply = FakeDc.ok("""<div class="gall_writer ub-writer" data-uid="tester"></div>""")
@@ -201,5 +201,79 @@ class OddDcResponseCleanerTest {
         val queue = cleaner.exportCollectedPosts(posts)
         cleaner.importCollectedPosts(queue)
         assertEquals(listOf("프로그래밍", "프로그래밍"), posts.map(cleaner::getPostGalleryName))
+    }
+
+    /** 방명록 [pages](쪽 번호 → 응답)로 가동 기록을 남긴 뒤 (성공 여부, 쓴 글, 지운 번호). 새로 쓴 글은 1쪽 맨 위에 보인다. */
+    private fun recordRunLog(pages: (page: Int, written: String?) -> FakeDc.Reply): Triple<Boolean, List<String>, List<String>> = runBlocking {
+        val writes = mutableListOf<String>()
+        val deletes = mutableListOf<String>()
+        val dc = FakeDc { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/tester/guestbook" && request.method == "GET" -> pages(request.url.queryParameter("p")?.toInt() ?: 1, writes.lastOrNull())
+                path.endsWith("/guestbook_ajax/write") -> { writes += FakeDc.form(request, "memo").orEmpty(); FakeDc.ok("""{"result":"success"}""") }
+                path.endsWith("/guestbook_ajax/delete") -> { deletes += FakeDc.form(request, "headnum").orEmpty(); FakeDc.ok("""{"result":"success"}""") }
+                else -> FakeDc.Reply(404, "")
+            }
+        }
+        val cleaner = Cleaner()
+        FakeDc.attach(cleaner, dc, "tester")
+        val cookies = Cleaner::class.java.getDeclaredField("cookieManager").apply { isAccessible = true }.get(cleaner) as CookieManager
+        cookies.cookieStore.add(URI("https://gallog.dcinside.com/"), HttpCookie("ci_c", "fake").apply { domain = ".dcinside.com"; path = "/" })
+        try {
+            Triple(withTimeout(20_000) { cleaner.recordCleanerRunGuestbookLog(3, 4) }, writes, deletes)
+        } finally { FakeDc.close(dc) }
+    }
+
+    private fun guestbookPage(page: Int, pageCount: Int, vararg entries: Triple<String, String, String>) = FakeDc.ok(
+        """<html><body><ul id="gb_comments" class="cont_listbox">""" + entries.joinToString("") { (head, writer, memo) ->
+            """<li data-no="$head" data-headnum="$head"><ul class="user_data_list"><li><a href="/$writer">갤로그 가기</a></li></ul><p class="txt memo">${memo.replace("\n", "<br />")}</p></li>"""
+        } + """</ul><div class="bottom_paging_box iconpaging">""" +
+            (1..pageCount).joinToString("") { if (it == page) "<em>$it</em>" else """<a href="?p=$it">$it</a>""" } + "</div></body></html>")
+
+    /** 내 기록이 있을 수 있는 뒤쪽을 못 읽으면 "기록 없음"이 아니라 조회 실패다. 새로 쓰면 다음번에 진짜 누적 기록이 지워진다. */
+    @Test fun runLogIsNotRewrittenWhenALaterGuestbookPageCannotBeRead() {
+        for (broken in listOf(FakeDc.Reply(500, ""), FakeDc.ok(""), FakeDc.ok("<html><body>점검 중</body></html>"))) {
+            val (ok, writes, deletes) = recordRunLog { page, _ ->
+                if (page == 1) guestbookPage(1, 2, Triple("93009", "other", "안녕하세요")) else broken
+            }
+            assertFalse(ok)
+            assertEquals(emptyList(), writes, "2쪽을 못 읽었는데 새로 씀(${broken.code} '${broken.body}')")
+            assertEquals(emptyList(), deletes)
+        }
+    }
+
+    /** 예전 판이 이미 작은 기록을 따로 써 둔 경우: 지우기 전에 옛 누적을 새 글에 옮긴다. */
+    @Test fun runLogKeepsTheLargerOldTotalsWhenTwoRecordsExist() {
+        val small = Triple("93005", "tester", "[디시클리너 모바일 & PC 가동 내역]\n2026.11 - 글 1개, 댓글 2개\n\n총합 – 글 1개, 댓글 2개")
+        val real = Triple("93001", "tester", "[디시클리너 모바일 & PC 가동 내역]\n2025.03 - 글 500개, 댓글 7개\n2026.11 - 글 90개, 댓글 1개\n\n총합 – 글 590개, 댓글 8개")
+        val (ok, writes, deletes) = recordRunLog { page, written ->
+            if (page == 1) guestbookPage(1, 2, *listOfNotNull(written?.let { Triple("93010", "tester", it) }, small).toTypedArray())
+            else guestbookPage(2, 2, real)
+        }
+        assertTrue(ok)
+        assertTrue("2025.03 - 글 500개, 댓글 7개\n2026.11 - 글 90개, 댓글 2개" in writes.single(), writes.single())
+        assertEquals(listOf("93005", "93001"), deletes)
+    }
+
+    /** 1쪽이 200이어도 방명록 화면이 아니면(점검 안내 등) "기록 없음"이 아니라 조회 실패다. */
+    @Test fun runLogIsNotWrittenWhenTheFirstPageIsNotAGuestbook() {
+        val (ok, writes, deletes) = recordRunLog { _, _ -> FakeDc.ok("<html><body>점검 중</body></html>") }
+        assertFalse(ok)
+        assertEquals(emptyList(), writes)
+        assertEquals(emptyList(), deletes)
+    }
+
+    /** 실제 모양(2026-12-22 공개 방명록): 글이 없으면 #gb_comments가 아예 없고 .gallog_empty가 있다. 첫 기록은 그대로 써진다. */
+    @Test fun firstRunLogIsWrittenToAnEmptyGuestbook() {
+        val writeBox = """<div class="cmt_write_box gallog clear"></div>"""
+        for (empty in listOf("""$writeBox<div class="gallog_empty"> 방명록이 없습니다. </div>""", writeBox, """<div class="gallog_empty"> 방명록이 없습니다. </div>""")) {
+            val (ok, writes, deletes) = recordRunLog { _, written ->
+                if (written == null) FakeDc.ok("<html><body>$empty</body></html>") else guestbookPage(1, 1, Triple("1", "tester", written))
+            }
+            assertTrue(ok)
+            assertTrue("총합 – 글 3개, 댓글 4개" in writes.single(), writes.single())
+            assertEquals(emptyList(), deletes)
+        }
     }
 }

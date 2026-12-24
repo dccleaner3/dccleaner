@@ -58,7 +58,6 @@ kotlin {
             dependsOn(commonMain)
             dependencies {
                 implementation(libs.okhttp)
-                implementation(libs.okhttp.logging)
                 implementation(libs.okhttp.urlconnection)
                 implementation(libs.jsoup)
                 implementation(project(":re2j"))
@@ -129,6 +128,15 @@ val generateDesktopBuildConfig by tasks.registering {
             """.trimIndent()
         )
     }
+}
+
+// 시험이 개발자 컴퓨터의 진짜 앱 설정(Preferences)·데이터 폴더를 읽거나 고치지 않게 한다.
+tasks.named<Test>("desktopTest") {
+    val home = layout.buildDirectory.dir("desktop-test-home").get().asFile
+    doFirst { home.mkdirs() }
+    systemProperty("user.home", home.path)
+    environment("APPDATA", home.path)
+    systemProperty("java.util.prefs.PreferencesFactory", "com.dccleaner.app.desktop.MemoryPreferencesFactory")
 }
 
 tasks.named("compileKotlinDesktop") {

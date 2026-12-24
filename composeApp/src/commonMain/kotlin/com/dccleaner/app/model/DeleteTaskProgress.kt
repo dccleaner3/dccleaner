@@ -168,16 +168,26 @@ data class DeleteTaskProgress(
     val failures: DeleteFailures = DeleteFailures(),
     /** 앞 단계에서 조건으로 남긴 수. 마지막 단계가 끝날 때 결과에 합친다. */
     val carriedKept: Int = 0,
+    /**
+     * 작업을 시작할 때 갤로그에 있던 가장 큰 번호(종류별). 갤로그 번호는 갤러리와 상관없이 쓴 순서대로 커져서,
+     * 이보다 크면 삭제를 시작한 뒤에 쓴 것이라 지우지 않는다. 그 종류가 없으면 아직 읽지 않은 것.
+     */
+    val newestAtStart: Map<String, Long> = emptyMap(),
     val totalDeleted: Int = 0,
     /** 지우지 않은 전부(조건으로 남김 + 못 지움). 못 지움을 나중에 지우면 여기서도 뺀다. */
     val totalSkipped: Int = 0,
-    val state: DeleteTaskState = DeleteTaskState.RUNNING,
-    val statusMessage: String = "",
-    val captchaRequired: Boolean = false
+    val state: DeleteTaskState = DeleteTaskState.RUNNING
 ) {
     /** 이 단계 개수. 못 지운 수는 이 단계 종류의 번호 수다(단계마다 종류가 다르다). */
     fun itemCounts(): DeleteItemCounts = DeleteItemCounts(totalDeleted, totalSkipped, failures.numbersOf(deleteType).size,
         earlierPhasesDeleted = carriedDeletedPosts + carriedDeletedComments)
+
+    /** 시작할 때 이 종류의 목록이 비어 있었다. 그런데 목록에 글이 보이면 기준을 모르는 것이라, 조용히 거르고 "완료"하지 않는다. */
+    val startedEmpty: Boolean get() = newestAtStart[deleteType] == 0L
+
+    /** 삭제를 시작한 뒤에 쓴 것인지. 기준을 아는데 번호를 못 읽으면 지우지 않는 쪽으로 본다. */
+    fun writtenAfterStart(postNo: String): Boolean =
+        newestAtStart[deleteType]?.let { newest -> (postNo.toLongOrNull() ?: Long.MAX_VALUE) > newest } ?: false
 
     fun normalizedForExecution(): DeleteTaskProgress {
         val effectiveRecommendFilter = recommendFilterEnabled || minRecommendToKeep >= 0

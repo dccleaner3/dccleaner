@@ -1,8 +1,6 @@
 package com.dccleaner.app.ui.cleaner
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,22 +10,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
@@ -37,6 +27,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -50,10 +41,33 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.luminance
 import com.dccleaner.app.model.UiColors
+import com.dccleaner.app.model.dccleanerUiColors
 import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.ui.theme.BusyIndicator
+import com.dccleaner.app.ui.theme.IconChip
+import com.dccleaner.app.ui.theme.PickMark
+import com.dccleaner.app.ui.theme.pickedBackground
+import com.dccleaner.app.ui.theme.tabularNums
 import com.dccleaner.app.ui.screen.SheetDoneBar
 import com.dccleaner.app.ui.screen.SheetHeader
 import com.dccleaner.app.ui.screen.SheetLayout
@@ -66,8 +80,8 @@ internal fun deleteTypeLabel(type: String) = if (type == "posting") "게시글" 
 data class DeleteTargetSummary(val selectedCount: Int, val totalCount: Int, val conditions: List<String>)
 
 /**
- * 무엇을 지울지: 게시글·댓글 두 줄. 줄을 누르면 켜고 끄고, 켠 줄의 [설정 ›]을 누르면 그 종류의 갤러리·조건 시트가 열린다.
- * 둘 다 고르면 아래에 어떻게 지우는지 한 줄이 생긴다. 처음에는 아무것도 안 골라져 있다.
+ * 무엇을 지울지: 게시글·댓글 두 타일. 타일을 누르면 켜고 끄고, 켠 타일의 [설정]을 누르면 그 종류의 갤러리·조건 시트가 열린다.
+ * 둘 다 고르면 제목 옆에 어떻게 지우는지가 생긴다. 처음에는 아무것도 안 골라져 있다.
  */
 @Composable
 fun DeleteTargetCard(
@@ -79,156 +93,196 @@ fun DeleteTargetCard(
     commentFirst: Boolean,
     onSwapOrder: () -> Unit,
     modifier: Modifier = Modifier,
+    itemCountOf: (String) -> String? = { null },
     /** 초고속 삭제: 서버가 글·댓글을 동시에 지워 순서를 고를 일이 없다. */
     together: Boolean = false
 ) {
     val both = checked("posting") && checked("comment")
     val reload = LocalGalleryListReload.current
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = uiColors.card),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(Modifier.padding(vertical = 6.dp)) {
-            listOf("posting", "comment").forEachIndexed { index, type ->
-                if (index > 0) HorizontalDivider(Modifier.padding(start = 64.dp, end = 16.dp), color = uiColors.outline)
-                val summary = summaryOf(type)
-                TargetRow(
-                    uiColors = uiColors,
-                    label = deleteTypeLabel(type),
-                    checked = checked(type),
-                    summary = summary,
-                    onCheckedChange = { onCheckedChange(type, it) },
-                    onOpen = { onOpen(type) },
-                    // 글·댓글이 있는데 갤러리가 0개면 목록을 못 받은 것이다("지울 게 없어요"로 보이지 않게).
-                    reload = reload?.takeIf { summary.totalCount == 0 && (if (type == "posting") it.postCount else it.commentCount) > 0 }
-                )
-            }
-            if (both) {
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = uiColors.outline)
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = if (together) 12.dp else 4.dp, bottom = if (together) 12.dp else 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        when {
-                            together -> "게시글과 댓글을 함께 지워요"
-                            commentFirst -> "댓글부터 지워요"
-                            else -> "게시글부터 지워요"
-                        }.keepWords(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = uiColors.textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (!together) TextButton(onClick = onSwapOrder) {
-                        Icon(Icons.Filled.SwapVert, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("순서 바꾸기")
-                    }
-                }
+    val fontScale = LocalDensity.current.fontScale
+    Column(modifier.fillMaxWidth()) {
+    // 큰 글씨에서 한 줄에 안 들어가면 순서 글이 다음 줄로 간다.
+    // 순서 글이 생기거나 사라져도 아래가 밀리지 않게 높이를 잡아 둔다.
+    FlowRow(Modifier.fillMaxWidth().heightIn(min = 44.dp), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+        CleanerSectionLabel("무엇을 지울까요", Modifier.padding(vertical = 8.dp))
+        // 둘 다 고르면 어떻게 이어 지우는지를 제목 옆에 둔다. 누르면 순서가 바뀐다.
+        if (both && together) Text("함께 지워요", style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary, modifier = Modifier.padding(end = 4.dp))
+        else if (both) Row(
+            Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button, onClickLabel = "순서 바꾸기", onClick = onSwapOrder)
+                .heightIn(min = 44.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(if (commentFirst) "댓글부터 지워요" else "게시글부터 지워요", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.width(2.dp))
+            Icon(Icons.Filled.SwapVert, contentDescription = null, tint = uiColors.primary, modifier = Modifier.size(18.dp))
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 좁은 폰에서 글씨를 크게 쓰면 두 칸에 숫자·조건이 안 들어가 위아래로 쌓는다.
+        val sideBySide = maxWidth / fontScale >= 240.dp
+        @Composable
+        fun tile(type: String, tileModifier: Modifier) {
+            val summary = summaryOf(type)
+            TargetTile(
+                uiColors = uiColors,
+                type = type,
+                itemCount = itemCountOf(type),
+                checked = checked(type),
+                summary = summary,
+                onCheckedChange = { onCheckedChange(type, it) },
+                onOpen = { onOpen(type) },
+                // 글·댓글이 있거나 몇 개인지 모르는데 갤러리가 0개면 목록을 못 받은 것이다("지울 게 없어요"로 보이지 않게).
+                reload = reload?.takeIf { summary.totalCount == 0 && (itemCountOf(type)?.first()?.isDigit() == false ||
+                    (if (type == "posting") it.postCount else it.commentCount) > 0) },
+                loading = reload?.loading == true,
+                modifier = tileModifier
+            )
+        }
+        Column {
+            if (sideBySide) Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                tile("posting", Modifier.weight(1f).fillMaxHeight())
+                tile("comment", Modifier.weight(1f).fillMaxHeight())
+            } else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                tile("posting", Modifier.fillMaxWidth())
+                tile("comment", Modifier.fillMaxWidth())
             }
         }
     }
+    }
 }
 
+/** 종류 하나. 타일을 누르면 켜고 끄고, 켠 타일의 [설정]만 따로 눌러 갤러리·조건을 연다. */
 @Composable
-private fun TargetRow(
+private fun TargetTile(
     uiColors: UiColors,
-    label: String,
+    type: String,
+    itemCount: String?,
     checked: Boolean,
     summary: DeleteTargetSummary,
     onCheckedChange: (Boolean) -> Unit,
     onOpen: () -> Unit,
     /** 갤러리 목록을 못 받았을 때만 넘긴다. */
-    reload: GalleryListReload? = null
+    reload: GalleryListReload?,
+    /** 내 정보·갤러리 목록을 받는 중. 아직 모르는 것을 없다고 말하지 않는다. */
+    loading: Boolean,
+    modifier: Modifier
 ) {
+    val label = deleteTypeLabel(type)
     // 지울 갤러리가 하나도 없는 종류는 고를 수 없다(골라도 시작할 때 막힌다). 이미 골라 둔 건 끌 수 있게 둔다.
     val available = summary.totalCount > 0 || checked
     val listFailed = reload != null
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).alpha(if (available || listFailed) 1f else 0.5f),
-        verticalAlignment = Alignment.CenterVertically
+    val shape = MaterialTheme.shapes.large
+    Column(
+        modifier.alpha(if (available || listFailed) 1f else 0.5f)
+            .clip(shape)
+            .background(pickedBackground(uiColors, checked))
+            .border(1.5.dp, if (checked) uiColors.primary else Color.Transparent, shape)
+            .toggleable(value = checked, enabled = available, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = if (checked || listFailed) 4.dp else 14.dp)
     ) {
-        // 왼쪽(체크·이름·요약)은 누를 때마다 켜고 끄기만 한다. 설정은 오른쪽 버튼으로 따로 연다.
-        Row(
-            Modifier
-                .weight(1f)
-                .toggleable(value = checked, enabled = available, role = Role.Checkbox, onValueChange = onCheckedChange)
-                .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Checkbox(
-                checked = checked,
-                onCheckedChange = null,
-                enabled = available,
-                colors = CheckboxDefaults.colors(checkedColor = uiColors.primary),
-                modifier = Modifier.padding(12.dp)
-            )
-            Column(Modifier.padding(start = 4.dp)) {
-                Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                // 켰는데 갤러리를 하나도 안 골랐으면 시작할 때 막히니 그 자리에서 주황으로 알린다.
-                val noGallery = checked && !listFailed && summary.totalCount > 0 && summary.selectedCount == 0
-                // 끈 줄은 빈 체크 상자가 말하므로 아래 줄을 두지 않는다.
-                when {
-                    listFailed && reload.loading -> "갤러리 목록을 다시 불러오고 있어요".keepWords()
-                    listFailed -> "목록을 못 불러왔어요"
-                    noGallery -> "갤러리를 골라 주세요"
-                    checked -> summaryText(summary)
-                    !available -> "지울 ${label}이 없어요"
-                    else -> null
-                }?.let { Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (noGallery) uiColors.warningText else uiColors.textSecondary,
-                    // 큰 글씨에서도 조건이 잘리지 않게 두 줄까지 보여 준다.
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                ) }
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconChip(if (type == "posting") Icons.AutoMirrored.Filled.Article else Icons.AutoMirrored.Filled.Chat, uiColors.primary)
+            Spacer(Modifier.width(8.dp))
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            PickMark(uiColors, checked, multiple = true)
         }
-        // 켠 종류만 설정할 수 있다. 구분선으로 켜고 끄는 영역과 떼어 잘못 누르지 않게 한다.
-        // 목록을 못 받았으면 고를 갤러리가 없으니 그 자리에 다시 불러오기를 둔다.
-        // 불러오는 동안은 회색 버튼 대신 작은 진행 표시를 둔다(왼쪽 줄이 무엇을 하는지 말한다).
-        if (listFailed && reload.loading) {
-            BusyIndicator(Modifier.padding(horizontal = 16.dp).size(20.dp), color = uiColors.primary, strokeWidth = 2.dp)
-        } else if (listFailed) {
-            TextButton(
-                onClick = reload.reload,
-                modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 4.dp)
+        Spacer(Modifier.height(8.dp))
+        val countLoading = loading && itemCount?.first()?.isDigit() != true
+        // 조건이 있으면 계정 전체 수를 크게 두지 않는다(그만큼 다 지우는 것으로 읽힌다). 작성순(최근부터)은 거르는 조건이 아니다.
+        val filtered = checked && !listFailed && !countLoading && itemCount?.first()?.isDigit() == true && summary.conditions.any { isFilter(it) }
+        (if (countLoading) "불러오는 중" else itemCount)?.let {
+            if (filtered) Text("전체 ${it}개 중", style = MaterialTheme.typography.bodySmall.tabularNums, color = uiColors.textSecondary, maxLines = 1)
+            BasicText(when {
+                    filtered -> "조건에 맞는 ${if (type == "posting") "글" else "댓글"}만"
+                    it.first().isDigit() -> "${it}개"
+                    else -> it
+                },
+                style = MaterialTheme.typography.headlineSmall.tabularNums.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface),
+                maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = if (filtered) 18.sp else 24.sp))
+        }
+        // 켰는데 갤러리를 하나도 안 골랐으면 시작할 때 막히니 그 자리에서 주황으로 알린다.
+        val noGallery = checked && !listFailed && summary.totalCount > 0 && summary.selectedCount == 0
+        when {
+            countLoading && summary.totalCount == 0 -> null
+            listFailed && loading -> "갤러리 목록을 불러오고 있어요".keepWords()
+            listFailed -> "목록을 못 불러왔어요".keepWords()
+            noGallery -> "갤러리를 골라 주세요".keepWords()
+            checked -> galleriesText(summary)
+            !available -> "지울 ${label}이 없어요".keepWords()
+            else -> null
+        }?.let { Text(
+            it, Modifier.padding(top = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (noGallery) uiColors.warningText else uiColors.textSecondary,
+            maxLines = 2, overflow = TextOverflow.Ellipsis
+        ) }
+        // 조건이 걸려 있으면 전체를 다 지우는 게 아니라는 것을 진하게 알린다.
+        if (checked && !noGallery && !listFailed) Text(
+            tileConditionText(summary),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (summary.conditions.isEmpty()) null else FontWeight.SemiBold,
+            color = if (summary.conditions.isEmpty()) uiColors.textSecondary else uiColors.primary,
+            maxLines = 3, overflow = TextOverflow.Ellipsis
+        )
+        // 켠 종류만 설정할 수 있다. 목록을 못 받았으면 그 자리에 다시 불러오기를 둔다.
+        val action = when {
+            listFailed && reload.loading -> null
+            listFailed -> "다시 불러오기" to reload.reload
+            checked -> "설정" to onOpen
+            else -> null
+        }
+        if (listFailed && reload.loading) BusyIndicator(Modifier.padding(top = 12.dp).size(20.dp), color = uiColors.primary, strokeWidth = 2.dp)
+        action?.let { (text, onClick) ->
+            Spacer(Modifier.weight(1f))
+            Row(
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable(role = Role.Button, onClick = onClick)
+                    .semantics { contentDescription = if (listFailed) "$label $text" else "$label 설정 열기" }.heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("다시 불러오기")
-            }
-        } else if (checked) {
-            Box(Modifier.width(1.dp).height(32.dp).background(uiColors.outline))
-            TextButton(
-                onClick = onOpen,
-                modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 4.dp)
-                    .semantics { contentDescription = "$label 설정 열기" }
-            ) {
-                Text("설정")
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(text, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = uiColors.primary)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = uiColors.primary, modifier = Modifier.size(20.dp))
             }
         }
     }
 }
 
+/** 지울 범위를 좁히는 조건인지. 최근부터 지우기(순서)와 삭제 제한 말머리(범위를 넓힘)는 아니다. */
+private fun isFilter(line: String) = !line.endsWith("부터 지워요") && !line.startsWith("삭제 제한 말머리")
+
+/** 타일 안 조건 줄. 조건이 여럿이면 종류 이름만. */
+internal fun tileConditionText(summary: DeleteTargetSummary): String = when (summary.conditions.size) {
+    0 -> "조건 없음"
+    1 -> summary.conditions.single().keepWords()
+    // 이름이 잘리면 나머지가 몇 개인지 붙인다. 전체 개수는 시트의 "조건 N개에 모두 맞고"와 세는 법이 달라 쓰지 않는다.
+    else -> shownConditionNames(summary.conditions).let { (names, rest) ->
+        val shown = names.joinToString("·")
+        if (rest > 0) "$shown 외\u00A0${rest}개" else "$shown 조건"
+    }.keepWords()
+}
+
+private fun galleriesText(summary: DeleteTargetSummary): String = when {
+    summary.totalCount == 0 -> "갤러리 없음"
+    summary.selectedCount == summary.totalCount -> "갤러리 전체 ${summary.totalCount}개"
+    else -> "갤러리 ${summary.selectedCount}개"
+}
+
 internal fun summaryText(summary: DeleteTargetSummary): String {
-    val galleries = when {
-        summary.totalCount == 0 -> "갤러리 없음"
-        summary.selectedCount == summary.totalCount -> "갤러리 전체 ${summary.totalCount}개"
-        else -> "갤러리 ${summary.selectedCount}개"
-    }
     // 조건 문장이 "~만 지워요"로 끝나 "외 N개"를 붙이면 지울 것이 더 있다는 뜻으로 읽힌다. 여럿이면 개수와 종류 이름만.
     val conditions = when (summary.conditions.size) {
         0 -> "조건 없음"
         1 -> summary.conditions.single()
-        else -> "조건 ${summary.conditions.size}개 · ${conditionNames(summary.conditions)}"
+        // 설정 시트의 "조건 N개"와 같게 거르는 조건만 센다.
+        else -> summary.conditions.count(::isFilter).let { if (it > 0) "조건 ${it}개 · " else "" } + conditionNames(summary.conditions)
     }
-    return "$galleries · $conditions".keepWords()
+    return "${galleriesText(summary)} · $conditions".keepWords()
 }
 
 /** 여러 조건을 종류 이름만 이어 쓴다("추천 수·작성일"). 길면 앞의 몇 개만 두고 "…". */
-internal fun conditionNames(lines: List<String>, maxLength: Int = 10): String {
+internal fun conditionNames(lines: List<String>, maxLength: Int = 10): String =
+    shownConditionNames(lines, maxLength).let { (names, rest) -> names.joinToString("·") + if (rest > 0) "…" else "" }
+
+/** [maxLength]자에 들어가는 이름들과 못 보인 이름 수. 이름 안에도 "·"가 있어("내 글·디시콘 댓글") 합친 글로는 셀 수 없다. */
+private fun shownConditionNames(lines: List<String>, maxLength: Int = 10): Pair<List<String>, Int> {
     val names = lines.map(::conditionName).distinct()
     val shown = mutableListOf<String>()
     for (name in names) {
@@ -236,7 +290,7 @@ internal fun conditionNames(lines: List<String>, maxLength: Int = 10): String {
         shown += name
     }
     // 이름 안의 띄어쓰기는 줄바꿈 없는 공백으로("내 글 댓글"이 중간에서 갈라지지 않게).
-    return shown.joinToString("·") { it.replace(' ', '\u00A0') } + if (shown.size < names.size) "…" else ""
+    return shown.map { it.replace(' ', '\u00A0') } to names.size - shown.size
 }
 
 /** [com.dccleaner.app.model.conditionLines]의 한 문장을 종류 이름으로. 모르는 문장은 첫 낱말. */
@@ -269,24 +323,43 @@ fun DeleteTargetSheet(
     onResetConditions: (() -> (() -> Unit))? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden })
+    // 흰 카드가 떠 보이게 시트 바탕은 화면 바탕색으로 둔다.
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, sheetGesturesEnabled = false, dragHandle = SheetTopSpacer, containerColor = uiColors.background) {
+        DeleteTargetSheetContent(uiColors, type, onDismiss, galleries, conditions, onResetConditions)
+    }
+}
+
+/** [DeleteTargetSheet]의 내용. 시트 없이 화면 점검(캡처)에도 쓴다. */
+@Composable
+internal fun DeleteTargetSheetContent(
+    uiColors: UiColors,
+    type: String,
+    onDismiss: () -> Unit,
+    galleries: @Composable () -> Unit,
+    conditions: @Composable () -> Unit,
+    onResetConditions: (() -> (() -> Unit))?
+) {
     // 조건을 빼면 지울 범위가 넓어지므로 몇 초 동안 되돌릴 수 있게 한다. 시트가 닫히면 함께 사라진다.
     val undoHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val conditionUndo = remember { ConditionUndo(undoHost, scope) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, sheetGesturesEnabled = false, dragHandle = SheetTopSpacer) {
-        SheetLayout(
-            fixedTop = { SheetHeader("${deleteTypeLabel(type)} 삭제 설정", subtitle = null, onClose = onDismiss) },
-            bottomBar = {
-                SnackbarHost(undoHost, Modifier.padding(horizontal = 8.dp)) { Snackbar(it, actionColor = MaterialTheme.colorScheme.inversePrimary) }
-                SheetDoneBar(uiColors, onDone = onDismiss)
-            }
-        ) {
-            SheetSectionTitle("갤러리")
-            galleries()
-            SheetSectionTitle("조건", trailing = onResetConditions?.let { "초기화" },
-                onTrailingClick = { onResetConditions?.invoke()?.let { undo -> conditionUndo.offer("조건을 모두 뺐어요", null, undo) } }, uiColors = uiColors)
-            CompositionLocalProvider(LocalConditionUndo provides conditionUndo) { conditions() }
+    val nothingPicked = remember { mutableStateOf<String?>(null) }
+    SheetLayout(
+        fixedTop = { SheetHeader("${deleteTypeLabel(type)} 삭제 설정", subtitle = null, onClose = onDismiss) },
+        bottomBar = {
+            SnackbarHost(undoHost, Modifier.padding(horizontal = 8.dp)) { 
+                // 스낵바는 화면과 밝기가 반대라 되돌리기 글자도 반대쪽 테마의 파랑을 쓴다.
+                Snackbar(it, shape = MaterialTheme.shapes.small, actionColor = dccleanerUiColors(darkTheme = uiColors.card.luminance() > 0.5f).primary)
+             }
+            SheetDoneBar(uiColors, onDone = onDismiss)
         }
+    ) {
+        // 갤러리는 제목 바로 아래 첫 카드라 구역 제목 없이 카드 안에 이름을 쓴다.
+        Spacer(Modifier.height(4.dp))
+        CompositionLocalProvider(LocalNothingPicked provides nothingPicked) { galleries() }
+        SheetSectionTitle("조건", trailing = onResetConditions?.let { "초기화" },
+            onTrailingClick = { onResetConditions?.invoke()?.let { undo -> conditionUndo.offer("조건을 모두 뺐어요", null, undo) } }, uiColors = uiColors)
+        CompositionLocalProvider(LocalConditionUndo provides conditionUndo, LocalNothingPicked provides nothingPicked) { conditions() }
     }
 }
 

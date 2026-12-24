@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.dialog
 
+import com.dccleaner.app.ui.theme.DialogButtons
 import androidx.compose.foundation.background
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -31,7 +32,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.RestrictedGallery
+import kotlin.time.TimeSource
 import com.dccleaner.app.model.UiColors
 
 /**
@@ -56,8 +57,18 @@ fun RestrictedPostDialog(
     running: Boolean,
     /** 이 갤러리 다음에 답을 기다리는 갤러리 수. "다시 묻지 않기"가 왜 필요한지 보여 준다. */
     waitingCount: Int = 0,
+    /** 끝난 작업의 말머리 글을 따로 지울 때 한 번에 지울 수 있는 1,000개가 찼다(초고속, 작업이 끝났을 때만 알린다). */
+    capped: Boolean = false,
+    /** 앞의 답을 보내는 중. 그동안 누른 것은 받지 않는다. */
+    answering: Boolean = false,
     onAnswer: (delete: Boolean, allGalleries: Boolean) -> Unit
 ) {
+    // 답하면 같은 창이 다음 갤러리로 바뀌고 버튼 자리는 그대로다. 두 번 누른 것이 읽지도 않은 갤러리의 답(삭제 = 차단)이 되지 않게
+    // 바뀐 직후의 누름은 버린다.
+    val shownAt = remember(gallery.key) { TimeSource.Monotonic.markNow() }
+    val answer = { delete: Boolean, all: Boolean ->
+        if (!answering && shownAt.elapsedNow().inWholeMilliseconds >= ANSWER_GUARD_MILLIS) onAnswer(delete, all)
+    }
     var dontAskAgain by remember(gallery.key) { mutableStateOf(false) }
     // 클릭 뒤 포커스 표시가 체크 상태처럼 보이지 않게, 누르는 동안만 배경을 진하게 하고
     // 포커스 테두리는 키보드로 왔을 때만 그린다(데스크톱은 마우스로 눌러도 입력 모드가 키보드로 남아 따로 기억한다).
@@ -88,8 +99,15 @@ fun RestrictedPostDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = uiColors.warningText
                 )
-                if (!running) Text(
-                    "작업은 끝났어요. 삭제하면 이 ${count}개만 따로 지워요.".keepWords(),
+                // 끝난 작업의 글만 따로 지울 때 1,000개 한도가 찼으면(초고속) 나머지가 말없이 남지 않게 알린다.
+                // 도는 중에 답하면 그 갤러리 글은 한도 없이 다 지워지므로 이때는 알리지 않는다.
+                val note = when {
+                    running -> null
+                    capped -> "1,000개까지만 지울 수 있어요. 나머지는 다시 시작할 때 물어봐요."
+                    else -> "작업은 끝났어요. 삭제하면 이 ${count}개만 따로 지워요."
+                }
+                if (note != null) Text(
+                    note.keepWords(),
                     style = MaterialTheme.typography.bodySmall,
                     color = uiColors.textSecondary
                 )
@@ -132,17 +150,15 @@ fun RestrictedPostDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onAnswer(true, dontAskAgain) }) {
-                Text(if (dontAskAgain) "모두 삭제" else "삭제", color = uiColors.danger)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { onAnswer(false, dontAskAgain) }) {
-                Text(if (dontAskAgain) "모두 건너뛰기" else "건너뛰기", fontWeight = FontWeight.SemiBold)
-            }
+            DialogButtons(if (dontAskAgain) "모두 삭제" else "삭제", { answer(true, dontAskAgain) },
+                if (dontAskAgain) "모두 건너뛰기" else "건너뛰기", { answer(false, dontAskAgain) }, danger = true,
+                longest = "모두 삭제모두 건너뛰기".length)
         }
     )
 }
+
+/** 질문이 바뀐 뒤 이 시간 안의 누름은 앞 질문을 두 번 누른 것으로 본다. */
+private const val ANSWER_GUARD_MILLIS = 700L
 
 /** 한국어 어절 중간에서 줄이 바뀌지 않게 글자 사이에 WORD JOINER를 넣는다(CSS keep-all과 같은 효과). */
 fun String.keepWords(): String = split(' ').joinToString(" ") { it.toList().joinToString("\u2060") }

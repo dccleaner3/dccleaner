@@ -36,7 +36,7 @@ class GalleryRankingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watch: Job? = null
     private var lastStartId = 0
-    /** 모으는 동안 폰이 잠들어 요청이 멈추지 않게 잡는다(리캡·삭제 서비스와 같은 PARTIAL). 끝·취소·실패·서비스가 내려갈 때 놓는다. */
+    /** 모으는 동안 폰이 잠들어 요청이 멈추지 않게 잡는다(삭제 서비스와 같은 PARTIAL). 끝·취소·실패·서비스가 내려갈 때 놓는다. */
     private var wakeLock: PowerManager.WakeLock? = null
     /** 지금 잡은 웨이크락이 저절로 풀리는 때(elapsedRealtime). */
     private var wakeUntil = 0L
@@ -45,17 +45,15 @@ class GalleryRankingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val manager = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "갤창랭킹", NotificationManager.IMPORTANCE_LOW)
-                    .apply { description = "갤창랭킹을 만드는 동안 보이는 진행 알림" }
-            )
-            // 결과는 삭제 완료와 같은 무게(소리·헤드업)로 완료 채널에 보낸다. 채널은 앱(app 모듈 DcCleanerNotifier)이 이름·설명을 정해 만든다.
-            // 앱을 켠 뒤 서비스가 한 번도 안 떠 아직 없을 때만 같은 이름으로 만든다(있으면 사용자가 바꾼 설정을 건드리지 않는다).
-            if (manager.getNotificationChannel(RESULT_CHANNEL) == null) manager.createNotificationChannel(
-                NotificationChannel(RESULT_CHANNEL, "작업 완료 알림", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) }
-            )
-        }
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, "갤창랭킹", NotificationManager.IMPORTANCE_LOW)
+                .apply { description = "갤창랭킹을 만드는 동안 보이는 진행 알림" }
+        )
+        // 결과는 삭제 완료와 같은 무게(소리·헤드업)로 완료 채널에 보낸다. 채널은 앱(app 모듈 DcCleanerNotifier)이 이름·설명을 정해 만든다.
+        // 앱을 켠 뒤 서비스가 한 번도 안 떠 아직 없을 때만 같은 이름으로 만든다(있으면 사용자가 바꾼 설정을 건드리지 않는다).
+        if (manager.getNotificationChannel(RESULT_CHANNEL) == null) manager.createNotificationChannel(
+            NotificationChannel(RESULT_CHANNEL, "작업 완료 알림", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) }
+        )
         lastStartId = startId
         // 연간은 몇 시간 걸려 dataSync(안드로이드 15+ 하루 6시간 한도) 대신 한도 없는 specialUse로 띄운다(삭제 서비스와 같음).
         // 시작이 막혀도 앱이 켜져 있는 동안은 계속 만든다.

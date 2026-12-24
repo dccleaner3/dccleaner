@@ -102,8 +102,6 @@ class DeleteResultFlowTest {
         override fun getPostAgeDays(postNo: String): Long? = 10
         override fun has2CaptchaKey() = false
         override fun restore2CaptchaKey(key: String) = Unit
-        override fun resetCaptchaState() = Unit
-        override fun getPostList(): List<String> = queue.toList()
     }
 
     private val root: File = Files.createTempDirectory("dccleaner-result-flow").toFile()
@@ -184,7 +182,7 @@ class DeleteResultFlowTest {
     @Test fun retryOfBothPhasesKeepsEachTypeAndNeverFallsThroughToGalleryDelete() = runBlocking {
         val fake = FakeDc(listOf(
             Item("1"), Item("2", outcomes = listOf(network)),
-            Item("c1", comment = true), Item("c2", comment = true, outcomes = listOf(network))
+            Item("101", comment = true), Item("102", comment = true, outcomes = listOf(network))
         ))
         val controller = controllerFor(fake)
         try {
@@ -197,7 +195,7 @@ class DeleteResultFlowTest {
             val listsBefore = fake.lists.size
             controller.startTask(assertNotNull(first.retryTask("")))
             awaitFinished(controller)
-            assertEquals(listOf("2" to "posting", "c2" to "comment"), fake.deletes.drop(deletesBefore))
+            assertEquals(listOf("2" to "posting", "102" to "comment"), fake.deletes.drop(deletesBefore))
             assertEquals(listsBefore, fake.lists.size)
             assertEquals(DeleteItemCounts(deleted = 2, skipped = 0, failed = 0), controller.runResult.value?.counts)
         } finally { controller.close() }
@@ -212,23 +210,6 @@ class DeleteResultFlowTest {
             assertTrue(emptyController.isCompleted.value)
             assertTrue(emptyFake.deletes.isEmpty() && emptyFake.lists.isEmpty(), "${emptyFake.deletes} ${emptyFake.lists}")
         } finally { emptyController.close() }
-    }
-
-    @Test fun resumingWithoutSolvingCaptchaAsksAgainInsteadOfDroppingThePost() = runBlocking {
-        val captcha = DeleteResult.Error("captcha required")
-        val fake = FakeDc(listOf(Item("1", outcomes = listOf(captcha, captcha)), Item("2")))
-        val controller = controllerFor(fake)
-        try {
-            controller.startPosting(minRecommend = -1)
-            withTimeout(10_000) { while (!controller.showCaptchaDialog.value) delay(5) }
-            controller.resolveCaptcha() // 풀지 않고 재개
-            withTimeout(10_000) { while (!controller.showCaptchaDialog.value) delay(5) }
-            assertEquals(listOf("1", "1"), fake.deletes.map { it.first }, "캡챠 창을 다시 띄우기 전에 다음 글로 넘어감")
-            controller.resolveCaptcha()
-            awaitFinished(controller)
-            assertTrue(controller.isCompleted.value)
-            assertEquals(DeleteItemCounts(deleted = 2, skipped = 0, failed = 0), controller.runResult.value?.counts)
-        } finally { controller.close() }
     }
 
     @Test fun savedRestrictedJobKeepsTheEarlierRunsFailuresForRetry() = runBlocking {
@@ -486,8 +467,8 @@ class DeleteResultFlowTest {
         KeptPosts.storeFile = File(root, "kept_posts.tsv")
         val items = listOf(
             Item("1", details = PostDetails(10, 0, 0)),
-            Item("c1", comment = true, writer = "someone"),
-            Item("c2", comment = true, writer = "tester")
+            Item("101", comment = true, writer = "someone"),
+            Item("102", comment = true, writer = "tester")
         )
         suspend fun run(fake: FakeDc, posting: Boolean, minRecommend: Int = 5) {
             val controller = controllerFor(fake)
@@ -520,17 +501,17 @@ class DeleteResultFlowTest {
         // 댓글: 남의 글에 단 댓글은 남기고 그 글을 기억한다. 내 글에 단 댓글은 지운다.
         val comments = FakeDc(items)
         run(comments, posting = false)
-        assertEquals(listOf("c1", "c2"), comments.writerFetches)
-        assertEquals(listOf("c2" to "comment"), comments.deletes)
-        val commentsAgain = FakeDc(items.filter { it.no != "c2" })
+        assertEquals(listOf("101", "102"), comments.writerFetches)
+        assertEquals(listOf("102" to "comment"), comments.deletes)
+        val commentsAgain = FakeDc(items.filter { it.no != "102" })
         run(commentsAgain, posting = false)
         assertEquals(emptyList(), commentsAgain.writerFetches)
 
         // 초기화: 그 종류 기억만 지운다.
         KeptPosts.forget("tester", "comment")
-        val afterReset = FakeDc(items.filter { it.no != "c2" })
+        val afterReset = FakeDc(items.filter { it.no != "102" })
         run(afterReset, posting = false)
-        assertEquals(listOf("c1"), afterReset.writerFetches)
+        assertEquals(listOf("101"), afterReset.writerFetches)
     }
 
     @Test fun memoryDecisionNeverDeletesAndOnlySkipsWhenAStoredValueMeetsTheThreshold() {

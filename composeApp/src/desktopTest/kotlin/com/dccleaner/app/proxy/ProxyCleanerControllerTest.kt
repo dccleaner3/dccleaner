@@ -33,9 +33,12 @@ class ProxyCleanerControllerTest {
         var ledger = emptyList<CreditLedgerEntry>()
         var job: ProxyJob? = null
         var jobReadFails = false
+        /** 작업 읽기가 응답을 기다리는 사이 할 일. */
+        var duringJobRead: () -> Unit = {}
         var balanceReadFails = false
         var startRequests = 0
         var startFailure: String? = null
+        var startException: Exception? = null
         val seenIds = mutableSetOf<String>()
         var pending: CreditPurchase? = null
         var pendingReadFails = false
@@ -76,14 +79,16 @@ class ProxyCleanerControllerTest {
         }
         override suspend fun latestJob(accountId: String?): ProxyJob? {
             if (jobReadFails) throw IOException("test job read failure")
-            return job
+            return job.also { duringJobRead() }
         }
         override suspend fun startJob(deleteType: String, config: ProxyJobConfig, userId: String, password: String): String {
             startRequests++
+            startException?.let { throw it }
             startFailure?.let { throw ProxyCleanerException(it) }
             return "j"
         }
-        override suspend fun cancelJob(jobId: String) = Unit
+        var cancelFailure: String? = null
+        override suspend fun cancelJob(jobId: String) { cancelFailure?.let { throw ProxyCleanerException(it) } }
         override suspend fun answerRestricted(jobId: String, gallery: String, delete: Boolean) = Unit
         override fun logEvent(name: String, props: Map<String, String>) = Unit
         val steps = mutableListOf<FunnelStep>()
@@ -658,6 +663,28 @@ class ProxyCleanerControllerTest {
     }
 
     @Test
+    fun aJobReadForTheOldAccountIsNotTakenAsTheNewAccounts(): Unit = runBlocking {
+        val backend = FakeBackend()
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.accountId = "a"
+        backend.job = ProxyJob(
+            id = "j", status = "running", deleteType = "posting", reservedCount = 100L, consumedCount = null,
+            deletedCount = 0, skippedCount = 0, progress = 0f, galleriesDone = 0, galleriesTotal = 0, currentGallery = "",
+            speedPerHour = 0, recentSpeedPerHour = 0, etaSeconds = 0L, statusMessage = "", logTail = emptyList(),
+            cancelRequested = false, error = null
+        )
+        controller.refresh()
+        assertTrue(controller.hasActiveJob)
+        // a의 작업을 읽는 사이 b로 바꿨다.
+        backend.duringJobRead = { controller.accountId = "b" }
+        controller.refresh()
+        assertFalse(controller.jobForCurrentAccount, "a의 작업이 b의 것으로 붙지 않는다")
+        controller.accountId = "a"
+        controller.cancel()
+        assertFalse(controller.jobForCurrentAccount)
+    }
+
+    @Test
     fun jobStateIsOnlyForTheCurrentAccountAndSettlementBlocksAStart(): Unit = runBlocking {
         val config = ProxyJobConfig(
             emptyList(), false, false, false, 1, false, 1, false, 1,
@@ -826,6 +853,67 @@ class ProxyCleanerControllerTest {
         other.refresh()
         assertTrue(other.start("posting", config, "user", "password") != null)
         assertEquals(null, other.job)
+    }
+
+    @Test
+    fun aServerErrorAfterTheJobWasAcceptedShowsThatJobInsteadOfStartingTwice(): Unit = runBlocking {
+        val config = ProxyJobConfig(
+            listOf("g"), false, false, false, 1, false, 1, false, 1,
+            false, "", false, "", false, false, false, 5, emptyList(), false
+        )
+        val accepted = ProxyJob("server-job", "queued", "posting", 100L, null, 0, 0, 0f, 0, 0, "", 0, 0, 0L, "", emptyList(), false, null)
+        val failures = listOf(
+            ProxyCleanerException("http_502"), ProxyCleanerException("http_504"), ProxyCleanerException("invalid_server_response"),
+            // 게이트웨이가 message가 든 JSON으로 답하면 코드가 그 문장이 된다.
+            ProxyCleanerException("The upstream server is timing out"),
+            // 200인데 답 모양이 깨지면 JSON 읽기가 던진다.
+            IllegalArgumentException("Element class JsonObject is not a JsonPrimitive")
+        )
+        for (failure in failures) {
+            val backend = FakeBackend().apply { balance = 100L }
+            val controller = ProxyCleanerController(backend, NoStorage)
+            controller.refresh()
+            backend.startException = failure
+            backend.job = accepted
+            assertEquals(ProxyStartResult.Recovered, controller.submit("posting", config, "user", "password"), "$failure")
+            assertEquals("server-job", controller.job?.id)
+            assertTrue(controller.showProgress)
+            // 찾은 작업이 도는 동안 다시 눌러도 서버에 또 보내지 않는다.
+            assertTrue(controller.submit("posting", config, "user", "password") is ProxyStartResult.Failed)
+            assertEquals(1, backend.startRequests)
+
+            // 들어간 작업이 없거나 찾지 못하면 실패 그대로이고, 앱이 스스로 다시 보내지 않는다.
+            for (readFails in listOf(false, true)) {
+                val none = FakeBackend().apply { balance = 100L }
+                val other = ProxyCleanerController(none, NoStorage)
+                other.refresh()
+                none.startException = failure
+                none.jobReadFails = readFails
+                assertTrue(other.submit("posting", config, "user", "password") is ProxyStartResult.Failed)
+                assertEquals(null, other.job)
+                assertEquals(1, none.startRequests)
+            }
+        }
+    }
+
+    @Test
+    fun anAcceptedCancelIsNotReportedAsFailedWhenTheNextReadFails(): Unit = runBlocking {
+        val running = ProxyJob("j", "running", "posting", 100L, null, 0, 0, 0f, 0, 0, "", 0, 0, 0L, "", emptyList(), false, null)
+        val backend = FakeBackend().apply { job = running }
+        val controller = ProxyCleanerController(backend, NoStorage)
+        controller.refresh()
+        backend.jobReadFails = true
+        assertEquals(null, controller.cancel())
+        assertEquals("j", controller.job?.id)
+        assertFalse(controller.isCancelling)
+        // 다음 읽기까지 "삭제 중"으로 돌아가지 않고 "중단하는 중"으로 남는다.
+        assertTrue(controller.jobStopping)
+        assertEquals("running", controller.job?.status)
+        // 중단 요청 자체가 실패하면 그대로 알린다.
+        val refused = ProxyCleanerController(FakeBackend().apply { job = running; cancelFailure = "network" }, NoStorage)
+        refused.refresh()
+        assertTrue(refused.cancel() != null)
+        assertFalse(refused.jobStopping)
     }
 
     @Test

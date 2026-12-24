@@ -17,8 +17,6 @@ class LogVolumeFilter(
     @Synchronized
     fun filter(tag: String, message: String): List<Pair<String, String>> {
         val out = if (now() - windowStart >= intervalMillis) drain() else ArrayList(1)
-        // "삭제 성공" 바로 앞에 항상 찍히던 줄이라 요약도 남기지 않는다.
-        if (tag == "Cleaner" && message == "삭제 응답 파싱 성공") return out
         val label = routineLabel(tag, message)
         if (label == null) out += tag to message
         else counts.merge(tag to label, 1L, Long::plus)

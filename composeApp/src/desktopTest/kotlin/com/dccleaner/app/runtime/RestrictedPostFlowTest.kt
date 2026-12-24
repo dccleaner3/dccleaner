@@ -112,8 +112,6 @@ class RestrictedPostFlowTest {
         override fun getPostAgeDays(postNo: String): Long? = null
         override fun has2CaptchaKey() = false
         override fun restore2CaptchaKey(key: String) = Unit
-        override fun resetCaptchaState() = Unit
-        override fun getPostList(): List<String> = queue.toList()
         override suspend fun getPostDetails(postUrl: String): PostDetails? = null
         override suspend fun getPostWriterUid(postUrl: String): String? = null
     }

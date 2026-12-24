@@ -1,25 +1,12 @@
 package com.dccleaner.app.ui.screen
 
+import com.dccleaner.app.ui.theme.DialogButtons
+import com.dccleaner.app.ui.theme.SoftButton
 import com.dccleaner.app.remote.showsOn
-import com.dccleaner.app.ui.recap.MyRecapContent
-import com.dccleaner.app.ui.recap.keepMyRecapOnlyFor
-import com.dccleaner.app.ui.recap.myRecapBadge
-import com.dccleaner.app.ui.recap.myRecapVisible
-import com.dccleaner.app.ui.recap.myRecapWork
-import com.dccleaner.app.ui.recap.keptMyRecapCount
-import com.dccleaner.app.ui.recap.setMyRecapFastBusy
 import com.dccleaner.app.ui.proxy.FastReviewPrompt
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.foundation.focusGroup
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.material.icons.outlined.Lock
 import com.dccleaner.app.ui.card.DeleteRunningBand
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.alpha
 import com.dccleaner.app.model.AppUpdateState
 import com.dccleaner.app.ui.card.AppUpdateDialog
@@ -29,7 +16,6 @@ import com.dccleaner.app.ui.proxy.ChargeRequestDialog
 import com.dccleaner.app.ui.proxy.ChargeStage
 import com.dccleaner.app.ui.proxy.chargeKakaoClip
 import com.dccleaner.app.ui.proxy.applicationText
-import com.dccleaner.app.model.DeleteConditions
 import com.dccleaner.app.model.countsKnown
 import com.dccleaner.app.model.USER_STOPPED_REASON
 import com.dccleaner.app.model.DeleteItemCounts
@@ -58,7 +44,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Badge
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -67,32 +52,28 @@ import androidx.compose.material3.*
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.flow.MutableStateFlow
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -104,7 +85,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.dccleaner.app.model.RemoteBannerConfig
@@ -120,7 +100,10 @@ import com.dccleaner.app.ui.card.RemoteBannerCard
 import com.dccleaner.app.ui.card.StoppedDeleteNotice
 import com.dccleaner.app.ui.card.showsStoppedDeleteNotice
 import com.dccleaner.app.ui.card.TaskProgressDialog
-import com.dccleaner.app.ui.card.UserInfoCard
+import androidx.compose.foundation.layout.systemBars
+import com.dccleaner.app.ui.card.AccountChip
+import com.dccleaner.app.ui.card.GallogBlockedLine
+import com.dccleaner.app.ui.card.withCommas
 import com.dccleaner.app.ui.card.VersionInfoCard
 import com.dccleaner.app.ui.card.UpdateNotice
 import com.dccleaner.app.ui.card.ReloadAfterUpdateNotice
@@ -164,7 +147,6 @@ import com.dccleaner.app.ui.guestbook.GuestbookRecipientsInsertDialog
 import com.dccleaner.app.ui.guestbook.addGuestbookRecipients
 import com.dccleaner.app.platform.fetchRemoteBannerConfig
 import com.dccleaner.app.model.PRIVACY_POLICY_URL
-import com.dccleaner.app.model.ProxyCleanerPricing
 import com.dccleaner.app.model.ProxyJob
 import com.dccleaner.app.model.PROXY_CONCURRENT_COMMENTS_LEFT_DETAIL
 import com.dccleaner.app.model.PROXY_CONCURRENT_DETAIL
@@ -175,6 +157,7 @@ import com.dccleaner.app.ui.dialog.RestrictedPostDialog
 import com.dccleaner.app.model.proxyGalleryScope
 import com.dccleaner.app.model.ProxyGalleryHint
 import com.dccleaner.app.model.PROXY_TOO_MANY_GALLERIES_MESSAGE
+import com.dccleaner.app.model.DeleteTaskStartValidator
 import com.dccleaner.app.model.galleryHint
 import com.dccleaner.app.model.proxyBandText
 import com.dccleaner.app.model.shouldShowFinishedJob
@@ -224,14 +207,15 @@ import com.dccleaner.app.ui.proxy.KAKAO_HANDOFF_TOAST
 import com.dccleaner.app.ui.proxy.rememberSystemToast
 import com.dccleaner.app.model.fastBudgetCounts
 import com.dccleaner.app.ui.proxy.UltraButton
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
-import kotlin.math.roundToInt
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private const val REMOTE_BANNER_REFRESH_INTERVAL_MILLIS = 5 * 60 * 1_000L
 
@@ -242,6 +226,8 @@ data class DccleanerScreenState(
     val pw: String,
     val loginInfo: UserInfo?,
     val profileImage: androidx.compose.ui.graphics.ImageBitmap? = null,
+    /** 저장된 계정의 프로필 그림. null이면 사람 그림을 보인다. */
+    val savedAccountImage: @Composable (userId: String) -> androidx.compose.ui.graphics.ImageBitmap? = { null },
     val itemCounts: DeleteItemCounts = DeleteItemCounts(),
     /** 방금 끝난 일반 삭제의 결과(지움·조건으로 남김·못 지움). */
     val runResult: DeleteRunResult? = null,
@@ -349,6 +335,7 @@ data class DccleanerScreenState(
     val showDeleteAccountDialog: Boolean,
     val guestbookUserListText: String,
     val guestbookMessageText: String,
+    val guestbookSecret: Boolean = false,
     val guestbookShowConfirmDialog: Boolean,
     val showGuestbookProgressDialog: Boolean,
     val guestbookIsSending: Boolean,
@@ -432,9 +419,6 @@ class DccleanerScreenActions(
     val onMinPostAgeDaysToDeleteChange: (String) -> Unit,
     val onDateRecentOnlyChange: (Boolean) -> Unit,
     val onRecordGuestbookLogChange: (Boolean) -> Unit,
-    val onCaptchaSectionPosition: (Int) -> Unit,
-    val onDeleteOptionsSectionPosition: (Int) -> Unit,
-    val onFilterOptionsSectionPosition: (Int) -> Unit,
     /** 맞음 true, 틀림 false, 확인 못 함(연결 문제 등) null. */
     val onValidateTwocaptchaKey: suspend (String) -> Boolean?,
     /** "업데이트": 앱 안에서 받아 설치한다(플랫폼이 AppUpdateController.update를 부른다). */
@@ -466,6 +450,7 @@ class DccleanerScreenActions(
     val onDismissDeleteAccount: () -> Unit,
     val onGuestbookUserListTextChange: (String) -> Unit,
     val onGuestbookMessageTextChange: (String) -> Unit,
+    val onGuestbookSecretChange: (Boolean) -> Unit = {},
     val onGuestbookShowConfirmDialogChange: (Boolean) -> Unit,
     val onCloseGuestbookProgress: () -> Unit,
     /** 보내는 중에 닫은 진행 창을 다시 연다(더보기 > 방명록). */
@@ -480,7 +465,7 @@ class DccleanerScreenActions(
     val onFilterGuestbookCachedUsers: suspend (List<String>) -> GuestbookCacheFilterResult,
     val onClearGuestbookCachedUsers: suspend () -> Boolean,
     val onResolveGuestbookUserList: suspend (String) -> String,
-    val onStartGuestbookSend: (List<String>, String) -> Unit
+    val onStartGuestbookSend: (List<String>, String, Boolean) -> Unit
 )
 
 @Composable
@@ -495,7 +480,7 @@ fun DccleanerScreenContent(
     maxContentWidth: Dp = Dp.Unspecified,
     proxyCleaner: ProxyCleanerController? = null
 ) {
-    val tabScrollStates = List(RECAP_TAB + 1) { rememberScrollState() }
+    val tabScrollStates = List(USER_POSTS_TAB + 1) { rememberScrollState() }
     val scrollState = tabScrollStates[state.selectedTab]
     // 다른 탭에 있을 때 끝난 일반 삭제는 결과 창을 덮어 띄우지 않고(플랫폼 쪽), 클리너 탭 맨 위 "삭제 완료" 바로 알린다.
     // 결과 창을 열거나 새 삭제가 시작되면 사라진다.
@@ -521,42 +506,25 @@ fun DccleanerScreenContent(
     }
     // 갤창랭킹·반고닉 글 찾기는 탭을 떠났다 와도 결과의 보기 설정(순위 수·이미지/텍스트 등)과 입력이 남게 한다. 로그아웃하면 지운다.
     val subpageStateHolder = rememberSaveableStateHolder()
-    // 리캡은 직접 로그아웃할 때만 지운다(각 플랫폼의 로그아웃 처리). 로그인이 저절로 풀렸을 때는 남겨 두고,
-    // 다시 들어온 계정이 다를 때만 지운다(2026-12-09: 세션 만료에 다 만든 리캡이 사라지던 것).
-    // 아이디가 바뀔 때마다 본다(로그인 정보가 비지 않고 계정이 바뀌는 경우까지).
-    // 로그인했다가 풀린 순간(로그아웃·세션 만료)을 알려고 앞 아이디를 기억한다.
-    val lastUserId = remember { arrayOfNulls<String>(1) }
     LaunchedEffect(state.loginInfo?.userId) {
-        val wasLoggedIn = lastUserId[0] != null
-        lastUserId[0] = state.loginInfo?.userId
         if (state.loginInfo == null) {
-            // 리캡을 보다가 로그인이 풀리면 로그인 없이 만드는 입력 화면이 아니라 로그인 화면으로(자기 리캡은 다시 로그인하면 이어진다).
-            if (wasLoggedIn && state.selectedTab == RECAP_TAB) actions.onTabChange(0)
             subpageStateHolder.removeState(RANKING_TAB)
             subpageStateHolder.removeState(USER_POSTS_TAB)
-            subpageStateHolder.removeState(RECAP_TAB)
         } else {
-            state.loginInfo?.userId?.let(::keepMyRecapOnlyFor)
             // 로그인 화면의 펼친 입력 칸은 로그인 전 갤창랭킹·반고닉을 다녀와도 남기고, 로그인하면 버린다(다음 로그아웃은 처음 모습).
             subpageStateHolder.removeState(LOGIN_SCREEN_KEY)
         }
-    }
-    // 리캡 "로그인하고 만들기"로 로그인 화면에 왔으면 그 길로 로그인했을 때 리캡을 연다. 로그인 화면을 떠나면(뒤로·다른 타일) 지운다.
-    LaunchedEffect(state.loginInfo != null, state.selectedTab) {
-        val (keep, open) = recapLoginReturnStep(RecapLoginReturn.pending, state.loginInfo != null, state.selectedTab)
-        RecapLoginReturn.pending = keep
-        open?.let(actions.onTabChange)
     }
     val uriHandler = LocalUriHandler.current
     var remoteBanner by remember { mutableStateOf<RemoteBannerConfig?>(null) }
     var dismissedBannerId by remember { mutableStateOf<String?>(null) }
     // 마지막으로 보낸 방명록 명단(보낸 순서). 그만둔 뒤 보내지 않은 사람만 명단에 남길 때 쓴다.
     var lastGuestbookIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    // 마지막으로 보낼 때 고른 비밀글 여부. 다시 보내기·남은 사람 남기기는 스위치를 이 값으로 돌려놓는다. 화면이 다시 만들어져도 남긴다.
+    var lastGuestbookSecret by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var showTwoCaptchaSetup by remember { mutableStateOf(false) }
     // 로그아웃하면 멈추거나 지워지는 것. 있으면 로그아웃 전에 묻는 창을 띄운다.
     var logoutLossLines by remember { mutableStateOf<List<String>?>(null) }
-    /** 로그아웃 창의 이 기기에 남겨 둔 리캡 수. */
-    var logoutKeptRecaps by remember { mutableStateOf(0) }
     var showAppInfo by remember { mutableStateOf(false) }
     var proxyConsentVisible by remember { mutableStateOf(false) }
     var proxyPasswordVisible by remember { mutableStateOf(false) }
@@ -679,7 +647,7 @@ fun DccleanerScreenContent(
                 handingOff = true
                 val stopped = try { actions.onStopForProxyHandOff() } finally { handingOff = false }
                 if (!stopped) {
-                    proxyMessage = "초고속 삭제로\n바꾸지 못했어요" to "일반 삭제가 이미 끝나는 중이에요. 끝난 뒤 클리너에서 초고속 삭제를 시작해 주세요."
+                    proxyMessage = "초고속 삭제로\n바꾸지 못했어요" to "지금 삭제가 이미 끝나는 중이에요. 끝난 뒤 클리너에서 초고속 삭제를 시작해 주세요."
                     return@withContext
                 }
                 actions.onCloseDeleteProgress()
@@ -693,6 +661,8 @@ fun DccleanerScreenContent(
         }
     }
 
+    // 시작 창에서 시작을 누를 때의 지울 범위([startScope]).
+    var confirmedStartScope by remember { mutableStateOf<Map<String, Pair<Set<String>, Boolean>>?>(null) }
     fun launchProxyStart(password: String) {
         val controller = proxyCleaner ?: return
         restrictedProxyNumbers?.let { numbers ->
@@ -706,10 +676,14 @@ fun DccleanerScreenContent(
             return
         }
         // 서버는 빈 갤러리 목록을 '전체 갤러리'로 본다. 확인 창이 열린 사이 새로고침으로 선택이 비면 고른 것보다 많이 지우므로 막는다.
-        val types = if (state.deleteBoth) listOf("posting", "comment") else listOf(state.deleteType)
-        types.firstOrNull { state.valuesOf(it).selection.isEmpty() }?.let { type ->
+        state.unselectedType()?.let { type ->
             proxyMessage = "초고속 삭제를 시작하지 못했어요" to
                 if (state.deleteBoth) "${deleteTypeLabel(type)}을 지울 갤러리를 먼저 골라 주세요." else "삭제할 갤러리를 먼저 골라 주세요."
+            return
+        }
+        // 비밀번호·동의 창이 떠 있는 사이 목록이 새로 받아져 지울 범위가 달라졌으면, 확인하지 않은 것을 지우지 않게 시작 창을 다시 연다.
+        if (state.startScope() != confirmedStartScope) {
+            actions.onShowDeleteDialog()
             return
         }
         val config = state.toProxyJobConfig()
@@ -735,6 +709,7 @@ fun DccleanerScreenContent(
 
     fun beginProxyStart() {
         val controller = proxyCleaner ?: return
+        confirmedStartScope = state.startScope()
         // Closes the local confirmation dialog and cancels its session check.
         actions.onDismissStartDeletion()
         if (controller.hasConsent()) continueProxyStart() else proxyConsentVisible = true
@@ -825,13 +800,9 @@ fun DccleanerScreenContent(
     fun methodShown(deleting: Boolean): DeleteMethod =
         if (deleting) currentDeleteMethod(useProxy = false, hasTwoCaptchaKey = state.isTwoCaptchaConfigured, twoCaptchaOff = false)
         else currentDeleteMethod(useProxy = fastShown, hasTwoCaptchaKey, state.twoCaptchaOff)
-    // 이 계정의 초고속이 도는 동안 리캡은 기다린다(서버가 지우는 중인 글이 숫자에 섞이지 않게).
-    val fastBusyForRecap = fastRunning()
-    // 화면이 사라지면(안드로이드 앱 밀어 끔) 신호를 내려 줄 곳이 없으니 풀어 둔다. 다시 열면 지금 값으로 다시 건다.
-    DisposableEffect(fastBusyForRecap) {
-        setMyRecapFastBusy(fastBusyForRecap)
-        onDispose { setMyRecapFastBusy(false) }
-    }
+    // 초고속이 아니면 2Captcha로 지우는지. 삭제 중이면 엔진이 실제로 키를 쓰는지로 본다.
+    val localTwoCaptcha = DeleteMethod.TWO_CAPTCHA ==
+        if (state.isDeleting) methodShown(true) else currentDeleteMethod(useProxy = false, hasTwoCaptchaKey, state.twoCaptchaOff)
     // 초고속·2Captcha 금액과 충전 개수는 늘 계정 전체 글·댓글 수 기준(잔고는 충전 탭·금액 계산이 뺀다, 사용자 2026-11-26).
     // 넘기기로 연 시작 창이 떠 있는 동안은 멈추기 전 개수(넘기기 창·시작 창·충전 금액이 같은 수를 보인다).
     val accountCounts = handOffCounts ?: state.accountCountsNow().let { counts ->
@@ -839,18 +810,14 @@ fun DccleanerScreenContent(
         fastDeleted?.takeIf { it.login === state.loginInfo }?.let { fastBudgetCounts(counts.first, counts.second, it.unreflected) } ?: counts
     }
     // 로그아웃하면 세션이 지워져 돌던 삭제가 깨진다. 먼저 끝내거나 중단하게 한다.
-    // 그 밖에 멈추거나 지워지는 것(방명록·갤창랭킹·반고닉 글 찾기)이 있으면 한 번 묻는다. 더보기와 리캡(로그인 풀림)에서 쓴다.
+    // 그 밖에 멈추거나 지워지는 것(방명록·갤창랭킹·반고닉 글 찾기)이 있으면 한 번 묻는다.
     val requestLogout: () -> Unit = {
         if (state.deleteUiActive) {
             coroutineScope.launch { snackbarHostState.showSnackbar("삭제가 끝나거나 중단한 뒤 로그아웃할 수 있어요") }
         } else {
             val lines = workLossLines(guestbookSending = state.guestbookIsSending, ranking = galleryRankingWork(), userPosts = userPostSearchWork(),
-                recap = myRecapWork(),
                 guestbookDraft = state.guestbookUserListText.isNotBlank() || state.guestbookMessageText.isNotBlank())
-            // 이 기기에 남겨 둔 리캡은 로그아웃해도 남아서, 있으면 창에서 알린다(사용자 2026-12-16).
-            val kept = keptMyRecapCount()
-            if (lines.isEmpty() && kept == 0) actions.onLogoutClick() else { logoutLossLines = lines; logoutKeptRecaps = kept }
-
+            if (lines.isEmpty()) actions.onLogoutClick() else logoutLossLines = lines
         }
     }
     /** 삭제 중 초고속으로 바꿀 수 없는 이유([canOfferHandOff]가 false인 경우). */
@@ -960,9 +927,14 @@ fun DccleanerScreenContent(
     // 지금 단계가 조건 때문에 절반 속도인지(조건 카드의 "조건 때문에 절반"과 같은 규칙). 일반·2Captcha·초고속 예상 속도를 같이 절반으로 본다.
     // 지우는 중이 아니면 기준도 예상 속도라 절반이어도 배수가 같아 보지 않는다.
     val runningPhaseHalved = state.isDeleting && state.halvedType(state.progressDeleteType)
+    // 낮은 화면은 "어떻게 지울까요" 칸도 낮춰 삭제 중 화면이 스크롤 없이 다 보이고 클리너 탭 아래 줄이 잘리지 않게 한다(사용자 2026-11-23·11-25).
+    // 넉넉한 화면은 그림 있는 큰 칸이 낫다(가림 비교 2026-12-22). 큰 칸은 삭제 중 화면에 약 690dp, 캡챠 화면에 약 610dp가 든다.
+    // 안드로이드 창(Dialog) 안에서는 막대 높이가 0으로 읽혀 여기(메인 창)서 잰다.
+    val systemBars = WindowInsets.systemBars
+    val screenHeight = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height - systemBars.getTop(this) - systemBars.getBottom(this)).toDp() }
     /** [fastProgress]면 초고속 진행 화면(초고속 "사용 중", 다른 줄은 초고속을 멈출지 묻는다). */
     @Composable
-    fun MethodPicker(deleting: Boolean, fastProgress: Boolean = false) {
+    fun MethodPicker(deleting: Boolean, fastProgress: Boolean = false, captcha: Boolean = false) {
         val count = accountCounts.first.toLong() + accountCounts.second
         val current = if (fastProgress) DeleteMethod.FAST else methodShown(deleting)
         // 지우는 중이 아니면 기준은 같은 조건의 예상 속도. 초고속 진행 화면은 배수를 두지 않는다(지금 줄 ×1은 뜻이 없다).
@@ -972,13 +944,13 @@ fun DccleanerScreenContent(
         val resumeNote = resumeChargeNote(pendingCharge() != null, fastKakaoUrl() != null, fastBalanceChecked(), fastProgress || fastRunning())
         DeleteMethodPicker(
             uiColors = state.uiColors,
+            low = screenHeight < if (captcha) 620.dp else 700.dp,
             current = current,
             fastPrice = proxyCleaner?.let { fastPriceText(it.pricing, count, it.balance, fastBalanceChecked(), fastProgress || fastRunning(),
                 fastSettling, checkFailed = it.loadError != null && !it.isRefreshing, fastStopping = fastStopping) },
             fastSpeed = speeds[DeleteMethod.FAST],
             generalSpeed = speeds[DeleteMethod.GENERAL],
             twoCaptchaSpeed = speeds[DeleteMethod.TWO_CAPTCHA],
-            quietSelected = deleting || fastProgress,
             onPick = { pickMethod(it, deleting, fastProgress = fastProgress) },
             // 낼 수 있는 신청이 있으면 "충전 이어서 ›"(누르면 그 개수를 넣은 충전 시트), 아니면 "N개 부족".
             fastPriceNote = proxyCleaner?.let {
@@ -1049,19 +1021,24 @@ fun DccleanerScreenContent(
         val chargeWatching = chargeRequest != null && chargedCount == null
         val waitingPurchase = chargeRequest?.first?.takeIf { chargeWatching }
         LaunchedEffect(waitingPurchase?.id) { actions.onChargeWaiting(waitingPurchase) }
+        // 주기 확인과 작업이 끝난 순간의 확인이 겹치면 같은 알림을 두 번 낸다.
+        val balanceCheck = remember { Mutex() }
+        suspend fun checkBalance() = balanceCheck.withLock {
+            val pending = proxyCleaner.purchase.takeIf { !proxyCleaner.requestSeen }
+            val charged = proxyCleaner.refreshBalance()
+            if (pending != null && proxyCleaner.requestSeen && proxyCleaner.purchase?.id == pending.id) {
+                actions.onChargeNotice("메시지를 확인했어요. 오픈채팅에서 ${formatWon(pending.amountWon.toDouble())}을 송금해 주세요.")
+            }
+            if (charged > 0) actions.onChargeNotice("충전됐어요 · ${formatNumber(charged)}개 지울 수 있어요")
+            if (charged > 0) handOffOffer = charged
+            if (charged > 0 && chargeRequest != null) chargedCount = charged
+            else if (charged > 0) snackbarHostState.showSnackbar("충전됐어요 · ${formatNumber(charged)}개 지울 수 있어요")
+        }
         LaunchedEffect(proxyCleaner.userCode != null, creditsVisible, chargeWatching) {
             if (proxyCleaner.userCode == null) return@LaunchedEffect
             while (true) {
                 delay(if (chargeWatching) 3_000L else if (creditsVisible) 5_000L else 30_000L)
-                val pending = proxyCleaner.purchase.takeIf { !proxyCleaner.requestSeen }
-                val charged = proxyCleaner.refreshBalance()
-                if (pending != null && proxyCleaner.requestSeen && proxyCleaner.purchase?.id == pending.id) {
-                    actions.onChargeNotice("메시지를 확인했어요. 오픈채팅에서 ${formatWon(pending.amountWon.toDouble())}을 송금해 주세요.")
-                }
-                if (charged > 0) actions.onChargeNotice("충전됐어요 · ${formatNumber(charged)}개 지울 수 있어요")
-                if (charged > 0) handOffOffer = charged
-                if (charged > 0 && chargeRequest != null) chargedCount = charged
-                else if (charged > 0) snackbarHostState.showSnackbar("충전됐어요 · ${formatNumber(charged)}개 지울 수 있어요")
+                checkBalance()
             }
         }
         val latestJob = proxyCleaner.job
@@ -1100,14 +1077,25 @@ fun DccleanerScreenContent(
         val proxyJobRunning = proxyCleaner.anyJobActive || proxyCleaner.job?.needsSettlement == true
         var proxyJobWasRunning by remember { mutableStateOf(false) }
         LaunchedEffect(proxyJobRunning) {
-            if (proxyJobWasRunning && !proxyJobRunning) actions.onRemoteDeletionFinished()
+            val finished = proxyJobWasRunning && !proxyJobRunning
             proxyJobWasRunning = proxyJobRunning
+            if (finished) {
+                actions.onRemoteDeletionFinished()
+                // 작업을 지켜보던 확인은 끝나는 순간 취소돼, 돌려받은 개수가 다음 주기(최대 30초)까지 옛 값으로 보였다.
+                checkBalance()
+            }
         }
     }
 
     LaunchedEffect(Unit) {
         while (true) {
-            remoteBanner = fetchRemoteBannerConfig(localBannerJson)
+            try {
+                remoteBanner = fetchRemoteBannerConfig(localBannerJson)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 못 받았으면 떠 있던 공지를 그대로 둔다.
+            }
             delay(REMOTE_BANNER_REFRESH_INTERVAL_MILLIS)
         }
     }
@@ -1144,16 +1132,13 @@ fun DccleanerScreenContent(
             }
         }
     ) { contentPadding ->
-        // 보이는 내용 칸의 아래 끝(리캡이 카드·버튼을 스크롤 없이 이 안에 맞춘다).
-        var contentBottom by remember { mutableIntStateOf(-1) }
-        Box(Modifier.fillMaxSize().padding(contentPadding).onGloballyPositioned { contentBottom = it.boundsInRoot().bottom.roundToInt() },
-            contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.TopCenter) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (maxContentWidth != Dp.Unspecified) Modifier.widthIn(max = maxContentWidth) else Modifier)
                     .verticalScroll(scrollState)
-                    .padding(20.dp)
+                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp)
             ) {
                 if (!state.deleteBlocksScreen) {
                     val reload = screenFeatures.reloadPage
@@ -1184,6 +1169,7 @@ fun DccleanerScreenContent(
                         LoginCard(
                             uiColors = state.uiColors,
                             savedAccounts = state.savedAccounts,
+                            accountImage = state.savedAccountImage,
                             id = state.id,
                             onIdChange = actions.onIdChange,
                             pw = state.pw,
@@ -1204,10 +1190,7 @@ fun DccleanerScreenContent(
                         rankingStatus = galleryRankingBadge(),
                         onOpenRanking = { actions.onTabChange(RANKING_TAB) },
                         userPostsStatus = userPostSearchBadge(),
-                        onOpenUserPosts = { actions.onTabChange(USER_POSTS_TAB) },
-                        recapStatus = myRecapBadge(),
-                        // 리캡에서 로그인하러 왔으면 리캡 타일은 위 뒤로 가기와 같은 곳이라 뺀다.
-                        onOpenRecap = if (myRecapVisible() && !RecapLoginReturn.pending) ({ actions.onTabChange(RECAP_TAB) }) else null
+                        onOpenUserPosts = { actions.onTabChange(USER_POSTS_TAB) }
                     )
                     Spacer(Modifier.height(8.dp))
                     // 로그인 전에는 더보기 탭이 없으므로 사용법·처리방침은 여기서만 열 수 있다.
@@ -1234,22 +1217,15 @@ fun DccleanerScreenContent(
                                 )
                                 Spacer(Modifier.height(20.dp))
                             }
-                        // 제안: 리캡은 카드를 보이는 칸에 맞춰 그려서, 계정 줄을 빼 카드 자리를 넓힌다(누를 것 없는 같은 정보라).
-                        if (state.shownTab != RECAP_TAB) {
-                            UserInfoCard(
-                                uiColors = state.uiColors,
-                                loginInfo = state.loginInfo,
-                                profileImage = state.profileImage
-                            )
-                            Spacer(Modifier.height(12.dp))
-                        }
+                        // 계정은 모든 탭에서 제목 줄 오른쪽에 있다([accountInHeader]). 글·댓글 수는 클리너 탭의 지울 대상 줄에 있다.
+                        GallogBlockedLine(state.uiColors, Modifier.padding(start = 4.dp, bottom = 12.dp))
                     }
                     if (!state.showDeleteProgressDialog) {
                         when (state.selectedTab) {
                             0 -> Column {
                                 val bandJob = proxyCleaner?.job
                                 // 일반 삭제 중: 진행 창을 닫아도 맨 위 진행 바로 다시 열고, 다른 탭도 오갈 수 있다(초고속 진행 띠와 같은 방식).
-                                // 아래 설정은 보이되 잠가 둔다(도는 삭제와 다른 조건으로 새 삭제를 시작하지 않게).
+                                // 아래 설정 대신 요약만 보인다(도는 삭제와 다른 조건으로 새 삭제를 시작하지 않게).
                                 if (state.deleteUiActive) {
                                     DeleteRunningBand(
                                         uiColors = state.uiColors,
@@ -1310,7 +1286,7 @@ fun DccleanerScreenContent(
                                         onDismiss = actions.onDismissStopTrace,
                                         text = state.stopTraceText ?: "지난 삭제가 멈췄어요",
                                         actionLabel = state.stopTraceActionLabel ?: "다시 시작 ›")
-                                    Spacer(Modifier.height(20.dp))
+                                    Spacer(Modifier.height(4.dp))
                                 }
                                 // 앱이 꺼져 멈춘 방명록 보내기. 누르면 되살린 명단·메시지가 있는 방명록 탭으로(보낸 사람은 보낼 때 건너뛴다).
                                 if (showsStoppedDeleteNotice(state.guestbookStopTraceLoginId, state.loginInfo?.userId,
@@ -1320,18 +1296,19 @@ fun DccleanerScreenContent(
                                         onDismiss = actions.onDismissGuestbookStopTrace,
                                         // 오른쪽 버튼 글이 길면 좁은 폰·큰 글씨에서 왼쪽 글이 잘려(320dp·1.3배 캡처) 둘 다 짧게.
                                         text = "방명록이 멈췄어요", actionLabel = "이어서 ›")
-                                    Spacer(Modifier.height(20.dp))
+                                    Spacer(Modifier.height(4.dp))
                                 }
-                                Box(if (state.deleteUiActive) Modifier.lockedWhileDeleting() else Modifier) {
-                                // 삭제 중엔 시작 버튼도 잠긴 본문과 같이 흐리게 보이도록 고정하지 않고 제자리에 그린다.
-                                CompositionLocalProvider(LocalPinnedBottomBar provides if (state.deleteUiActive) null else pinnedBottomBar) {
+                                Box {
+                                // 삭제 중엔 바꿀 수 없는 설정 대신 무엇을 어떻게 지우는지 요약만 보인다(시작 버튼도 없다).
+                                CompositionLocalProvider(LocalPinnedBottomBar provides pinnedBottomBar) {
                                 DcCleanerTabContent(
                                 uiColors = state.uiColors,
+                                itemCountOf = { type -> state.loginInfo?.let { withCommas(if (type == "posting") it.article_num else it.comment_num) } },
                                 postingGallList = state.postingGallList,
                                 commentGallList = state.commentGallList,
                                 deleteType = state.deleteType,
                                 onDeleteTypeChange = actions.onDeleteTypeChange,
-                                onShowDeleteDialog = { if (state.deleteUiActive) openDeleteProgress() else actions.onShowDeleteDialog() },
+                                onShowDeleteDialog = actions.onShowDeleteDialog,
                                 selectedGallList = state.selectedGallList,
                                 onSelectedGallListChange = actions.onSelectedGallListChange,
                                 minRecommendToKeep = state.minRecommendToKeep,
@@ -1373,23 +1350,10 @@ fun DccleanerScreenContent(
                                 dateRecentOnly = state.dateRecentOnly,
                                 onDateRecentOnlyChange = actions.onDateRecentOnlyChange,
                                 recordGuestbookLog = state.recordGuestbookLog,
-                                onRecordGuestbookLogChange = actions.onRecordGuestbookLogChange,
-                                captchaSectionMarker = Modifier.onGloballyPositioned { coordinates ->
-                                    actions.onCaptchaSectionPosition(
-                                        (scrollState.value + coordinates.positionInRoot().y).roundToInt()
-                                    )
-                                },
-                                deleteOptionsSectionMarker = Modifier.onGloballyPositioned { coordinates ->
-                                    actions.onDeleteOptionsSectionPosition(
-                                        (scrollState.value + coordinates.positionInRoot().y).roundToInt()
-                                    )
-                                },
-                                filterOptionsSectionMarker = Modifier.onGloballyPositioned { coordinates ->
-                                    actions.onFilterOptionsSectionPosition(
-                                        (scrollState.value + coordinates.positionInRoot().y).roundToInt()
-                                    )
-                                },
                                 // 일반 삭제 중(잠긴 탭)에는 진행 화면과 같이 실제로 도는 방식을 보인다.
+                                lockedMethod = methodShown(true).takeIf { state.deleteUiActive },
+                                lockedTypes = state.typesToDelete,
+                                lockedJobName = state.displayedGallery.takeIf { state.deleteUiActive && isNumbersOnlyJob(it) },
                                 methodPicker = { MethodPicker(deleting = state.deleteUiActive) },
                                 // 일반 삭제 중(잠긴 탭)에는 충전돼 초고속이 켜져도 지금 도는 방식(3줄과 같은 [methodShown])대로 보인다.
                                 runOnServer = fastShown && !state.deleteUiActive,
@@ -1398,6 +1362,8 @@ fun DccleanerScreenContent(
                                 proxySpeedPerHour = proxyCleaner?.pricing?.forFastEstimate(state.deleteNewestFirst)
                                     ?.let { hourlyDeletionCount(it.deletionsPerSecond) },
                                 deleteBoth = state.deleteBoth,
+                                startsBoth = state.typesToDelete.size == 2,
+                                noGalleryType = state.unselectedType(),
                                 noDeleteTarget = state.noDeleteTarget,
                                 conditionsNotSaved = state.conditionsTooLongToSave,
                                 onDeleteTargetsChange = actions.onDeleteTargetsChange,
@@ -1418,6 +1384,8 @@ fun DccleanerScreenContent(
                                 onUserListTextChange = actions.onGuestbookUserListTextChange,
                                 messageText = state.guestbookMessageText,
                                 onMessageTextChange = actions.onGuestbookMessageTextChange,
+                                secret = state.guestbookSecret,
+                                onSecretChange = actions.onGuestbookSecretChange,
                                 showConfirmDialog = state.guestbookShowConfirmDialog,
                                 onShowConfirmDialogChange = actions.onGuestbookShowConfirmDialogChange,
                                 // 방금 보낸 명단을 그대로 다시 보내려 하면 확인 창에서 알린다(모두 실패했으면 다시 보내도 되니 알리지 않는다).
@@ -1435,9 +1403,10 @@ fun DccleanerScreenContent(
                                 onFilterCachedUsers = actions.onFilterGuestbookCachedUsers,
                                 onClearCachedUsers = actions.onClearGuestbookCachedUsers,
                                 onResolveUserList = actions.onResolveGuestbookUserList,
-                                onStartGuestbookSend = { ids, message ->
+                                onStartGuestbookSend = { ids, message, secret ->
                                     lastGuestbookIds = ids
-                                    actions.onStartGuestbookSend(ids, message)
+                                    lastGuestbookSecret = secret
+                                    actions.onStartGuestbookSend(ids, message, secret)
                                 },
                                 onOpenRanking = { actions.onTabChange(RANKING_TAB) },
                                 onOpenProgress = actions.onOpenGuestbookProgress
@@ -1464,10 +1433,10 @@ fun DccleanerScreenContent(
                                 onOpenRanking = { actions.onTabChange(RANKING_TAB) },
                                 userPostsStatus = userPostSearchBadge(),
                                 onOpenUserPosts = { actions.onTabChange(USER_POSTS_TAB) },
-                                recapStatus = myRecapBadge(),
-                                // 리캡은 정해진 기간(12월 1일~1월 10일)이나 만드는 중일 때만 입구가 보인다.
-                                onOpenRecap = if (myRecapVisible()) ({ actions.onTabChange(RECAP_TAB) }) else null,
                                 onDarkThemeChange = actions.onDarkThemeChange,
+                                recordGuestbookLog = state.recordGuestbookLog,
+                                onRecordGuestbookLogChange = actions.onRecordGuestbookLogChange,
+                                deleting = state.deleteUiActive,
                                 onOpenManual = { openUrl(helpUrl) },
                                 onContact = openContact,
                                 onAppInfo = { showAppInfo = true },
@@ -1505,37 +1474,12 @@ fun DccleanerScreenContent(
                             USER_POSTS_TAB -> subpageStateHolder.SaveableStateProvider(USER_POSTS_TAB) {
                                 UserPostSearchContent(uiColors = state.uiColors)
                             }
-                            RECAP_TAB -> subpageStateHolder.SaveableStateProvider(RECAP_TAB) {
-                                // 리캡 맨 위(스크롤 0 기준)부터 내용 칸 아래 여백(20dp) 위까지.
-                                var recapTop by remember { mutableIntStateOf(-1) }
-                                val density = LocalDensity.current
-                                val recapFit = if (recapTop < 0 || contentBottom < 0) Dp.Unspecified
-                                    else with(density) { (contentBottom - recapTop).toDp() } - 20.dp
-                                val recapModifier = Modifier.onGloballyPositioned { recapTop = it.positionInRoot().y.roundToInt() + scrollState.value }
-                                val recapOverride = LocalScreenFeatures.current.recapContent
-                                if (recapOverride != null) recapOverride(recapFit, recapModifier, requestLogout)
-                                else MyRecapContent(
-                                    fitHeight = recapFit,
-                                    modifier = recapModifier,
-                                    uiColors = state.uiColors,
-                                    nickname = state.loginInfo?.nickname.orEmpty(),
-                                    accountCounts = accountCounts,
-                                    onLogout = requestLogout,
-                                    // 로그인 전이면 갤로그 주소를 넣어 만든다(사용자 2026-12-13).
-                                    guest = state.loginInfo == null,
-                                    onLogin = {
-                                        RecapLoginReturn.pending = true
-                                        actions.onTabChange(0)
-                                    }
-                                )
-                            }
                         }
                     }
                 }
 
-                // 리캡은 화면에 꼭 맞춰 그려 아래 여백을 더하지 않는다(더하면 조금 스크롤된다).
-                // 고정 버튼이 있는 탭도 버튼이 아래를 받쳐 주니 더하지 않는다.
-                if (state.shownTab != RECAP_TAB && pinnedBottomBar.content == null) Spacer(Modifier.height(24.dp))
+                // 고정 버튼이 있는 탭은 버튼이 아래를 받쳐 주니 여백을 더하지 않는다.
+                if (pinnedBottomBar.content == null) Spacer(Modifier.height(24.dp))
             }
 
             PlatformVerticalScrollbar(
@@ -1549,11 +1493,8 @@ fun DccleanerScreenContent(
 
             if (!showProxyCredits) SnackbarHost(hostState = snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter))
             logoutLossLines?.let { lines ->
-                val kept = logoutKeptRecaps
                 WorkLossDialog(state.uiColors, title = "로그아웃할까요?", lines = lines, confirmLabel = "로그아웃",
-                    onConfirm = { logoutLossLines = null; actions.onLogoutClick() }, onDismiss = { logoutLossLines = null },
-                    // 지우는 버튼은 두지 않는다(사용자 2026-12-16: 합치려고 로그아웃하는 길이라 잘못 누르면 남긴 리캡을 잃는다. 지우기는 다른 계정 리캡의 목록에서).
-                    note = "이 기기에 남겨 둔 리캡 ${kept}개는 그대로 남아요".keepWords().takeIf { kept > 0 })
+                    onConfirm = { logoutLossLines = null; actions.onLogoutClick() }, onDismiss = { logoutLossLines = null })
             }
             // 앞에서부터 보내므로 보낸 수 뒤가 안 보낸 사람이다. 화면이 다시 만들어져 명단을 잊었으면(개수가 다르면) null(버튼 숨김).
             // 연달아 실패해 멈췄으면 실패한 사람도 남기고, 이 명단을 복사한다(사용자 2026-12-15).
@@ -1575,15 +1516,18 @@ fun DccleanerScreenContent(
                 onConfirmProxyStart = ::beginProxyStart,
                 onOpenCredits = proxyCleaner?.let { { openFastCharge() } },
                 progressMethodPicker = { MethodPicker(deleting = true) },
+                captchaMethodPicker = { MethodPicker(deleting = true, captcha = true) },
                 guestbookKeepList = guestbookKeep,
                 onKeepUnsentGuestbook = guestbookKeep?.let { ids -> {
                     actions.onGuestbookUserListTextChange(ids.joinToString("\n"))
+                    lastGuestbookSecret?.let(actions.onGuestbookSecretChange)
                     actions.onCloseGuestbookProgress()
                     actions.onTabChange(GUESTBOOK_TAB)
                 } },
                 // 실패한 사람만 받는 사람 칸에 넣고 방명록 화면으로 간다(메시지는 그대로라 바로 다시 보낼 수 있다).
                 onRetryFailedGuestbook = state.guestbookFailedIds.takeIf { it.isNotEmpty() }?.let { ids -> {
                     actions.onGuestbookUserListTextChange(ids.joinToString("\n"))
+                    lastGuestbookSecret?.let(actions.onGuestbookSecretChange)
                     actions.onCloseGuestbookProgress()
                     actions.onTabChange(GUESTBOOK_TAB)
                 } },
@@ -1620,7 +1564,8 @@ fun DccleanerScreenContent(
                             proxyCleaner.serverOptOut = true
                             actions.onTabChange(0)
                             actions.onShowDeleteDialog()
-                        } } else null)
+                        } } else null,
+                        twoCaptcha = localTwoCaptcha)
                 }
             } else if (proxyCleaner?.isStarting == true || handingOff) {
                 TaskProgressDialog { ProxyStartingCard(state.uiColors, stoppingLocal = handingOff) }
@@ -1644,7 +1589,8 @@ fun DccleanerScreenContent(
                             HorizontalDivider(color = state.uiColors.outline)
                             Box(Modifier.weight(1f)) {
                                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-                                    creditContent()
+                                    // 고정 자리는 창 뒤의 탭 화면에 있다. 비워 두면 "충전하기"가 창 안 제자리에 나온다.
+                                    CompositionLocalProvider(LocalPinnedBottomBar provides null) { creditContent() }
                                 }
                                 SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter))
                             }
@@ -1690,7 +1636,7 @@ fun DccleanerScreenContent(
                         title = { Text("초고속 삭제를 멈추고 ${name}으로 바꿀까요?".keepWords()) },
                         text = { Text("쓰지 않은 개수는 그대로 남아요".keepWords()) },
                         confirmButton = {
-                            TextButton(onClick = {
+                            DialogButtons("멈추고 바꾸기", dismiss = "계속 지우기", onDismiss = { stopFastFor = null }, danger = true, onConfirm = {
                                 stopFastFor = null
                                 coroutineScope.launch {
                                     // 초고속 중단 창(ProxyCancelDialog)과 같은 길로 멈춘 뒤 모드만 바꾼다. 새 삭제는 사용자가 클리너 탭에서 시작한다.
@@ -1703,9 +1649,8 @@ fun DccleanerScreenContent(
                                     if (next == MethodAction.OPEN_TWO_CAPTCHA_SETUP) proxyCleaner.showProgress = false
                                     pickMethod(picked, deleting = false, countTap = false, action = next)
                                 }
-                            }) { Text("멈추고 바꾸기", color = state.uiColors.danger) }
-                        },
-                        dismissButton = { TextButton(onClick = { stopFastFor = null }) { Text("계속 지우기") } }
+                            })
+                        }
                     )
                 }
                 // 묻는 사이 작업이 끝나면 중단 창도 닫는다(끝난 작업에 "중단"을 묻지 않게).
@@ -1741,6 +1686,7 @@ fun DccleanerScreenContent(
                             // 낼 수 있는 신청이 있으면 그 개수로 연다(같은 개수로 결제하면 그 신청을 이어 쓴다).
                             pendingCount = pendingCharge()?.requestedCount,
                             countsKnown = accountCountsKnown,
+                            twoCaptcha = localTwoCaptcha,
                             reviews = proxyCleaner.reviewSummary,
                             activity = proxyCleaner.purchaseActivity,
                             balance = proxyCleaner.balance ?: 0L,
@@ -1816,6 +1762,7 @@ fun DccleanerScreenContent(
                         // 경고·"N개만" 버튼은 이번 작업의 실제 남은 대상(갤러리 일부·조건이면 그 대상)으로 정한다.
                         taskRemaining = state.remainingLocalItems()?.total ?: 0L,
                         balance = proxyCleaner.balance ?: 0L,
+                        twoCaptcha = localTwoCaptcha,
                         onConfirm = {
                             handOffOffer = null
                             switchToProxyStart()
@@ -1837,7 +1784,9 @@ fun DccleanerScreenContent(
     // 앱을 다시 켜 되살린 질문은 로그인한 뒤에만 묻는다(로그인 전에 답하면 지울 계정이 없다).
     val localRestricted = state.restrictedPending.firstOrNull()?.takeIf { state.loginInfo != null }
     // 계정을 바꾼 직후 남은 예전 계정 작업의 질문은 묻지 않는다(답하면 지금 계정으로 그 글 번호를 지우는 작업이 시작된다).
-    val proxyRestricted = proxyCleaner?.takeIf { it.jobForCurrentAccount }?.restrictedPending?.firstOrNull()
+    val proxyRestricted = proxyCleaner?.takeIf { it.canAskRestricted }?.restrictedPending?.firstOrNull()
+    // 서버가 답을 받을 때까지 몇 초 걸려, 그사이 다시 누르면 바뀐 창(다음 갤러리)에 들어간다.
+    var answeringRestricted by remember { mutableStateOf(false) }
     if (localRestricted != null) {
         RestrictedPostDialog(state.uiColors, localRestricted, running = state.deleteUiActive, waitingCount = state.restrictedPending.size - 1) { delete, allGalleries ->
             actions.onAnswerRestricted(if (allGalleries) RESTRICTED_ALL_GALLERIES else localRestricted.key, delete)
@@ -1845,12 +1794,16 @@ fun DccleanerScreenContent(
     } else if (proxyCleaner != null && proxyRestricted != null) {
         RestrictedPostDialog(
             state.uiColors, proxyRestricted, running = proxyCleaner.hasActiveJob,
-            waitingCount = proxyCleaner.restrictedPending.size - 1
+            waitingCount = proxyCleaner.restrictedPending.size - 1, capped = proxyCleaner.restrictedCapped,
+            answering = answeringRestricted
         ) { delete, allGalleries ->
+            answeringRestricted = true
             coroutineScope.launch {
-                val (numbers, error) = proxyCleaner.answerRestricted(
-                    if (allGalleries) RESTRICTED_ALL_GALLERIES else proxyRestricted.key, delete
-                )
+                val (numbers, error) = try {
+                    proxyCleaner.answerRestricted(if (allGalleries) RESTRICTED_ALL_GALLERIES else proxyRestricted.key, delete)
+                } finally {
+                    answeringRestricted = false
+                }
                 when {
                     error != null -> proxyMessage = "답을 보내지 못했어요" to error
                     numbers.isNotEmpty() -> {
@@ -1880,7 +1833,8 @@ fun DccleanerScreenContent(
                     }
                 )
             },
-            confirmButton = { TextButton(onClick = { showAppInfo = false }) { Text("닫기") } }
+            // 업데이트가 있으면 파란 버튼은 그것 하나다.
+            confirmButton = { SoftButton("닫기", { showAppInfo = false }, Modifier.fillMaxWidth()) }
         )
     }
     if (showUpdateGuide) {
@@ -1899,6 +1853,10 @@ fun DccleanerScreenContent(
     AppUpdateDialog(state.appUpdate, actions.onCancelAppUpdate, actions.onOpenUpdate, actions.onDismissAppUpdate, actions.onOpenReleasePage, actions.onQuitApp)
 }
 
+/** 계정을 쓰는 탭은 모두 같은 자리(제목 줄 오른쪽)에 계정을 보인다(사용자 2026-12-22). 갤창랭킹·반고닉 글 찾기는 로그인한 계정을 쓰지 않는다. 다른 계정의 삭제가 화면을 막으면(탭 없음) 그 계정과 헷갈려 두지 않는다. */
+private val DccleanerScreenState.accountInHeader: Boolean
+    get() = loginInfo != null && shownTab != null && shownTab != RANKING_TAB && shownTab != USER_POSTS_TAB
+
 @Composable
 private fun HeaderCard(
     state: DccleanerScreenState,
@@ -1907,29 +1865,28 @@ private fun HeaderCard(
     // 더보기 안의 화면은 뒤로 가면 더보기로, 로그인 전에 연 갤창랭킹·반고닉 글 찾기는 로그인 화면으로 돌아간다.
     val back = state.backTab
     val shown = state.shownTab
+    val showAccount = state.accountInHeader
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = if (back != null) 4.dp else 20.dp,
             end = 20.dp + LocalScreenFeatures.current.headerEndInset, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (back != null) IconButton(onClick = { actions.onTabChange(back) }) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = when (back) {
-                MORE_TAB -> "더보기로 돌아가기"
-                RECAP_TAB -> "리캡으로 돌아가기"
-                else -> "로그인 화면으로 돌아가기"
-            })
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = if (back == MORE_TAB) "더보기로 돌아가기" else "로그인 화면으로 돌아가기")
         }
         Text(
             when {
                 state.deleteBlocksScreen -> "삭제 작업"
-                // 리캡에서 로그인하러 왔으면 그 길 안에 있다는 걸 제목으로(로그인하면 리캡으로 간다).
-                shown == null -> if (RecapLoginReturn.pending) "내 디시 리캡" else "디시클리너"
-                else -> listOf("클리너", "방명록", "댓글 자동 정리", "충전", "더보기", "갤창랭킹", "반고닉 글 찾기", "내 디시 리캡")[shown]
+                shown == null -> "디시클리너"
+                else -> listOf("클리너", "방명록", "댓글 자동 정리", "충전", "더보기", "갤창랭킹", "반고닉 글 찾기")[shown]
             },
-            modifier = Modifier.weight(1f),
+            // 제목을 먼저 다 보이고 긴 닉네임을 줄인다.
+            modifier = if (showAccount) Modifier else Modifier.weight(1f),
+            maxLines = if (showAccount) 1 else Int.MAX_VALUE, softWrap = !showAccount,
             // 로그인 화면과 로그인 전 갤창랭킹·반고닉을 오갈 때 제목 크기가 튀지 않게 모두 같은 크기로 둔다.
             style = MaterialTheme.typography.headlineMedium
         )
+        if (showAccount) state.loginInfo?.let { AccountChip(state.uiColors, it.nickname, state.profileImage, Modifier.weight(1f).padding(start = 12.dp)) }
         // 갤창랭킹·반고닉 글 찾기는 설명 줄 대신 제목 줄 오른쪽에 사용법(설명은 들어오기 전 줄에 이미 있다, 사용자 2026-12-03).
         val helpPageName = when (shown) {
             RANKING_TAB -> "gallery-ranking"
@@ -1955,13 +1912,12 @@ const val COMMENT_CLEANER_TAB = 2
 const val MORE_TAB = 4
 const val RANKING_TAB = 5
 const val USER_POSTS_TAB = 6
-const val RECAP_TAB = 7
 /** 로그인 화면의 화면 상태(펼친 입력 칸) 저장 키. 탭 번호와 겹치지 않게 글자로 둔다. */
 private const val LOGIN_SCREEN_KEY = "login"
 /** 더보기 안의 화면. 뒤로 가면 더보기로 돌아간다. */
-val MORE_SUBPAGES = setOf(GUESTBOOK_TAB, COMMENT_CLEANER_TAB, RANKING_TAB, USER_POSTS_TAB, RECAP_TAB)
+val MORE_SUBPAGES = setOf(GUESTBOOK_TAB, COMMENT_CLEANER_TAB, RANKING_TAB, USER_POSTS_TAB)
 /** 로그인·쿠키를 쓰지 않아 로그인 전에도 여는 화면. 로그인 화면의 "로그인 없이 쓰기"에서 연다. */
-val NO_LOGIN_SUBPAGES = setOf(RANKING_TAB, USER_POSTS_TAB, RECAP_TAB)
+val NO_LOGIN_SUBPAGES = setOf(RANKING_TAB, USER_POSTS_TAB)
 
 /**
  * 지금 보이는 탭 화면. null이면 탭 대신 로그인 화면이나 "삭제 작업" 화면([deleteBlocksScreen])이 보인다.
@@ -1975,35 +1931,16 @@ fun visibleTab(loggedIn: Boolean, deleteBlocksScreen: Boolean, tab: Int): Int? =
 
 /**
  * 뒤로 가기(화살표·안드로이드 뒤로·Esc)가 갈 탭. 더보기 안 화면은 더보기로, 로그인 전 화면은 로그인 화면(클리너 탭 값)으로. null이면 뒤로 갈 곳이 없다.
- * [recapReturn]([RecapLoginReturn])이면 리캡에서 로그인하러 온 로그인 화면이라 리캡으로 돌아간다.
  */
-fun backTab(loggedIn: Boolean, deleteBlocksScreen: Boolean, tab: Int, recapReturn: Boolean = false): Int? = when {
-    recapReturn && !loggedIn && !deleteBlocksScreen && tab == 0 -> RECAP_TAB
+fun backTab(loggedIn: Boolean, deleteBlocksScreen: Boolean, tab: Int): Int? = when {
     visibleTab(loggedIn, deleteBlocksScreen, tab) !in MORE_SUBPAGES -> null
     loggedIn -> MORE_TAB
     else -> 0
 }
 
 val DccleanerScreenState.shownTab: Int? get() = visibleTab(loginInfo != null, deleteBlocksScreen, selectedTab)
-val DccleanerScreenState.backTab: Int? get() = backTab(loginInfo != null, deleteBlocksScreen, selectedTab, RecapLoginReturn.pending)
+val DccleanerScreenState.backTab: Int? get() = backTab(loginInfo != null, deleteBlocksScreen, selectedTab)
 
-/**
- * 리캡 "로그인하고 만들기"로 로그인 화면에 왔다(사용자 2026-12-13). 그 길로 로그인하면 클리너 대신 리캡을 연다.
- * 화면 상태가 아니라 여기 두는 건 안드로이드·PC의 뒤로 가기([backTab])도 같이 읽어서다.
- */
-object RecapLoginReturn {
-    var pending by mutableStateOf(false)
-}
-
-/**
- * [RecapLoginReturn] 다음 값과 지금 열 탭(null이면 그대로). 로그인하면 리캡을 열고 지운다.
- * 로그인 화면(탭 값 0)을 떠나면(뒤로·다른 타일·알림) 지워, 다음에 평범하게 로그인했을 때 리캡으로 가지 않는다.
- */
-fun recapLoginReturnStep(pending: Boolean, loggedIn: Boolean, tab: Int): Pair<Boolean, Int?> = when {
-    !pending -> false to null
-    loggedIn -> false to RECAP_TAB
-    else -> (tab == 0) to null
-}
 private val MORE_TABS = MORE_SUBPAGES + MORE_TAB
 
 @Composable
@@ -2013,12 +1950,14 @@ private fun TabsCard(
     cleanerBusy: Boolean,
     onReselectCleaner: () -> Unit
 ) {
-    NavigationBar(containerColor = state.uiColors.card, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) {
+    // 기본 80dp는 아이콘 둘레가 넓어 본문을 가린다. 글씨를 키우면 이름이 잘리지 않게 원래 높이까지 늘린다.
+    val barHeight = (64 * LocalDensity.current.fontScale).coerceIn(64f, 80f).dp
+    NavigationBar(Modifier.height(barHeight).clip(androidx.compose.foundation.shape.RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)), containerColor = state.uiColors.card, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) {
         // 자주 쓰는 클리너·충전만 아래에 두고 나머지는 더보기에 모은다.
         val items = listOfNotNull(
-            Triple(if (cleanerBusy) "삭제 중" else "클리너", Icons.Outlined.DeleteSweep, 0),
-            if (showCredits) Triple("충전", Icons.Outlined.AccountBalanceWallet, 3) else null,
-            Triple("더보기", Icons.Outlined.Menu, MORE_TAB)
+            Triple(if (cleanerBusy) "삭제 중" else "클리너", Icons.Filled.DeleteSweep, 0),
+            if (showCredits) Triple("충전", Icons.Filled.AccountBalanceWallet, 3) else null,
+            Triple("더보기", Icons.Filled.Menu, MORE_TAB)
         )
         items.forEach { (label, icon, tab) ->
             val selected = if (tab == MORE_TAB) state.selectedTab in MORE_TABS else state.selectedTab == tab
@@ -2031,8 +1970,11 @@ private fun TabsCard(
                 icon = { if (tab == 0 && cleanerBusy) DeletingTabIcon(icon, state.uiColors.primary) else Icon(icon, contentDescription = null) },
                 label = { Text(label) },
                 colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = state.uiColors.primary,
-                    selectedTextColor = state.uiColors.primary,
+                    // 화면에서 파란색은 고른 것과 주 버튼에만 쓴다.
+                    selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unselectedIconColor = state.uiColors.textSecondary.copy(alpha = 0.6f),
+                    unselectedTextColor = state.uiColors.textSecondary,
                     indicatorColor = state.uiColors.card
                 )
             )
@@ -2073,6 +2015,7 @@ private fun ScreenDialogs(
     onAddComments: () -> Unit,
     /** 일반 삭제 진행·캡챠 화면의 "어떻게 지울까요" 3줄. */
     progressMethodPicker: @Composable () -> Unit = {},
+    captchaMethodPicker: @Composable () -> Unit = {},
     guestbookKeepList: List<String>? = null,
     onKeepUnsentGuestbook: (() -> Unit)? = null,
     onRetryFailedGuestbook: (() -> Unit)? = null,
@@ -2114,6 +2057,7 @@ private fun ScreenDialogs(
             twoCaptchaConfigured = currentDeleteMethod(useProxy = false, state.twocaptchaKey.isNotBlank() && state.isTwocaptchaValid == true,
                 state.twoCaptchaOff) == DeleteMethod.TWO_CAPTCHA,
             directHalvedCount = state.directHalvedCount(),
+            recordGuestbookLog = state.recordGuestbookLog,
             onRetryBalance = onRetryBalance
         )
     }
@@ -2160,7 +2104,7 @@ private fun ScreenDialogs(
                         actions.onCloseDeleteProgress()
                         actions.onTabChange(0)
                         actions.onShowDeleteDialog()
-                    }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) {
+                    }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = MaterialTheme.shapes.medium) {
                         Text("다시 시작", color = MaterialTheme.colorScheme.onSurface)
                     }
                 } } else null
@@ -2180,7 +2124,7 @@ private fun ScreenDialogs(
             onOpenGallog = actions.onOpenGallogForCaptcha,
             onClose = { onCaptchaHiddenChange(true) },
             onStop = actions.onStopDeleteRequest,
-            methodPicker = progressMethodPicker,
+            methodPicker = captchaMethodPicker,
             // 이번 작업에서 2Captcha가 잔액·키 문제로 꺼졌으면 그 말을 먼저 보인다.
             // 로그에서는 상수 그대로 찾고, 화면에는 상황을 말하는 글로 보인다.
             note = "2Captcha 잔액·키 확인이 필요해요"
@@ -2242,8 +2186,25 @@ private fun errorDialogTitle(errorMessage: String): String =
         else -> "오류"
     }
 
-/** 서버 작업의 첫 종류. 함께 지우면 동시에 돌지만 갤러리가 안 맞아 차례로 돌 때는 댓글 먼저가 낫다. */
-private fun DccleanerScreenState.proxyFirstDeleteType(): String = if (deleteBoth) "comment" else deleteType
+/** 서버 작업의 첫 종류. */
+internal fun DccleanerScreenState.proxyFirstDeleteType(): String = typesToDelete.first()
+
+/**
+ * 실제로 지울 종류. 함께 지우기에서 쓴 게 없는 종류는 뺀다. 초고속의 첫 종류가 앞이다(갤러리가 안 맞아 차례로 돌 때는 댓글 먼저가 낫다).
+ * 빈 선택 검사([unselectedType])와 서버 설정([toProxyJobConfig])이 꼭 같은 목록을 써야 한다. 다르면 빈 갤러리 목록(서버에서는 전체)이 나간다.
+ */
+private val DccleanerScreenState.typesToDelete: List<String>
+    get() = DeleteTaskStartValidator.typesToDelete(if (deleteBoth) listOf("comment", "posting") else listOf(deleteType), ::gallListOf, loginInfo)
+
+/** 지울 종류 중 갤러리를 하나도 안 고른 종류. 있으면 시작하지 않는다. */
+internal fun DccleanerScreenState.unselectedType(): String? =
+    typesToDelete.firstOrNull { valuesOf(it).selection.isEmpty() }
+
+/** 지울 범위: 종류 → (고른 갤러리, 서버에 '전체'로 나가는지). 고른 것이 같아도 목록이 줄어 '전체'가 되면 새로 쓴 갤러리까지 지우므로 같이 본다. */
+private fun DccleanerScreenState.startScope(): Map<String, Pair<Set<String>, Boolean>> = typesToDelete.associateWith { type ->
+    val selection = valuesOf(type).selection
+    selection.toSet() to proxyGalleryScope(selection, gallListOf(type).keys).isEmpty()
+}
 
 private fun DccleanerScreenState.gallListOf(type: String) = if (type == "posting") postingGallList else commentGallList
 
@@ -2266,18 +2227,18 @@ internal val DccleanerScreenState.deleteBlocksScreen: Boolean
         (runningLoginId.isNotBlank() && !runningLoginId.equals(loginInfo.userId, ignoreCase = true)))
 
 /** 이번 작업에 최근부터 삭제가 있는지. 함께 지우면 두 종류 중 하나라도 켜져 있으면 true(초고속 예상 속도를 낮춰 잡는다). */
-private val DccleanerScreenState.newestFirstAny: Boolean
-    get() = deleteNewestFirst || (deleteBoth && otherPhase?.deleteNewestFirst == true)
+internal val DccleanerScreenState.newestFirstAny: Boolean
+    get() = typesToDelete.any { valuesOf(it).newestFirst }
 
-private fun DccleanerScreenState.toProxyJobConfig(): ProxyJobConfig {
+internal fun DccleanerScreenState.toProxyJobConfig(): ProxyJobConfig {
     val first = proxyFirstDeleteType()
     val firstValues = valuesOf(first)
     // Only options visible for the current mode are sent, so the server applies exactly what the
     // confirmation dialog listed (hidden toggles from the other mode stay behind).
     // 함께 지우면 두 종류 조건을 모두 보낸다. 서버가 단계마다 그 종류 조건만 쓴다.
-    val posting = first == "posting" || deleteBoth
-    val comment = first == "comment" || deleteBoth
-    val second = if (deleteBoth) (if (first == "posting") "comment" else "posting") else null
+    val posting = "posting" in typesToDelete
+    val comment = "comment" in typesToDelete
+    val second = typesToDelete.getOrNull(1)
     return ProxyJobConfig(
         galleries = proxyGalleryScope(firstValues.selection, gallListOf(first).keys),
         deleteNewestFirst = firstValues.newestFirst,
@@ -2480,10 +2441,6 @@ internal fun guestbookKeepIds(sentIds: List<String>, done: Int, total: Int, fail
     return sentIds.filterIndexed { i, id -> i >= done || id in failed }
 }
 
-/** 시작 창의 삭제 대상 수: 로그인 때 받은 글·댓글 수 합과, 갤러리 일부·조건 때문에 실제로는 더 적을 수 있는지. */
-private val DccleanerScreenState.targetTypes: List<String>
-    get() = if (deleteBoth) listOf("posting", "comment") else listOf(deleteType)
-
 private fun DccleanerScreenState.accountCount(type: String): Int =
     (if (type == "posting") loginInfo?.article_num else loginInfo?.comment_num)?.toCount() ?: 0
 
@@ -2505,24 +2462,27 @@ private fun DccleanerScreenState.accountCountsNow(): Pair<Int, Int> {
 }
 
 /** 일반 삭제가 조건 때문에 절반 속도로 도는 대상 수(조건 카드의 "조건 때문에 절반"과 같은 규칙). */
-private fun DccleanerScreenState.directHalvedCount(): Int = targetTypes.filter(::halvedType).sumOf(::accountCount)
+private fun DccleanerScreenState.directHalvedCount(): Int = typesToDelete.filter(::halvedType).sumOf(::accountCount)
 
 /** [type](글·댓글) 일반 삭제가 조건 때문에 절반 속도인지. */
 private fun DccleanerScreenState.halvedType(type: String): Boolean =
     if (type == "posting") slowPostFilter(recommendFilterEnabled, commentFilterEnabled, viewFilterEnabled) else myPostFilterEnabled
 
-/** 시작 창에서 고른 종류([targetTypes])의 개수 합. [counts]는 (게시글, 댓글). */
+/** 시작 창에서 지울 종류([typesToDelete])의 개수 합. [counts]는 (게시글, 댓글). */
 private fun DccleanerScreenState.targetCount(counts: Pair<Int, Int>): Int =
-    targetTypes.sumOf { if (it == "posting") counts.first else counts.second }
+    typesToDelete.sumOf { if (it == "posting") counts.first else counts.second }
 
-private fun DccleanerScreenState.deleteTargetEstimate(
+/** 시작 창의 삭제 대상 수: 로그인 때 받은 글·댓글 수 합과, 갤러리 일부·조건 때문에 실제로는 더 적을 수 있는지. */
+internal fun DccleanerScreenState.deleteTargetEstimate(
     counts: Pair<Int, Int> = accountCount("posting") to accountCount("comment")
 ): Pair<Int, Boolean> {
-    val types = targetTypes
+    val types = typesToDelete
     val total = targetCount(counts)
     // A gallery subset or any filter can only lower the account total.
-    return total to (types.any { proxyGalleryScope(valuesOf(it).selection, gallListOf(it).keys).isNotEmpty() } ||
-        activeFilters.isNotEmpty() || (deleteBoth && otherActiveFilters.isNotEmpty()))
+    return total to types.any {
+        proxyGalleryScope(valuesOf(it).selection, gallListOf(it).keys).isNotEmpty() ||
+            (if (it == deleteType) activeFilters else otherActiveFilters).isNotEmpty()
+    }
 }
 
 /** [chargeCounts]는 화면의 계정 글·댓글 수(3줄·충전 시트와 같다, 넘기기 뒤면 멈추기 전 이번 실행에서 지운 수를 뺀 수). */
@@ -2564,6 +2524,8 @@ internal fun ProxyJobProgressCard(
     onContact: (() -> Unit)? = null,
     /** 충전한 개수를 다 써서 멈춘 작업에서 남은 것을 일반 삭제로 이어 지우기. null이면 버튼이 없다. */
     onContinueGeneral: (() -> Unit)? = null,
+    /** [onContinueGeneral]이 2Captcha로 이어 지운다. */
+    twoCaptcha: Boolean = false,
     /** 지우는 중 진행 카드 아래 "어떻게 지울까요" 3줄. 중단을 요청한 뒤에는 숨긴다. */
     methodPicker: (@Composable () -> Unit)? = null
 ) {
@@ -2671,15 +2633,15 @@ internal fun ProxyJobProgressCard(
         itemCounts = DeleteItemCounts(deleted = job.deletedCount, skipped = job.skippedCount, failed = job.failedCount),
         // 멈춘 작업도 그만두고 남은 개수를 돌려받을 수 있게 중단 버튼을 남기고, 문의 길을 바로 둔다.
         secondaryActions = if (halted && controller != null) { {
-            OutlinedButton(onClick = onStop, enabled = !stopRequested, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) {
+            OutlinedButton(onClick = onStop, enabled = !stopRequested, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                shape = MaterialTheme.shapes.medium) {
                 Text(if (stopRequested) "중단하는 중…" else "삭제 중단", color = if (stopRequested) uiColors.textSecondary else uiColors.danger)
             }
             onContact?.let { contact ->
                 // 이 화면은 창이라 아래 스낵바가 가려진다. 복사했다는 표시를 버튼에 둔다.
                 var copied by remember { mutableStateOf(false) }
-                OutlinedButton(onClick = { contact(); copied = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) {
+                OutlinedButton(onClick = { contact(); copied = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    shape = MaterialTheme.shapes.medium) {
                     if (copied) {
                         Icon(androidx.compose.material.icons.Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                         Text("복사했어요. 오픈채팅에 붙여넣어 주세요", modifier = Modifier.padding(start = 6.dp))
@@ -2701,15 +2663,16 @@ internal fun ProxyJobProgressCard(
         // 진행 카드의 끝 버튼은 하나라, 충전 버튼 아래에 "일반 삭제로 이어서"와 닫기를 따로 둔다.
         trailingActions = if (chargeToContinue) { {
             onContinueGeneral?.let { continueGeneral ->
-                OutlinedButton(onClick = continueGeneral, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { Text("일반 삭제로 이어서", color = MaterialTheme.colorScheme.onSurface) }
+                OutlinedButton(onClick = continueGeneral, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    shape = MaterialTheme.shapes.medium) { Text(if (twoCaptcha) "2Captcha로 이어서" else "일반 삭제로 이어서", color = MaterialTheme.colorScheme.onSurface) }
             }
             TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("닫기", color = uiColors.textSecondary) }
         } } else null,
         resultSummary = if (halted) listOf(
             "지운 만큼만 빠지고 나머지는 돌려드려요 · 계속 멈춰 있으면 문의해 주세요".keepWords()
         ) else if (job.isActive) emptyList() else listOfNotNull(
-            job.error,
+            job.shownError,
+            job.closedGalleryNotice,
             if (job.needsSettlement) "삭제 결과를 확인하고 있어요. 끝나면 쓰지 않은 개수를 돌려드려요." else null,
             // 충전·일반 삭제로 잇는 버튼이 있으면 같은 말이라 뺀다.
             if (job.stoppedByBalance && !chargeToContinue) "충전하면 남은 글·댓글을 이어서 지울 수 있어요".keepWords() else null,
@@ -2718,11 +2681,11 @@ internal fun ProxyJobProgressCard(
     )
 }
 
-/** 함께 지울 때 시작 확인 창에 보여 줄 단계. 한 종류만 지우면 빈 목록. 동시에 지우면([together]) 순서가 없다. */
-private fun DccleanerScreenState.deletePhasesForDialog(together: Boolean): List<DeleteDialogPhase> {
+/** 함께 지울 때 시작 확인 창에 보여 줄 단계(쓴 게 없어 빠지는 종류는 뺌). 한 종류만 고르면 빈 목록. 동시에 지우면([together]) 순서가 없다. */
+internal fun DccleanerScreenState.deletePhasesForDialog(together: Boolean): List<DeleteDialogPhase> {
     if (!deleteBoth) return emptyList()
     val order = if (commentFirst && !together) listOf("comment", "posting") else listOf("posting", "comment")
-    return order.map { type ->
+    return order.filter(typesToDelete::contains).map { type ->
         val galleries = if (type == "posting") postingGallList else commentGallList
         val editing = type == deleteType
         DeleteDialogPhase(
@@ -2752,26 +2715,5 @@ private fun ProxyJob.phaseSubtitle(): String? {
     // 끝난 작업(잔고 소진·실패·취소)은 다음 단계로 넘어가지 않으니 '다음은'을 붙이지 않는다.
     return nextDeleteType?.takeIf { isActive && phaseIndex < phaseCount }?.let { "$current · 다음은 ${label(it)}" } ?: current
 }
-
-/**
- * 삭제 중 클리너 설정을 흐리게 보이되 고칠 수 없게 한다.
- * - 누름만 먼저 가로채 버튼·체크가 눌리지 않게 하고, 끌기·휠은 그대로 둬 바깥 화면은 스크롤된다.
- * - PC 키보드(Tab·Space)로 안에 들어가지 못하게 포커스를 막는다.
- * - 화면 읽기 프로그램에는 안쪽을 숨기고 꺼진 것으로만 알린다(두 번 탭으로 눌리지 않게).
- */
-internal fun Modifier.lockedWhileDeleting(): Modifier = this
-    // Material의 꺼진 요소와 같은 투명도. 파란 시작 버튼이 눌러도 될 것처럼 보이지 않게 한다.
-    .alpha(0.38f)
-    .clearAndSetSemantics { disabled() }
-    .focusProperties { onEnter = { cancelFocusChange() } }
-    .focusGroup()
-    .pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.type == PointerEventType.Press) event.changes.forEach { it.consume() }
-            }
-        }
-    }
 
 private val BALANCE_CHECK_FAILED = "남은 삭제 개수를\n확인하지 못했어요" to "인터넷 연결을 확인한 뒤 다시 눌러 주세요."

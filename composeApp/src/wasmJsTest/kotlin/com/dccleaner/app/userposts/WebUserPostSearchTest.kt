@@ -47,6 +47,7 @@ class WebUserPostSearchTest {
         assertNull(parseGalleryInput("https://gall.dcinside.com/board/lists/?no=1"))
         assertNull(parseGalleryInput("https://example.com/board/lists/?id=programming"))
         assertNull(parseGalleryInput("프로그래밍"))
+        assertNull(parseGalleryInput("https://gall.dcinside.com/person/board/lists/?id=0due"))
         assertNull(parseGalleryInput("https://gall.dcinside.com/board/lists/?id=a b"))
         assertTrue(isGalleryInput("programming"))
         assertFalse(isGalleryInput(""))

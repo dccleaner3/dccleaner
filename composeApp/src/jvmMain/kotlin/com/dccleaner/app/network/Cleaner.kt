@@ -20,6 +20,7 @@ import java.net.HttpCookie
 import java.net.URI
 import java.net.URLEncoder
 import okhttp3.JavaNetCookieJar
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -37,22 +38,10 @@ import com.dccleaner.app.runtime.containsMatchWithin
 import com.dccleaner.app.runtime.deletionRegexProblem
 import com.dccleaner.re2j.Pattern as Re2Pattern
 
-interface CleanerDebugLogger {
-    fun d(tag: String, message: String)
-    fun w(tag: String, message: String, throwable: Throwable? = null)
-    fun e(tag: String, message: String, throwable: Throwable? = null)
-}
-
-object NoOpCleanerDebugLogger : CleanerDebugLogger {
-    override fun d(tag: String, message: String) = Unit
-    override fun w(tag: String, message: String, throwable: Throwable?) = Unit
-    override fun e(tag: String, message: String, throwable: Throwable?) = Unit
-}
-
-/** 로그 파일에 남길 아이디는 앞 두 글자만. */
 /** 디시에 연결하지 못해 로그인이 실패했을 때(오프라인 등). 비밀번호를 확인하라고 하지 않는다. */
 const val LOGIN_UNREACHABLE_MESSAGE = "디시인사이드에 연결하지 못했어요.\n인터넷 연결을 확인한 뒤 다시 시도해 주세요."
 
+/** 로그 파일에 남길 아이디는 앞 두 글자만. */
 internal fun maskIdForLog(id: String): String = id.take(2) + "***"
 
 fun interface CleanerLogSink {
@@ -74,6 +63,12 @@ internal fun gallogTotalCount(doc: org.jsoup.nodes.Document): Int? =
         ?.takeIf(String::isNotEmpty)
         ?.toIntOrNull()
 
+/** 전체 목록 위 "전체(1,234)" 탭의 개수. [gallogTotalCount] 자리는 갤러리 하나를 골랐을 때만 나온다. */
+internal fun gallogAllTabCount(doc: org.jsoup.nodes.Document): Int? =
+    gallogHeadingCount(doc.select("button").map { it.text() }, "전체").replace(",", "").toIntOrNull()
+        // 로그아웃된 비공개 갤로그도 "전체(0)"이다. 로그인 표시가 있는 페이지의 0만 믿는다.
+        ?.takeIf { it > 0 || doc.selectFirst("a.btn_top_loginout") != null && !gallogLoggedOut(doc) }
+
 /** 갤로그 위 로그인 버튼이 "로그인"이면 로그인이 풀린 페이지(비공개 갤로그면 "게시물이 없습니다."가 와도 믿으면 안 된다). */
 internal fun gallogLoggedOut(doc: org.jsoup.nodes.Document): Boolean {
     val button = doc.selectFirst("a.btn_top_loginout")
@@ -82,19 +77,14 @@ internal fun gallogLoggedOut(doc: org.jsoup.nodes.Document): Boolean {
 
 internal enum class GallogListPage { LIST, PAST_END, UNREADABLE }
 
-/** 목록 위 공개 표시가 "비공개"인 갤로그(로그인이 풀렸거나 남의 눈으로 보면 글이 비어 보인다). */
-internal fun gallogShowsPrivate(doc: org.jsoup.nodes.Document): Boolean =
-    doc.select("div.option_sort.gallog span.greybox").any { it.text().trim() == "비공개" }
-
 // 실제: 끝을 넘은 쪽은 HTTP 200 + `location.replace("?p=N")` 한 줄만 온다(갤로그 목록·방명록 모두).
 private val GALLOG_PAST_END_SCRIPT = Regex("""location\.replace\(\s*["']\?p=\d+["']\s*\)""")
 
 /**
  * 갤로그 목록 응답의 종류. 로그인 풀림·목록 구조 없는 알 수 없는 페이지(알림 스크립트 등)는 [GallogListPage.UNREADABLE].
- * [guest](로그인 없이 남의 공개 갤로그를 읽을 때)면 로그인 안 된 화면도 목록으로 읽는다(비공개 표시는 부르는 쪽이 본다).
  */
-internal fun gallogListPage(doc: org.jsoup.nodes.Document, html: String, guest: Boolean = false): GallogListPage = when {
-    !guest && gallogLoggedOut(doc) -> GallogListPage.UNREADABLE
+internal fun gallogListPage(doc: org.jsoup.nodes.Document, html: String): GallogListPage = when {
+    gallogLoggedOut(doc) -> GallogListPage.UNREADABLE
     doc.selectFirst(".cont_listbox, .gallog_empty, div.option_sort.gallog") != null -> GallogListPage.LIST
     GALLOG_PAST_END_SCRIPT.containsMatchIn(html) -> GallogListPage.PAST_END
     else -> GallogListPage.UNREADABLE
@@ -102,6 +92,17 @@ internal fun gallogListPage(doc: org.jsoup.nodes.Document, html: String, guest: 
 
 internal fun loginBoxShowsLoggedIn(html: String): Boolean =
     Jsoup.parse(html).select("#login_box .logout").isNotEmpty()
+
+/** 로그인 POST 응답의 `alert("…")` 문구(디시가 거절 이유를 이렇게 보낸다). */
+internal fun loginSubmitAlert(body: String): String? =
+    Regex("""alert\(\s*(["'])(.*?)\1\s*\)""", RegexOption.DOT_MATCHES_ALL).find(body)?.groupValues?.get(2)?.trim()
+
+/**
+ * PC 로그인 거절이 비밀번호 탓만은 아닌지. VPN 등으로 PC 로그인만 막힌 계정은 비밀번호 문구 끝에 [ERR_300016]처럼
+ * 코드가 붙고(모바일 로그인은 됨), 비밀번호 탓이 아닌 거절도 모바일로 한 번 더 해 본다. 맨 비밀번호 틀림은 다시 보내지 않는다.
+ */
+internal fun loginMayWorkOnMobile(submitBody: String): Boolean =
+    loginSubmitAlert(submitBody)?.let { Regex("""\[ERR_\d+]""").containsMatchIn(it) || !it.contains("비밀번호") } ?: false
 
 data class MonitoredWrittenPost(
     val gallogNo: Long,
@@ -242,10 +243,10 @@ internal fun parseMonitoredCommentPage(text: String): MonitoredCommentPage? = ru
 
 class Cleaner private constructor(
     private val logSink: CleanerLogSink? = null,
-    private val debugLogger: CleanerDebugLogger = NoOpCleanerDebugLogger,
     private val loginBoxUrl: String,
-    private val loginSubmitUrl: String
-) : CleanerPort, CommentMonitorPort, com.dccleaner.app.recap.RecapGallog {
+    private val loginSubmitUrl: String,
+    private val mobileLoginUrl: String = MOBILE_LOGIN_URL
+) : CleanerPort, CommentMonitorPort {
     companion object {
 
         private const val USER_AGENT =
@@ -269,7 +270,6 @@ class Cleaner private constructor(
 
         // 모바일 로그인(개발자 모드). 흐름은 dcinside.js의 mobileLogin과 같다.
         private const val MOBILE_LOGIN_URL = "https://msign.dcinside.com/login"
-        private const val MOBILE_LOGIN_ACCESS_URL = "https://msign.dcinside.com/login/access"
         private const val MOBILE_RETURN_URL = "https://m.dcinside.com"
         private const val MOBILE_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 10; SM-G973N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.77 Mobile Safari/537.36"
@@ -278,11 +278,9 @@ class Cleaner private constructor(
     }
 
     constructor(
-        logSink: CleanerLogSink? = null,
-        debugLogger: CleanerDebugLogger = NoOpCleanerDebugLogger
+        logSink: CleanerLogSink? = null
     ) : this(
         logSink,
-        debugLogger,
         "$BASE_URL/main/login_box",
         "https://sign.dcinside.com/login/member_check"
     )
@@ -291,8 +289,8 @@ class Cleaner private constructor(
         loginBoxUrl: String,
         loginSubmitUrl: String,
         logSink: CleanerLogSink? = null,
-        debugLogger: CleanerDebugLogger = NoOpCleanerDebugLogger
-    ) : this(logSink, debugLogger, loginBoxUrl, loginSubmitUrl)
+        mobileLoginUrl: String = MOBILE_LOGIN_URL
+    ) : this(logSink, loginBoxUrl, loginSubmitUrl, mobileLoginUrl)
 
 
     private val cookieManager = CookieManager().apply {
@@ -303,8 +301,6 @@ class Cleaner private constructor(
     private val loginMutex = Mutex()
 
     private var userId: String = ""
-    /** 로그인 없이 [userId]의 갤로그를 읽는 Cleaner([asGuestOf]). 로그인 안 된 화면도 목록으로 읽는다. */
-    private var guest = false
     private val postList = ArrayDeque<String>()
     private val postUrlMap = mutableMapOf<String, String>() // postNo -> URL 매핑
     private val postDcconMap = mutableMapOf<String, Boolean>() // postNo -> DCcon 여부
@@ -365,14 +361,7 @@ class Cleaner private constructor(
 
     override fun getPostListSize(): Int = postList.size
 
-    override fun getPostList(): List<String> = postList.toList()
-
     override fun getFirstPost(): String? = postList.firstOrNull()
-
-    fun setPostList(posts: List<String>) {
-        postList.clear()
-        postList.addAll(posts)
-    }
 
     override fun removeFirstPost() {
         if (postList.isNotEmpty()) {
@@ -435,27 +424,22 @@ class Cleaner private constructor(
 
     override fun getUserId(): String = userId
 
-    /**
-     * 로그인 없이 [uid]의 갤로그를 읽게 한다(로그인 없이 만드는 리캡). 로그인한 적 없는 새 Cleaner에만 쓴다:
-     * 리캡이 따로 들고 있고 삭제·방명록에는 쓰지 않는다.
-     */
-    internal fun asGuestOf(uid: String): Cleaner = apply {
-        userId = uid
-        guest = true
-    }
+    /** 디시 시계 − 기기 시계. 갤로그 응답마다 다시 잰다(Date 머리가 없으면 그대로). */
+    @Volatile private var clockOffset = 0L
 
-    /** 이 Cleaner와 같은 앱 로그로 쓰는, 로그인 없이 [uid]의 갤로그를 읽는 새 Cleaner(쿠키·로그인은 나누지 않는다). */
-    internal fun newGuest(uid: String): Cleaner = Cleaner(logSink, debugLogger).asGuestOf(uid)
+    /** 오늘(한국 시간). 기기 시계가 틀리면 작성일 조건이 남길 글을 지우므로 디시 시계로 맞춘다. */
+    private fun today(): LocalDate =
+        Instant.ofEpochMilli(System.currentTimeMillis() + clockOffset).atZone(DC_ZONE_ID).toLocalDate()
 
     override fun getPostAgeDays(postNo: String): Long? {
         val postDate = getPostDate(postNo) ?: return null
-        return ChronoUnit.DAYS.between(postDate, LocalDate.now(DC_ZONE_ID))
+        return ChronoUnit.DAYS.between(postDate, today())
     }
 
     /** 갤로그 요청은 어느 기능이든 한 줄로 서서 하나씩 나가고, 막힌 동안 GET은 보내지 않는다([GallogWork.send]: [GallogBlockedException]). POST는 예전 그대로. */
-    private suspend fun execute(request: Request, httpClient: OkHttpClient = client): Response =
+    private suspend fun execute(request: Request, httpClient: OkHttpClient = client, unspaced: Boolean = false): Response =
         if (GallogWork.isGallog(request.url.host)) {
-            GallogWork.send(request.method == "GET", ::gallogBlank, Response::close, confirm = { gallogHomeBlank(httpClient) }) { send(request, httpClient) }
+            GallogWork.send(request.method == "GET", ::gallogBlank, Response::close, confirm = { gallogHomeBlank(httpClient) }, unspaced = unspaced) { send(request, httpClient) }
         } else send(request, httpClient)
 
     /** 갤로그 첫 화면이 200 + 빈 본문인지(막힘 확인용, 문 안에서 바로 보냄). 200이 아니면 모름(null). */
@@ -476,6 +460,9 @@ class Cleaner private constructor(
             }
 
             override fun onResponse(call: Call, response: Response) {
+                if (GallogWork.isGallog(request.url.host)) response.headers.getDate("Date")?.let {
+                    clockOffset = clockOffsetMillis(it.time, response.sentRequestAtMillis, response.receivedResponseAtMillis)
+                }
                 if (continuation.isActive) {
                     continuation.resume(response) { _, responseToClose, _ -> responseToClose.close() }
                 } else {
@@ -550,9 +537,8 @@ class Cleaner private constructor(
     }
 
 
-    override fun resetCaptchaState() {
-        debugLogger.d("Cleaner", "Captcha state reset - clearing internal states")
-    }
+    /** 디시 요청에 `ci_t`로 보내는 쿠키 값. */
+    private fun ciToken(): String? = cookieManager.cookieStore.cookies.find { it.name == "ci_c" }?.value
 
     private fun clearAuthenticationState() {
         userId = ""
@@ -563,15 +549,16 @@ class Cleaner private constructor(
         GalleryKinds.stop()
         clearAuthenticationState()
         clearPostData()
-        resetCaptchaState()
     }
 
-    override suspend fun checkLoginSession(): Boolean? = loginMutex.withLock {
+    suspend fun checkLoginSession(): Boolean? = loginMutex.withLock {
         withContext(Dispatchers.IO) {
             if (userId.isBlank()) return@withContext false
             try {
                 execute(buildRequest(loginBoxUrl, createLoginBoxHeaders())).use { response ->
-                    if (response.isSuccessful) loginBoxShowsLoggedIn(response.body.string()) else null
+                    // 로그아웃 상태의 상자에는 #login_box가 없고 #login_process만 있다(2026-12-23 실제 응답). 둘 다 없는 페이지(빈 본문·점검 안내)는 만료가 아니라 모르는 것이다.
+                    response.takeIf { it.isSuccessful }?.body?.string()
+                        ?.takeIf { Jsoup.parse(it).selectFirst("#login_box, #login_process") != null }?.let(::loginBoxShowsLoggedIn)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -586,17 +573,25 @@ class Cleaner private constructor(
      * 모바일 로그인 페이지(msign)로 로그인하고 PHPSESSID만 돌려준다. 다른 쿠키는 버린다.
      * 로그인 페이지 → 사전 확인(/login/access) → 로그인 POST 순서이고, 실패하면 null.
      */
+    /** 디시 장애(5xx·403·429·빈 본문)는 비밀번호 탓이 아니므로 연결 실패로 넘긴다. */
+    private suspend fun failIfBroken(step: String, code: Int, body: String) {
+        if (code !in 500..599 && code != 403 && code != 429 && !(code in 200..299 && body.isBlank())) return
+        logSink?.addLog("Cleaner", "로그인 응답 오류: $step HTTP $code, ${body.length}자")
+        throw IOException()
+    }
+
     private suspend fun mobileLoginSessionId(userId: String, userPw: String): String? {
         val jar = CookieManager().apply { setCookiePolicy(CookiePolicy.ACCEPT_ALL) }
         val mobile = client.newBuilder().cookieJar(JavaNetCookieJar(jar)).build()
-        val pageUrl = "$MOBILE_LOGIN_URL?r_url=${URLEncoder.encode(MOBILE_RETURN_URL, Charsets.UTF_8)}"
+        // 문자열 판: Charset을 받는 판은 안드로이드 13부터라 8~12에서 앱이 꺼진다.
+        val pageUrl = "$mobileLoginUrl?r_url=${URLEncoder.encode(MOBILE_RETURN_URL, "UTF-8")}"
         val htmlHeaders = mapOf(
             "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language" to "ko,en-US;q=0.9,en;q=0.8"
         )
 
         val page = Jsoup.parse(execute(buildRequest(pageUrl, htmlHeaders + ("Referer" to MOBILE_RETURN_URL),
-            userAgent = MOBILE_USER_AGENT), mobile).use { it.body.string() })
+            userAgent = MOBILE_USER_AGENT), mobile).use { r -> r.body.string().also { failIfBroken("모바일 로그인 화면", r.code, it) } })
         val csrfToken = page.selectFirst("meta[name=csrf-token]")?.attr("content").orEmpty()
         var conKey = page.selectFirst("#conKey")?.attr("value").orEmpty()
         val returnUrl = page.selectFirst("#r_url")?.attr("value")?.ifBlank { null } ?: MOBILE_RETURN_URL
@@ -609,13 +604,13 @@ class Cleaner private constructor(
         val access = FormBody.Builder()
             .add("token_verify", "dc_login").add("conKey", conKey).add("code", userId).add("randcode", "undefined")
             .build()
-        val accessText = execute(buildRequest(MOBILE_LOGIN_ACCESS_URL, mapOf(
+        val accessText = execute(buildRequest("$mobileLoginUrl/access", mapOf(
             "Accept" to "*/*",
             "X-Requested-With" to "XMLHttpRequest",
-            "Origin" to "https://msign.dcinside.com",
+            "Origin" to mobileLoginUrl.substringBefore("/login"),
             "Referer" to pageUrl,
             "X-CSRF-TOKEN" to csrfToken
-        ), access, MOBILE_USER_AGENT), mobile).use { it.body.string() }
+        ), access, MOBILE_USER_AGENT), mobile).use { r -> r.body.string().also { if (r.code in 500..599) failIfBroken("모바일 로그인 사전 확인", r.code, it) } }
         val preflight = runCatching { Json.parseToJsonElement(accessText).jsonObject }.getOrNull()
         if (preflight?.get("result")?.jsonPrimitive?.booleanOrNull == false) {
             logSink?.addLog("Cleaner", "모바일 로그인 사전 확인 실패: ${preflight.stringValue("message").ifBlank { "이유 없음" }}")
@@ -628,17 +623,33 @@ class Cleaner private constructor(
             .add("conKey", conKey).add("r_url", returnUrl).add("_token", formToken.ifBlank { csrfToken })
             .build()
         // 성공하면 m.dcinside.com으로 넘어가며(307은 같은 본문으로 다시 보낸다) OkHttp가 따라간다. 넘어가지 않고 200이면 실패다.
-        val redirected = execute(buildRequest(MOBILE_LOGIN_URL, htmlHeaders + mapOf(
-            "Origin" to "https://msign.dcinside.com",
+        val redirected = execute(buildRequest(mobileLoginUrl, htmlHeaders + mapOf(
+            "Origin" to mobileLoginUrl.substringBefore("/login"),
             "Referer" to pageUrl,
             "X-CSRF-TOKEN" to csrfToken
-        ), form, MOBILE_USER_AGENT), mobile).use { it.priorResponse != null }
+        ), form, MOBILE_USER_AGENT), mobile).use { r ->
+            // 넘어갔으면 로그인은 된 것이고, 코드는 넘어간 곳(모바일 메인)의 것이다.
+            // OkHttp가 503을 스스로 다시 보내도 priorResponse가 생기므로 넘어간 응답이 있는지로 본다.
+            val moved = generateSequence(r.priorResponse) { it.priorResponse }.any { it.isRedirect }
+            if (!moved) failIfBroken("모바일 로그인 제출", r.code, r.body.string())
+            moved
+        }
         if (!redirected) {
             logSink?.addLog("Cleaner", "모바일 로그인 실패: 아이디·비밀번호 확인 필요")
             return null
         }
         return jar.cookieStore.cookies.firstOrNull { it.name == "PHPSESSID" }?.value
             .also { if (it == null) logSink?.addLog("Cleaner", "모바일 로그인 후 PHPSESSID를 받지 못함") }
+    }
+
+    /** 모바일 로그인 세션을 PC 요청(갤로그·삭제)도 쓰도록 dcinside.com 전체에 심는다. */
+    private fun useMobileSession(sessionId: String) {
+        val host = URI(loginBoxUrl).host
+        cookieManager.cookieStore.add(URI(loginBoxUrl), HttpCookie("PHPSESSID", sessionId).apply {
+            domain = if (host.endsWith("dcinside.com")) ".dcinside.com" else host
+            path = "/"
+            version = 0
+        })
     }
 
     /** 마지막 [login]이 디시에 연결하지 못해 실패했는지(비밀번호가 틀린 것과 다르게 알린다). */
@@ -655,31 +666,27 @@ class Cleaner private constructor(
                 logSink?.addLog("Cleaner", "로그인 시작: ${maskIdForLog(trimmedUserId)}${if (mobile) " (모바일)" else ""}")
 
                 try {
+                    var submitBody = ""
+                    var submitCode = 0 // 모바일 로그인은 0
                     if (mobile) {
                         val sessionId = mobileLoginSessionId(trimmedUserId, userPw) ?: run {
                             clearAuthenticationState()
                             return@withContext false
                         }
-                        // PC 요청(갤로그·삭제)이 같은 세션으로 나가도록 dcinside.com 전체에 심는다.
-                        cookieManager.cookieStore.add(URI(BASE_URL), HttpCookie("PHPSESSID", sessionId).apply {
-                            domain = ".dcinside.com"
-                            path = "/"
-                            version = 0
-                        })
+                        useMobileSession(sessionId)
                     } else {
                         val request = buildRequest(loginBoxUrl, createLoginBoxHeaders())
                         val response = execute(request)
 
                         val html = response.body.string()
+                        failIfBroken("로그인 상자", response.code, html)
                         val doc = Jsoup.parse(html)
                         val inputElements = doc.select("#login_process input[type=hidden]")
 
                         val loginData = serializeForm(inputElements)
                         loginData["user_id"] = trimmedUserId
                         loginData["pw"] = userPw
-                        loginData["ci_t"] = cookieManager.cookieStore.cookies
-                            .find { it.name == "ci_c" }
-                            ?.value ?: ""
+                        loginData["ci_t"] = ciToken().orEmpty()
 
                         val formBody = FormBody.Builder().apply {
                             loginData.forEach { (k, v) -> add(k, v) }
@@ -690,13 +697,28 @@ class Cleaner private constructor(
                             createLoginBoxHeaders(),
                             formBody
                         )
-                        execute(loginRequest).close() // 응답만 소비
+                        submitBody = execute(loginRequest).use { submitCode = it.code; it.body.string() }
                     }
 
                     val checkRequest = buildRequest(loginBoxUrl, createLoginBoxHeaders())
                     val checkResponse = execute(checkRequest)
                     val checkHtml = checkResponse.body.string()
-                    val loginSuccess = loginBoxShowsLoggedIn(checkHtml)
+                    var loginSuccess = loginBoxShowsLoggedIn(checkHtml)
+                    // 로그인됐으면 앞 응답이 이상했어도 성공이다. 거절 문구가 왔으면 비밀번호 탓이니 연결 실패로 보지 않는다.
+                    if (!loginSuccess && loginSubmitAlert(submitBody) == null) {
+                        failIfBroken("제출", submitCode, submitBody)
+                        failIfBroken("확인", checkResponse.code, checkHtml)
+                    }
+                    if (!loginSuccess && !mobile && loginMayWorkOnMobile(submitBody)) {
+                        logSink?.addLog("Cleaner", "PC 로그인이 거절돼 모바일 로그인으로 한 번 더 시도")
+                        cookieManager.cookieStore.removeAll()
+                        loginSuccess = mobileLoginSessionId(trimmedUserId, userPw)?.let { sessionId ->
+                            useMobileSession(sessionId)
+                            loginBoxShowsLoggedIn(execute(buildRequest(loginBoxUrl, createLoginBoxHeaders())).use { r ->
+                                r.body.string().also { failIfBroken("확인", r.code, it) }
+                            })
+                        } ?: false
+                    }
                     if (loginSuccess) {
                         this@Cleaner.userId = normalizedUserId
                     } else {
@@ -765,9 +787,7 @@ class Cleaner private constructor(
             val formData = mutableMapOf<String, String>()
 
 
-            val ci_t = cookieManager.cookieStore.cookies
-                .find { it.name == "ci_c" }
-                ?.value ?: ""
+            val ci_t = ciToken().orEmpty()
 
             formData["ci_t"] = ci_t
             formData["no"] = postNo
@@ -779,7 +799,6 @@ class Cleaner private constructor(
             if (solveCaptcha) {
                 logSink?.addLog("Cleaner", "캡챠 해결 시도 중 - postNo: $postNo")
                 val captchaResponse = solveCaptchaInternal(gallogUrl)
-                debugLogger.d("Cleaner", "Captcha response received: ${captchaResponse?.length ?: 0} chars")
                 logSink?.addLog("Cleaner", "캡챠 응답 수신: ${captchaResponse?.length ?: 0}자")
 
                 if (captchaResponse.isNullOrEmpty()) {
@@ -792,7 +811,6 @@ class Cleaner private constructor(
                 logSink?.addLog("Cleaner", "캡챠 토큰 추가됨")
             }
 
-            debugLogger.d("Cleaner", "Delete form data prepared for post $postNo: ${formData.keys}")
 
             var formBody = FormBody.Builder().apply {
                 formData.forEach { (k, v) -> add(k, v) }
@@ -801,14 +819,11 @@ class Cleaner private constructor(
             val deleteHeaders = createDeleteHeaders().toMutableMap()
             deleteHeaders["Referer"] = userId
 
-            debugLogger.d("Cleaner", "Delete headers prepared: ${deleteHeaders.keys}")
 
             var data: JsonObject? = null
-            var requestSuccessful = false
             var needsConfirmationFallback = confirmQuestionPostUpfront
 
             for (attempt in 0 until MAX_ATTEMPT) {
-                debugLogger.d("Cleaner", "Delete attempt ${attempt + 1}/$MAX_ATTEMPT for post $postNo")
 
                 try {
                     val deleteRequest = buildRequest(
@@ -819,7 +834,6 @@ class Cleaner private constructor(
                     val deleteResponse = execute(deleteRequest)
                     val responseText = deleteResponse.body.string()
 
-                    debugLogger.d("Cleaner", "Delete response status=${deleteResponse.code}, length=${responseText.length}")
 
                     if (deleteResponse.code == 200 && responseText.isBlank()) {
                         logSink?.addLog("Cleaner", "삭제 응답이 비어 있어 제외 - postNo: $postNo")
@@ -827,7 +841,6 @@ class Cleaner private constructor(
                     }
 
                     if (isCaptchaError(responseText)) {
-                        debugLogger.w("Cleaner", "Captcha required detected - skip retry")
                         return@withContext DeleteResult.Error("captcha required")
                     }
 
@@ -840,10 +853,6 @@ class Cleaner private constructor(
                     if (deleteResponse.isSuccessful) {
                         try {
                             data = Json.parseToJsonElement(responseText).jsonObject
-                            debugLogger.d("Cleaner", "Delete JSON parsing successful")
-                            logSink?.addLog("Cleaner", "삭제 응답 파싱 성공")
-
-
                             val result = data["result"]?.jsonPrimitive?.content
                             val msg = data["msg"]?.jsonPrimitive?.content
                             val isAlreadyDeleted = result == "fail" && msg == "글 번호가 올바르지 않습니다."
@@ -875,7 +884,6 @@ class Cleaner private constructor(
                             }
 
                             if (!msg.isNullOrBlank() && isCaptchaError(msg)) {
-                                debugLogger.w("Cleaner", "Captcha required in response msg - skip retry")
                                 logSink?.addLog("Cleaner", "캡챠 필요 감지 - postNo: $postNo")
                                 return@withContext DeleteResult.Error("captcha required")
                             }
@@ -887,9 +895,7 @@ class Cleaner private constructor(
                             }
 
                             if (result == "success" || isAlreadyDeleted) {
-                                debugLogger.d("Cleaner", "Delete result: SUCCESS (or already deleted)")
                                 logSink?.addLog("Cleaner", "삭제 성공 - postNo: $postNo ${if (isAlreadyDeleted) "(이미 삭제됨)" else ""}")
-                                requestSuccessful = true
                                 break // 성공했으므로 루프 종료
                             } else {
                                 logSink?.addLog("Cleaner", "삭제 실패 응답 - result: $result, msg: $msg")
@@ -898,12 +904,10 @@ class Cleaner private constructor(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (jsonException: Exception) {
-                            debugLogger.e("Cleaner", "JSON parsing failed (length=${responseText.length})", jsonException)
                             logSink?.addLog("Cleaner", "JSON 파싱 실패 - postNo: $postNo: ${jsonException.message}")
 
                         }
                     } else {
-                        debugLogger.e("Cleaner", "HTTP request failed with status: ${deleteResponse.code}")
                         logSink?.addLog("Cleaner", "HTTP 요청 실패 - status: ${deleteResponse.code}")
 
                     }
@@ -911,21 +915,15 @@ class Cleaner private constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    debugLogger.e("Cleaner", "Network error on attempt ${attempt + 1}", e)
                     logSink?.addLog("Cleaner", "네트워크 오류 (시도 ${attempt + 1}): ${e.message}")
                 }
 
 
                 if (!retryOnFailure) break
                 if (attempt < MAX_ATTEMPT - 1) {
-                    debugLogger.d("Cleaner", "Retrying in 10 seconds...")
                     logSink?.addLog("Cleaner", "10초 후 재시도...")
                     delay(10_000)
                 }
-            }
-
-            if (!requestSuccessful) {
-                debugLogger.e("Cleaner", "All $MAX_ATTEMPT attempts failed for post $postNo")
             }
 
             data?.let { jsonData ->
@@ -968,29 +966,7 @@ class Cleaner private constructor(
                 }
                 if (gallogRequestedGalleryUnavailable(doc, html, gno)) return@withContext 1
 
-                var pages = 1
-                val pagingElements = doc.select(".bottom_paging_box > a")
-
-                try {
-                    if (pagingElements.isNotEmpty()) {
-                        val last = pagingElements.last() ?: return@withContext -1
-                        if (last.text() == "끝") {
-                            val href = last.attr("href")
-                            pages = href.split("&p=").lastOrNull()?.toIntOrNull() ?: 1
-                        } else {
-                            pages = last.text().toIntOrNull() ?: 1
-                        }
-                    } else {
-                        val emElement = doc.selectFirst(".bottom_paging_box > em")
-                        if (emElement?.text() == "1") {
-                            pages = 1
-                        }
-                    }
-                } catch (_: Exception) {
-                    return@withContext -1
-                }
-
-                return@withContext pages
+                return@withContext lastPageOf(doc.select(".bottom_paging_box > a").map { it.text() to it.attr("href") })
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1008,9 +984,7 @@ class Cleaner private constructor(
     override suspend fun readPostList(gno: String, postType: String, page: Int): GallogListRead =
         readGallogList(gno, postType, page, cachePostData = true)
 
-    override suspend fun readRecapList(type: String, page: Int): GallogListRead = readGallogList("", type, page, cachePostData = false)
-
-    /** [getPostList]와 같고, 못 받은 까닭([GallogListRead.failure])과 비공개 표시도 함께 준다(내 디시 리캡의 로그·안내에 쓴다). */
+    /** [getPostList]와 같고, 못 받은 까닭([GallogListRead.failure])도 함께 준다. */
     internal suspend fun readGallogList(
         gno: String,
         postType: String,
@@ -1031,23 +1005,18 @@ class Cleaner private constructor(
                 response.body.string()
             }
             val doc = Jsoup.parse(html)
-            val privateMark = gallogShowsPrivate(doc)
-            // 로그인 없이 보면 비공개 갤로그는 "게시물이 없습니다."로 온다: 빈 목록이 아니라 읽을 수 없는 것으로(다시 받아도 같다).
-            if (guest && privateMark) return@withContext GallogListRead(PostListResult.Failed, "비공개", privateGallog = true, loggedOut = true)
-
-            when (gallogListPage(doc, html, guest)) {
+            when (gallogListPage(doc, html)) {
                 // 로그인 풀림·알 수 없는 페이지를 빈 목록으로 보면 "0개 지움, 완료"가 된다.
-                // 손님은 늘 로그인 안 된 화면이라 이상한 페이지를 "로그인 풀림"으로 보지 않는다(다시 받기로).
-                GallogListPage.UNREADABLE -> return@withContext if (!guest && gallogLoggedOut(doc)) {
-                    GallogListRead(PostListResult.Failed, "로그인 풀림", privateMark, loggedOut = true)
-                } else GallogListRead(PostListResult.Failed, if (html.isBlank()) "빈 응답" else "읽을 수 없는 페이지", privateMark)
+                GallogListPage.UNREADABLE -> return@withContext if (gallogLoggedOut(doc)) {
+                    GallogListRead(PostListResult.Failed, "로그인 풀림", loggedOut = true)
+                } else GallogListRead(PostListResult.Failed, if (html.isBlank()) "빈 응답" else "읽을 수 없는 페이지")
                 // 끝을 넘은 쪽 = 그 갤러리의 끝. 스크립트에 갤러리 번호가 없어도 다른 갤러리 응답이 아니다.
                 GallogListPage.PAST_END -> return@withContext GallogListRead(PostListResult.Success(emptyList()))
                 GallogListPage.LIST -> Unit
             }
 
             if (gallogRequestedGalleryUnavailable(doc, html, gno)) {
-                return@withContext GallogListRead(PostListResult.Success(emptyList(), totalCount = 0), privateGallog = privateMark)
+                return@withContext GallogListRead(PostListResult.Success(emptyList(), totalCount = 0))
             }
 
             val requestedGalleryMatched = gallogResponseMatchesRequestedGallery(html, gno)
@@ -1058,7 +1027,7 @@ class Cleaner private constructor(
                     emptyList(),
                     requestedGalleryMatched = requestedGalleryMatched,
                     totalCount = totalCount
-                ), privateGallog = privateMark)
+                ))
             }
 
             val collectedPosts = postListElements.reversed().mapNotNull { element ->
@@ -1068,10 +1037,6 @@ class Cleaner private constructor(
 
                 if (postNoAttr.isNotEmpty()) {
                     val isDccon = linkElement?.selectFirst(".comment_dccon") != null
-                    // 같은 디시콘은 src 주소가 글자 그대로 같다(리캡의 "가장 많이 쓴 디시콘"이 이 주소로 센다).
-                    val dcconUrl = linkElement?.selectFirst(".written_dccon")
-                        ?.let { it.attr("src").ifBlank { it.attr("data-src") }.ifBlank { it.selectFirst("source")?.attr("src").orEmpty() } }
-                        ?.takeIf(String::isNotBlank)
                     val text = gallogListItemText(linkElement, postType)
                     val postDate = parseGallogDate(linkElement?.selectFirst(".date")?.text())
                     val galleryName = linkElement?.selectFirst(".gall_name")?.ownText()?.trim()?.takeIf(String::isNotEmpty)
@@ -1088,9 +1053,7 @@ class Cleaner private constructor(
                         isDccon = isDccon,
                         text = text,
                         date = postDate?.toString(),
-                        galleryName = galleryName,
-                        dcconUrl = dcconUrl,
-                        commentCount = if (postType == "posting") gallogCommentNum(linkElement?.selectFirst(".comment_num")?.text()) else null
+                        galleryName = galleryName
                     )
                 } else {
                     null
@@ -1102,7 +1065,7 @@ class Cleaner private constructor(
                 requestedGalleryMatched = requestedGalleryMatched,
                 totalCount = totalCount,
                 collectedPosts = collectedPosts
-            ), privateGallog = privateMark)
+            ))
         } catch (e: CancellationException) {
             throw e
         } catch (e: GallogBlockedException) {
@@ -1110,64 +1073,6 @@ class Cleaner private constructor(
         } catch (e: Exception) {
             return@withContext GallogListRead(PostListResult.Failed, "통신 오류 ${e.javaClass.simpleName}")
         }
-    }
-
-    /**
-     * 내 갤로그 달력 한 달([year]년 [month]월). 활동한 날마다 글·댓글 수가 든 HTML 조각이 온다(풀기는 리캡이 한다).
-     * 디시 웹 달력처럼 `ci_c` 쿠키 값을 `ci_t`로 보낸다. 쿠키가 없으면 갤로그 첫 화면을 한 번 받아 만들고, 그래도 없으면 못 받은 것으로 본다.
-     */
-    override suspend fun gallogCalendar(year: Int, month: Int): GallogCalendarReply = withContext(Dispatchers.IO) {
-        try {
-            // 다른 갤로그 요청(삭제·방명록)과 같은 방식으로 ci_c 쿠키를 찾는다.
-            fun token() = cookieManager.cookieStore.cookies.find { it.name == "ci_c" }?.value
-            if (token() == null) {
-                val code = execute(buildRequest("$GALLOG_URL/$userId")).use { it.code }
-                if (code == 403) return@withContext GallogCalendarReply(null, blocked = true, failure = "갤로그 첫 화면 403")
-                if (code !in 200..299) return@withContext GallogCalendarReply(null, failure = "갤로그 첫 화면 HTTP $code")
-                // 첫 화면과 달력 사이도 목록 쪽 사이와 같은 간격을 둔다.
-                delay(PAGE_REQUEST_DELAY)
-            }
-            val ciToken = token() ?: return@withContext GallogCalendarReply(null, failure = "ci_c 없음")
-            val url = "$GALLOG_URL/$userId/ajax/calendar_ajax/get_history?ci_t=${URLEncoder.encode(ciToken, "UTF-8")}&y=$year&m=$month&o=0"
-            execute(buildRequest(url, mapOf("X-Requested-With" to "XMLHttpRequest", "Referer" to "$GALLOG_URL/$userId"))).use { response ->
-                when {
-                    response.code == 403 -> GallogCalendarReply(null, blocked = true, failure = "403")
-                    !response.isSuccessful -> GallogCalendarReply(null, failure = "HTTP ${response.code}")
-                    else -> GallogCalendarReply(response.body.string())
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: GallogBlockedException) {
-            GallogCalendarReply(null, failure = "갤로그 막힘", gallogBlocked = true)
-        } catch (e: Exception) {
-            GallogCalendarReply(null, failure = "통신 오류 ${e.javaClass.simpleName}")
-        }
-    }
-
-    /** 갤로그 첫 화면(로그인 없이 만드는 리캡: 닉네임·비공개 칸 확인). 받으면 달력에 쓰는 ci_c 쿠키도 생긴다. */
-    override suspend fun gallogHome(): GallogHomeReply = withContext(Dispatchers.IO) {
-        try {
-            execute(buildRequest("$GALLOG_URL/$userId")).use { response ->
-                when {
-                    response.code == 404 -> GallogHomeReply(null, notFound = true, failure = "404")
-                    response.code == 403 -> GallogHomeReply(null, blocked = true, failure = "403")
-                    !response.isSuccessful -> GallogHomeReply(null, failure = "HTTP ${response.code}")
-                    else -> GallogHomeReply(response.body.string())
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: GallogBlockedException) {
-            GallogHomeReply(null, failure = "갤로그 막힘", gallogBlocked = true)
-        } catch (e: Exception) {
-            GallogHomeReply(null, failure = "통신 오류 ${e.javaClass.simpleName}")
-        }
-    }
-
-    /** 앱 로그에 한 줄(개인 정보 없이 쓸 것). 리캡처럼 Cleaner 밖에서 도는 일이 쓴다. */
-    override suspend fun appLog(tag: String, message: String) {
-        logSink?.addLog(tag, message)
     }
 
     override suspend fun getRecentWrittenPosts(page: Int): List<MonitoredWrittenPost>? =
@@ -1178,8 +1083,13 @@ class Cleaner private constructor(
                     if (!response.isSuccessful) return@withContext null
                     val html = response.body.string()
                     val doc = Jsoup.parse(html)
-                    // 빈 목록으로 답하면 감시가 기준 0으로 예전 글까지 지켜본다. 끝을 넘은 쪽·로그인 풀림은 "모름".
-                    if (gallogListPage(doc, html) != GallogListPage.LIST) return@withContext null
+                    // 빈 목록으로 답하면 감시가 기준 0으로 예전 글까지 지켜본다. 첫 쪽이 이상하거나 로그인이 풀렸으면 "모름".
+                    when (gallogListPage(doc, html)) {
+                        GallogListPage.LIST -> Unit
+                        // 뒤쪽은 끝을 넘은 것이라 정말 글이 없다. "못 받음"과 섞으면 감시가 기준을 못 올린다.
+                        GallogListPage.PAST_END -> return@withContext if (page > 1) emptyList() else null
+                        GallogListPage.UNREADABLE -> return@withContext null
+                    }
                     doc.select(".cont_listbox > li").mapNotNull { item ->
                         val gallogNo = item.attr("data-no").toLongOrNull() ?: return@mapNotNull null
                         val href = item.selectFirst(".gall_linkbox .link")?.attr("href")
@@ -1196,6 +1106,7 @@ class Cleaner private constructor(
                             galleryType = when {
                                 "/mini/board/" in href -> "MI"
                                 "/mgallery/board/" in href -> "M"
+                                "/person/board/" in href -> "PR"
                                 else -> "G"
                             },
                             postUrl = href
@@ -1205,7 +1116,6 @@ class Cleaner private constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                debugLogger.w("Cleaner", "댓글 자동 정리 글 목록 조회 실패", e)
                 null
             }
         }
@@ -1245,13 +1155,15 @@ class Cleaner private constructor(
                         .add("nptest", "")
                         .build()
                     execute(buildRequest("$GALL_BASE_URL/board/comment/", headers, body)).use { response ->
-                        if (!response.isSuccessful) return@withContext null
+                        if (!response.isSuccessful) {
+                            CommentListPace.shared.unknown()
+                            return@withContext null
+                        }
                         val text = response.body.string()
                         // 200·빈 본문 = 디시가 막음: 앱 전체가 잠시 쉰다(이번 확인은 실패로).
-                        if (text.isBlank()) CommentListPace.shared.blocked()
+                        if (text.isBlank()) CommentListPace.shared.blocked() else CommentListPace.shared.cleared()
                         val parsed = parseMonitoredCommentPage(text)
                             ?: return@withContext null
-                        CommentListPace.shared.cleared()
                         if (page == 1) {
                             pageCount = maxOf(1, (parsed.totalCount + 99) / 100)
                         }
@@ -1263,7 +1175,7 @@ class Cleaner private constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                debugLogger.w("Cleaner", "댓글 자동 정리 댓글 조회 실패: ${post.key}", e)
+                CommentListPace.shared.unknown()
                 null
             }
         }
@@ -1271,7 +1183,7 @@ class Cleaner private constructor(
     /** 디시콘 [path]가 든 팩(번호·이름·팩 안 모든 콘 주소). 디시 웹의 "디시콘 보기"가 쓰는 요청이다. 못 받으면 null. */
     suspend fun dcconPackage(path: String): DcconPackage? = withContext(Dispatchers.IO) {
         try {
-            val ciToken = cookieManager.cookieStore.cookies.find { it.name == "ci_c" }?.value.orEmpty()
+            val ciToken = ciToken().orEmpty()
             val body = FormBody.Builder().add("ci_t", ciToken).add("package_idx", "").add("code", path).build()
             val headers = mapOf("Accept" to "*/*", "X-Requested-With" to "XMLHttpRequest", "Origin" to GALL_BASE_URL, "Referer" to "$GALL_BASE_URL/")
             execute(buildRequest("$GALL_BASE_URL/dccon/package_detail", headers, body)).use { response ->
@@ -1281,13 +1193,12 @@ class Cleaner private constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            debugLogger.w("Cleaner", "디시콘 팩 정보 조회 실패", e)
             null
         }
     }
 
     /** 디시콘 그림(gif·png, 움직이는 콘은 첫 장면용). 디시 주소를 Referer로 붙여야 받아진다. 너무 크거나 못 받으면 null. */
-    override suspend fun dcconImage(path: String): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun dcconImage(path: String): ByteArray? = withContext(Dispatchers.IO) {
         try {
             execute(buildRequest("https://dcimg5.dcinside.com/dccon.php?no=$path", mapOf("Referer" to "$GALL_BASE_URL/"))).use { response ->
                 val length = response.body.contentLength()
@@ -1305,7 +1216,7 @@ class Cleaner private constructor(
         commentId: String
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val ciToken = cookieManager.cookieStore.cookies.find { it.name == "ci_c" }?.value.orEmpty()
+            val ciToken = ciToken().orEmpty()
             if (ciToken.isBlank()) return@withContext false
             val body = FormBody.Builder()
                 .add("ci_t", ciToken)
@@ -1335,7 +1246,6 @@ class Cleaner private constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            debugLogger.w("Cleaner", "댓글 자동 삭제 실패: ${post.key}/$commentId", e)
             false
         }
     }
@@ -1343,7 +1253,7 @@ class Cleaner private constructor(
     private fun parseGallogDate(dateText: String?): LocalDate? {
         val text = dateText?.trim().orEmpty()
         if (text.isEmpty()) return null
-        val today = LocalDate.now(DC_ZONE_ID)
+        val today = today()
 
         return when {
             Regex("""\d{4}\.\d{2}\.\d{2}""").matches(text) -> {
@@ -1380,25 +1290,23 @@ class Cleaner private constructor(
         }
     }
 
+    /** 글 보기 한 쪽의 (응답 코드, 본문). 디시가 막았으면 풀릴 때까지 기다렸다 다시 받고, 오래 안 풀리면 [BoardBlockedException]. */
+    private suspend fun boardPage(url: String): Pair<Int, String> =
+        CommentListPace.boardPages.whenOpen(blank = { (code, body) -> CommentListPace.blankPage(code, body) }) {
+            execute(buildRequest(url)).use { it.code to if (it.isSuccessful) it.body.string() else "" }
+        } ?: throw BoardBlockedException()
+
     /**
      * 글의 상세 정보 (추천 수, 댓글 수, 조회 수) 가져오기
      */
     override suspend fun getPostDetails(postUrl: String): PostDetails? = withContext(Dispatchers.IO) {
         try {
-            val request = buildRequest(postUrl)
-            execute(request).use { response ->
-                if (response.code == 404) {
-                    debugLogger.d("Cleaner", "Post details returned 404, treating counts as zero - URL: $postUrl")
+            boardPage(postUrl).let { (code, html) ->
+                if (code == 404) {
                     return@withContext PostDetails(recommendCount = 0, commentCount = 0, viewCount = 0)
                 }
 
-                if (!response.isSuccessful) {
-                    debugLogger.w("Cleaner", "Post details request failed - URL: $postUrl, code: ${response.code}")
-                    return@withContext null
-                }
-
-                val html = response.body.string()
-                if (html.isBlank()) return@withContext null
+                if (code !in 200..299 || html.isBlank()) return@withContext null
                 val doc = Jsoup.parse(html)
                 val recommendElement = doc.selectFirst(".fr .gall_reply_num")
                 val commentWrap = doc.selectFirst(".comment_wrap[data-comment-cnt]")
@@ -1407,7 +1315,6 @@ class Cleaner private constructor(
 
                 // 성인 인증·차단 안내처럼 상세 칸이 없는 200은 그 글만의 일이다. 수를 모르는 것(남김)으로 두고 연결 실패로 세지 않는다.
                 if (recommendElement == null && commentWrap == null && legacyCommentElement == null && viewElement == null) {
-                    debugLogger.w("Cleaner", "Post details DOM not found - URL: $postUrl")
                     return@withContext PostDetails(recommendCount = null, commentCount = null, viewCount = null)
                 }
 
@@ -1425,13 +1332,13 @@ class Cleaner private constructor(
                     ?.replace("[^0-9]".toRegex(), "")
                     ?.toIntOrNull() ?: if (viewElement != null) 0 else null
 
-                debugLogger.d("Cleaner", "Post details - URL: $postUrl, 추천: $recommendCount, 댓글: $commentCount, 조회: $viewCount")
                 return@withContext PostDetails(recommendCount, commentCount, viewCount)
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: BoardBlockedException) {
+            throw e
         } catch (e: Exception) {
-            debugLogger.e("Cleaner", "Failed to get post details", e)
             return@withContext null
         }
     }
@@ -1441,25 +1348,18 @@ class Cleaner private constructor(
      */
     override suspend fun getPostWriterUid(postUrl: String): String? = withContext(Dispatchers.IO) {
         try {
-            val request = buildRequest(postUrl)
-            val html = execute(request).use { response ->
-                if (response.code == 404) {
-                    debugLogger.d("Cleaner", "Post returned 404, treating as my post (URL: $postUrl)")
-                    return@withContext userId
-                }
-                // 5xx 등은 글을 못 읽은 것(null)이다. 읽었는데 글쓴이 코드가 없는 글(빈 글자)과 다르다.
-                if (!response.isSuccessful) return@withContext null
-                response.body.string()
-            }
-            if (html.isBlank()) return@withContext null
+            val (code, html) = boardPage(postUrl)
+            if (code == 404) return@withContext userId
+            // 5xx 등은 글을 못 읽은 것(null)이다. 읽었는데 글쓴이 코드가 없는 글(빈 글자)과 다르다.
+            if (code !in 200..299 || html.isBlank()) return@withContext null
             val doc = Jsoup.parse(html)
             val writerUid = doc.selectFirst(".gall_writer[data-uid]")?.attr("data-uid") ?: ""
-            debugLogger.d("Cleaner", "Post writer UID: $writerUid (URL: $postUrl)")
             return@withContext writerUid
         } catch (e: CancellationException) {
             throw e
+        } catch (e: BoardBlockedException) {
+            throw e
         } catch (e: Exception) {
-            debugLogger.e("Cleaner", "Failed to get post writer uid", e)
             return@withContext null
         }
     }
@@ -1471,14 +1371,12 @@ class Cleaner private constructor(
                     buildRequest("$GALLOG_URL/$userId/$postType")
                 // 500 등 실패·알 수 없는 페이지는 "갤러리 없음"이 아니다(Blocked = 보이던 목록을 그대로 둔다).
                 val html = execute(request).use { response ->
-                    debugLogger.d("Cleaner", "getGallList response code: ${response.code}")
                     if (!response.isSuccessful) return@withContext GallListResult.Blocked
                     response.body.string()
                 }
                 val doc = Jsoup.parse(html)
 
                 if (gallogLoggedOut(doc)) {
-                    debugLogger.d("Cleaner", "getGallList detected an expired login session")
                     clearAuthenticationState()
                     return@withContext GallListResult.SessionExpired
                 }
@@ -1487,7 +1385,7 @@ class Cleaner private constructor(
                 val gallListElements =
                     doc.select("div.option_sort.gallog > div > ul > li")
                 if (gallListElements.size <= 1) {
-                    return@withContext GallListResult.Success(emptyMap())
+                    return@withContext GallListResult.Success(emptyMap(), gallogAllTabCount(doc))
                 }
 
                 val gallList = mutableMapOf<String, String>()
@@ -1500,11 +1398,10 @@ class Cleaner private constructor(
                 }
 
                 GalleryKinds.onGalleryList(userId, postType, gallList.keys) { uid, type, gno -> lookupGalleryKind(uid, type, gno) }
-                return@withContext GallListResult.Success(gallList)
+                return@withContext GallListResult.Success(gallList, gallogAllTabCount(doc))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                debugLogger.e("Cleaner", "getGallList Exception", e)
                 return@withContext GallListResult.Blocked
             }
         }
@@ -1519,7 +1416,6 @@ class Cleaner private constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                debugLogger.w("Cleaner", "갤러리 종류 확인 실패", e)
                 GalleryKindLookup.Failed
             }
         }
@@ -1545,7 +1441,6 @@ class Cleaner private constructor(
                 logSink?.addLog("Cleaner", "2Captcha 요청 전송 중...")
                 runInterruptible { solver.solve(captcha) }
 
-                debugLogger.d("Cleaner", "2Captcha solved token length=${captcha.code?.length ?: 0}")
                 logSink?.addLog("Cleaner", "2Captcha 해결 완료 - 토큰 길이: ${captcha.code?.length ?: 0}")
 
                 return@withContext captcha.code // 2captcha가 준 토큰
@@ -1554,10 +1449,15 @@ class Cleaner private constructor(
             } catch (e: Exception) {
                 logSink?.addLog("Cleaner", "2Captcha 해결 실패: ${e.message}")
                 lastTwoCaptchaError = e.message
-                debugLogger.e("Cleaner", "2Captcha solve failed", e)
                 return@withContext null
             }
         }
+
+    /** 막힌 기록이 남아 있고 기다릴 시간이 지났으면 갤로그 첫 화면으로 풀렸는지 본다(방명록은 쓰기뿐이라 풀린 것을 스스로 모른다). */
+    suspend fun checkGallogOpen() = withContext(Dispatchers.IO) {
+        if (GallogWork.blockedUntil.value != null && !GallogWork.isBlocked)
+            try { execute(buildRequest("$guestbookBaseUrl/")).close() } catch (_: IOException) {}
+    }
 
     /** 방명록 쓰기 주소. 테스트가 가짜 디시로 바꾼다. */
     internal var guestbookBaseUrl: String = GALLOG_URL
@@ -1565,15 +1465,13 @@ class Cleaner private constructor(
     /**
      * 방명록 작성. HTTP 200이어도 디시가 본문으로 실패를 알려서 본문으로 판정한다([judgeGuestbookWriteResponse]).
      */
-    suspend fun writeGuestbook(targetUserId: String, content: String): GuestbookSendResult =
+    suspend fun writeGuestbook(targetUserId: String, content: String, secret: Boolean = false): GuestbookSendResult =
         withContext(Dispatchers.IO) {
             try {
                 val phpSessId = cookieManager.cookieStore.cookies
                     .find { it.name == "PHPSESSID" }
                     ?.value ?: ""
-                val ciT = cookieManager.cookieStore.cookies
-                    .find { it.name == "ci_c" }
-                    ?.value.orEmpty()
+                val ciT = ciToken().orEmpty()
 
                 val url = "$guestbookBaseUrl/$targetUserId/ajax/guestbook_ajax/write"
 
@@ -1583,7 +1481,7 @@ class Cleaner private constructor(
                 }
                 val formBody = formBodyBuilder
                     .add("memo", content)
-                    .add("is_secret", "0")
+                    .add("is_secret", if (secret) "1" else "0")
                     .build()
 
                 val headers = mutableMapOf(
@@ -1597,16 +1495,18 @@ class Cleaner private constructor(
                 }
 
                 val request = buildRequest(url, headers, formBody)
-                execute(request).use { response ->
+                // 응답 전에 연결이 끊기면 OkHttp가 같은 글을 저절로 한 번 더 보낸다. 방명록은 두 번 써지므로 이 요청만 끈다.
+                execute(request, client.newBuilder().retryOnConnectionFailure(false).build(), unspaced = true).use { response ->
                     val responseText = response.body.string()
-                    val result = judgeGuestbookWriteResponse(response.code, responseText)
-                    debugLogger.d("Cleaner", "writeGuestbook[$targetUserId] status=${response.code}, length=${responseText.length}, result=$result")
-                    result
+                    response.code to responseText
+                }.let { (code, text) ->
+                    // 막힘인지는 갤로그 첫 화면을 읽어 본다: 막혔으면 갤로그 문이 닫히고 보내기가 기다린다. 이 사람은 '확인 못 함'으로 둔다(두 번 가지 않게).
+                    if (code == 200 && text.isBlank()) try { execute(buildRequest("$guestbookBaseUrl/")).close() } catch (_: IOException) {}
+                    judgeGuestbookWriteResponse(code, text)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                debugLogger.e("Cleaner", "writeGuestbook[$targetUserId] error: ${e.message}")
                 GuestbookSendResult.Unknown()
             }
         }
@@ -1626,9 +1526,8 @@ class Cleaner private constructor(
             return@withContext false
         }
         onProgress("📌 기존 가동 기록 ${existingEntries.size}개 파악")
-        val existingLog = existingEntries.firstOrNull()
-            ?.let { parseCleanerRunLog(it.memo) }
-            .orEmpty()
+        // 기록이 둘 이상이면 새로 쓴 뒤 모두 지우므로 전부 이어받는다.
+        val existingLog = parseCleanerRunLog(existingEntries.joinToString("\n") { it.memo })
         val rows = existingLog.toMutableMap()
         val currentMonth = YearMonth.now(DC_ZONE_ID)
         val current = rows[currentMonth] ?: CleanerRunLogCount()
@@ -1660,7 +1559,6 @@ class Cleaner private constructor(
             if (newEntry != null) break
         }
         val confirmedNewEntry = newEntry ?: run {
-            debugLogger.w("Cleaner", "Cleaner run guestbook log was written, but confirmation lookup missed it")
             onProgress("⚠️ 방명록 등록 확인을 못 했지만 작성 요청은 완료됨")
             return@withContext true
         }
@@ -1701,16 +1599,16 @@ class Cleaner private constructor(
                     response.body.string()
                 }
             }.getOrNull()
-            if (html == null) {
-                if (page == 1) return null else break
-            }
-            if (html.isBlank()) {
-                if (page == 1) return null else break
-            }
+            // 뒤쪽을 못 읽은 것도 조회 실패다: "기록 없음"으로 보면 새로 쓰고, 다음번에 진짜 누적 기록을 옛 기록으로 지운다.
+            if (html.isNullOrBlank()) return null
             // 끝을 넘은 쪽은 `location.replace("?p=1")`만 온다.
             if (page > 1 && GALLOG_PAST_END_SCRIPT.containsMatchIn(html)) break
+            // 앞쪽에 링크가 있던 쪽인데 글이 하나도 없으면 방명록이 아닌 답이다.
+            if (page > 1 && "data-headnum" !in html) return null
 
             val doc = Jsoup.parse(html)
+            // 1쪽이 방명록 화면이 아니면(점검 안내 등) 조회 실패다. 글이 없는 방명록에는 #gb_comments가 없다.
+            if (page == 1 && doc.selectFirst("#gb_comments, .gallog_empty, .cmt_write_box") == null) return null
             // 다음 쪽 링크가 없으면 마지막 쪽이다(한 쪽뿐이면 쪽 칸이 <em>1</em>뿐). 없는 쪽을 5쪽까지 읽지 않는다.
             val hasNextPage = doc.select(".bottom_paging_box a").any { it.text().trim() == "${page + 1}" || it.hasClass("page_next") }
             doc.select("#gb_comments li").mapNotNullTo(entries) { item ->
@@ -1740,9 +1638,7 @@ class Cleaner private constructor(
             val phpSessId = cookieManager.cookieStore.cookies
                 .find { it.name == "PHPSESSID" }
                 ?.value.orEmpty()
-            val ciT = cookieManager.cookieStore.cookies
-                .find { it.name == "ci_c" }
-                ?.value.orEmpty()
+            val ciT = ciToken().orEmpty()
             if (ciT.isBlank() || headnum.isBlank()) return@withContext false
 
             val formBody = FormBody.Builder()
@@ -1766,7 +1662,6 @@ class Cleaner private constructor(
             runCatching {
                 execute(request).use { response ->
                     val responseText = response.body.string()
-                    debugLogger.d("Cleaner", "deleteGuestbook[$targetUserId:$headnum] status=${response.code}, length=${responseText.length}")
                     response.isSuccessful
                 }
             }.getOrDefault(false)
@@ -1787,6 +1682,7 @@ class Cleaner private constructor(
             .joinToString("\n") { it.trim() }
             .trim()
 
+    /** 같은 달이 여러 번 나오면(기록이 둘 이상) 큰 수를 쓴다: 옛 기록을 다 품은 새 기록이 있을 때 더하면 두 번 센다. */
     private fun parseCleanerRunLog(text: String): Map<YearMonth, CleanerRunLogCount> {
         val lineRegex = Regex("""(20\d{2})\.(\d{2})\s*[-–]\s*글\s*([\d,]+)개,\s*댓글\s*([\d,]+)개""")
         return lineRegex.findAll(text).mapNotNull { match ->
@@ -1798,7 +1694,8 @@ class Cleaner private constructor(
                 postCount = postCount.replace(",", "").toIntOrNull() ?: 0,
                 commentCount = commentCount.replace(",", "").toIntOrNull() ?: 0
             )
-        }.toMap()
+        }.groupBy({ it.first }, { it.second })
+            .mapValues { (_, counts) -> CleanerRunLogCount(counts.maxOf { it.postCount }, counts.maxOf { it.commentCount }) }
     }
 
     private fun formatCleanerRunLog(rows: Map<YearMonth, CleanerRunLogCount>): String {
@@ -1835,10 +1732,8 @@ class Cleaner private constructor(
 internal fun parseUserInfo(html: String, userId: String): UserInfo? {
     val doc = Jsoup.parse(html)
     val nickname = doc.selectFirst("#top_bg > div.galler_info > strong")?.text()?.takeIf(String::isNotBlank) ?: return null
-    fun count(section: Int) = doc.selectFirst(
-        "#container > article > div > div.wrap_right > section > section:nth-child($section) > div > header > div > h2 > span"
-    )?.text().orEmpty().let { if (it.length > 2 && it.startsWith("(") && it.endsWith(")")) it.substring(1, it.length - 1) else it }
-    return UserInfo(nickname = nickname, article_num = count(2), comment_num = count(3), userId = userId)
+    val headings = doc.select("#container h2").map { it.text() }
+    return UserInfo(nickname = nickname, article_num = gallogHeadingCount(headings, "게시물"), comment_num = gallogHeadingCount(headings, "댓글"), userId = userId)
 }
 
 /**
@@ -1854,7 +1749,7 @@ internal suspend fun pickUserInfo(
     fetch() ?: shown?.takeIf { it.userId == userId && it.nickname.isNotBlank() }
         ?: (if (blocked()) UserInfo(nickname = "", article_num = "", comment_num = "", userId = userId) else null)
         ?: run { delay(retryDelayMillis); fetch() }
-        ?: UserInfo(nickname = "", article_num = "0", comment_num = "0", userId = userId)
+        ?: UserInfo(nickname = "", article_num = "", comment_num = "", userId = userId)
 
 internal fun gallogResponseMatchesRequestedGallery(html: String, requestedGalleryNo: String): Boolean {
     if (requestedGalleryNo.isEmpty()) return true

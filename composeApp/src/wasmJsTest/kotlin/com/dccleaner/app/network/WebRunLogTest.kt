@@ -101,6 +101,47 @@ class WebRunLogTest {
         assertFalse(cleaner.recordCleanerRunGuestbookLog(1, 0) { log += it })
         assertEquals("⚠️ 기존 방명록 가동 기록 조회 실패", log.last())
     }
+
+    /** 앱 OddDcResponseCleanerTest.runLogIsNotRewrittenWhenALaterGuestbookPageCannotBeRead와 같은 사례. */
+    @Test fun laterPageFailureStopsBeforeWriting() = runTest {
+        val first = """<ul id="gb_comments">""" + entry("93009", "other", "안녕하세요") +
+            """</ul><div class="bottom_paging_box iconpaging"><em>1</em><a href="?p=2">2</a></div>"""
+        for (broken in listOf(WebReply(500, "", ""), WebReply(200, "", ""), WebReply(200, "<html><body>점검 중</body></html>", ""))) {
+            val cleaner = WebCleaner("tester", get = { if ("?p=" in it) broken else WebReply(200, first, it) }, post = { u, _ -> WebReply(500, "", u) },
+                cookie = { "c" }, postFrom = { _, _, _ -> error("보내면 안 됨") })
+            val log = mutableListOf<String>()
+            assertFalse(cleaner.recordCleanerRunGuestbookLog(1, 0) { log += it })
+            assertEquals("⚠️ 기존 방명록 가동 기록 조회 실패", log.last())
+        }
+    }
+
+    @Test fun twoRecordsKeepTheLargerOldTotals() {
+        assertEquals(mapOf((2025 to 3) to (500 to 7), (2026 to 11) to (90 to 2)),
+            parseRunLog("2026.11 - 글 1개, 댓글 2개\n2025.03 - 글 500개, 댓글 7개\n2026.11 - 글 90개, 댓글 1개"))
+    }
+
+    /** 앱 OddDcResponseCleanerTest의 runLogIsNotWrittenWhenTheFirstPageIsNotAGuestbook·firstRunLogIsWrittenToAnEmptyGuestbook과 같은 사례. */
+    @Test fun firstPageMustBeAGuestbookButMayBeEmpty() = runTest {
+        suspend fun record(first: String): Pair<Boolean, List<String>> {
+            val written = mutableListOf<String>()
+            val cleaner = WebCleaner("tester",
+                get = { WebReply(200, if (written.isEmpty()) "<html><body>$first</body></html>" else """<ul id="gb_comments">${entry("1", "tester", written.last().replace("\n", "<br />"))}</ul>""", it) },
+                post = { u, _ -> WebReply(500, "", u) }, cookie = { "c" },
+                postFrom = { url, body, _ ->
+                    assertTrue(url.endsWith("/guestbook_ajax/write"), url)
+                    written += field(body, "memo").orEmpty()
+                    WebReply(200, """{"result":"success"}""", url)
+                })
+            return cleaner.recordCleanerRunGuestbookLog(3, 4) {} to written
+        }
+        assertEquals(false to emptyList(), record("점검 중"))
+        val writeBox = """<div class="cmt_write_box gallog clear"></div>"""
+        for (empty in listOf("""$writeBox<div class="gallog_empty"> 방명록이 없습니다. </div>""", writeBox, """<div class="gallog_empty"> 방명록이 없습니다. </div>""")) {
+            val (ok, written) = record(empty)
+            assertTrue(ok)
+            assertTrue("총합 – 글 3개, 댓글 4개" in written.single())
+        }
+    }
 }
 
 private fun entry(head: String, writer: String, memo: String) =

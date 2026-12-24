@@ -21,6 +21,9 @@ internal fun GalleryRankingResult.title(): String = when (period) {
     RankingPeriod.YEAR -> "${dates.start.year}년 연간 갤창 리스트"
 }
 
+/** 일간은 제목에 날짜가 있어 날짜 줄을 뺀다. 하루치뿐인 주·월·연(월요일의 이번 주 등)은 제목에 날짜가 없어 적는다. */
+internal val GalleryRankingResult.dateInTitle: Boolean get() = period == RankingPeriod.DAY
+
 internal fun GalleryRankingResult.dateLabel(): String =
     if (dates.isSingleDay) dates.start.yearPrefix() + formatDate(dates.start)
     else "${dates.start.yearPrefix()}${formatDate(dates.start)} ~ ${formatDate(dates.endInclusive)}"
@@ -31,11 +34,8 @@ internal fun GalleryRankingResult.activityValue(user: RankedUser): String {
     return if (minutes == 0 && user.activityMinutes > 0) "1분 미만" else formatMinutes(minutes)
 }
 
-internal fun GalleryRankingResult.activityLabel(user: RankedUser): String =
-    if (dates.isSingleDay) activityValue(user) else "하루 평균 ${activityValue(user)}"
-
 /** 기간을 하루 평균으로 볼지. 하루짜리는 [perDay]를 무시한다. */
-private fun GalleryRankingResult.averaged(perDay: Boolean) = perDay && !dates.isSingleDay
+internal fun GalleryRankingResult.averaged(perDay: Boolean) = perDay && !dates.isSingleDay
 
 /**
  * 순서 기준 하나의 값. 하루거나 기간 합계면 시간은 그대로, 글·댓글은 'N개'.
@@ -92,8 +92,7 @@ internal fun GalleryRankingResult.toText(
 ): String = buildString {
     val shownExtras = availableExtras.filter(extras::contains)
     appendLine("${gallery.name} ${title()}")
-    // 하루는 날짜가 제목에 있어 다시 적지 않는다.
-    if (!dates.isSingleDay) append(dateLabel()).append(" · ")
+    if (!dateInTitle) append(dateLabel()).append(" · ")
     append("글 ${grouped(postCount.toLong())}개").append(if (commentsSkipped) " · 댓글 제외" else " · 댓글 ${grouped(commentCount.toLong())}개")
     // 머리 글·댓글 수는 기간 전체라, 하루 평균인 것은 순위라고 밝힌다.
     if (averaged(perDay)) append(" · 순위는 하루 평균")
@@ -273,3 +272,14 @@ internal fun GalleryRankingResult.popularGroups(): List<Pair<String, List<Popula
 )
 
 internal fun popularValue(post: PopularPost): String = "조회 ${grouped(post.views.toLong())} · 댓글 ${grouped(post.comments.toLong())}"
+
+/** 저장할 이미지 이름(확장자·쪽 번호 앞까지). 안드로이드 파일 이름은 255바이트까지라, 고른 것이 많아 길면 줄이고 겹치지 않게 해시를 붙인다. */
+internal fun rankingImageName(name: String): String {
+    if (name.encodeToByteArray().size <= MAX_IMAGE_NAME_BYTES) return name
+    var end = name.length
+    while (name.substring(0, end).encodeToByteArray().size > MAX_IMAGE_NAME_BYTES - 9) end--
+    return name.substring(0, end) + "_" + name.hashCode().toUInt().toString(16)
+}
+
+/** 임시 파일 이름·쪽 번호·확장자가 더 붙어도 255바이트를 넘지 않는 길이. */
+private const val MAX_IMAGE_NAME_BYTES = 200

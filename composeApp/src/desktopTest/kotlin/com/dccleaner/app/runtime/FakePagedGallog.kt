@@ -46,6 +46,8 @@ internal class FakePagedGallog(items: List<Pair<String, Long?>>, val pageSize: I
     override suspend fun getPageCount(gno: String, postType: String): Int = synchronized(this) { maxOf(1, (live.size + pageSize - 1) / pageSize) }
 
     override suspend fun getPostList(gno: String, postType: String, page: Int, cachePostData: Boolean): PostListResult {
+        // 시작 기준(전체 목록 1쪽)을 읽는 요청은 세지 않고 늘 답한다. 기준은 KeepNewItemsTest가 본다.
+        if (gno.isEmpty()) return synchronized(this) { PostListResult.Success(live.take(pageSize).reversed()) }
         if (!onList(page)) return PostListResult.Failed
         pages += page
         val (shown, total) = synchronized(this) { live.drop((page - 1) * pageSize).take(pageSize).reversed() to live.size }
@@ -71,6 +73,4 @@ internal class FakePagedGallog(items: List<Pair<String, Long?>>, val pageSize: I
     @Synchronized override fun getPostAgeDays(postNo: String): Long? = ages[postNo]
     override fun has2CaptchaKey() = false
     override fun restore2CaptchaKey(key: String) = Unit
-    override fun resetCaptchaState() = Unit
-    override fun getPostList(): List<String> = queue.toList()
 }

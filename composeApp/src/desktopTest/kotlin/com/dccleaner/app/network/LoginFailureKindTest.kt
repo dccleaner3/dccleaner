@@ -29,4 +29,32 @@ class LoginFailureKindTest {
         assertFalse(refused.login("someone", "pw"))
         assertFalse(refused.lastLoginUnreachable)
     }
+
+    private fun answering(sent: MutableList<String> = mutableListOf(), reply: (Int) -> Pair<Int, String>) =
+        cleanerWith(OkHttpClient.Builder().addInterceptor { chain ->
+            sent += chain.request().method
+            val (code, body) = reply(sent.size)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("x").body(body.toResponseBody()).build()
+        }.build())
+
+    @Test fun dcOutageIsNotAWrongPassword() = runBlocking {
+        val box = "<div id=\"login_box\"></div>"
+        // 로그인 상자를 못 받으면 비밀번호를 보내지 않는다.
+        for (broken in listOf(503 to "error", 403 to "<html>Just a moment</html>", 429 to "slow down", 200 to "")) {
+            val sent = mutableListOf<String>()
+            val cleaner = answering(sent) { broken }
+            assertFalse(cleaner.login("someone", "pw"))
+            assertTrue(cleaner.lastLoginUnreachable)
+            assertFalse("POST" in sent)
+        }
+        for (step in 2..3) {
+            val cleaner = answering { if (it == step) 502 to "bad gateway" else 200 to box }
+            assertFalse(cleaner.login("someone", "pw"))
+            assertTrue(cleaner.lastLoginUnreachable, "$step")
+        }
+        // 디시가 거절 이유를 보냈으면 비밀번호 안내 그대로.
+        val refused = answering { if (it == 2) 200 to "<script>alert('비밀번호가 틀렸습니다.')</script>" else if (it == 3) 200 to "" else 200 to box }
+        assertFalse(refused.login("someone", "pw"))
+        assertFalse(refused.lastLoginUnreachable)
+    }
 }

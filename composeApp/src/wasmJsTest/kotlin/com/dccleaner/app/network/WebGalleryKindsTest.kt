@@ -34,11 +34,10 @@ class WebGalleryKindsTest {
 
     private val made = mutableListOf<WebGalleryKinds>()
     private val deleting = MutableStateFlow(0)
-    private val reading = MutableStateFlow(0)
     private var blockedLeft: Long? = null
 
     private fun TestScope.kinds(store: WebSecureStore) = WebGalleryKinds(store, StandardTestDispatcher(testScheduler), { testScheduler.currentTime },
-        deleting, reading, { blockedLeft }).also { made += it }
+        deleting, { blockedLeft }).also { made += it }
 
     @AfterTest fun tearDown() = made.forEach { it.filler.reset() }
 
@@ -107,7 +106,7 @@ class WebGalleryKindsTest {
         assertEquals(listOf("5"), asked)
     }
 
-    @Test fun restsWhileDeletingReadingOrBlockedAndStopsOnFailure() = runTest {
+    @Test fun restsWhileDeletingOrBlockedAndStopsOnFailure() = runTest {
         val asked = mutableListOf<String>()
         val k = kinds(MemoryStore())
         deleting.value = 1
@@ -115,12 +114,7 @@ class WebGalleryKindsTest {
         advanceTimeBy(60_000); runCurrent()
         assertEquals(emptyList(), asked)
         assertEquals(GalleryKindProgress(0, 2, paused = true), GalleryBadges.progress.value)
-        // 삭제가 끝나도 리캡이 읽는 중이면 계속 쉰다.
-        reading.value = 1
         deleting.value = 0
-        advanceTimeBy(60_000); runCurrent()
-        assertEquals(emptyList(), asked)
-        reading.value = 0
         advanceUntilIdle()
         assertEquals(listOf("1", "2"), asked)
 

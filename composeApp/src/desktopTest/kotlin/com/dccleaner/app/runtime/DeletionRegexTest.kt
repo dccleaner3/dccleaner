@@ -101,4 +101,26 @@ class DeletionRegexSheetInputTest {
         // 시트도 몰래 자르지 않고 알린다(` 광고`가 `광고`로 넓어지지 않게).
         assertTrue(DeleteFilterOption(POST_TITLE_REGEX, " 광고").inputError().orEmpty().contains("빈칸"))
     }
+
+    @Test
+    fun rejectsRegexSpanningLines() {
+        // 한 줄 칸에 "광고⏎홍보"를 붙여 넣으면 첫 줄만 보이고, 어떤 제목에도 안 맞아 "맞지 않는 것만"이면 전부 지운다.
+        for (regex in listOf("광고\n홍보", "광고\r\n홍보", "광고\r홍보", "/광고\n홍보/i", "광고\u2028홍보", "광고\u0085홍보", "광고\u000C홍보")) {
+            val error = assertFailsWith<IllegalArgumentException>(regex) { regex.validateDeletionRegex(enabled = true, label = "글 제목") }
+            assertTrue("한 줄" in error.message.orEmpty(), error.message)
+            assertTrue(DeleteFilterOption(POST_TITLE_REGEX, regex).inputError().orEmpty().startsWith("한 줄"))
+            assertTrue(DeleteFilterOption(COMMENT_CONTENT_REGEX, regex).inputError().orEmpty().startsWith("한 줄"))
+        }
+        "광고|홍보".validateDeletionRegex(enabled = true, label = "글 제목")
+        // 역슬래시+n 글자 두 개로 쓴 식·[^\n]·\s는 막지 않는다.
+        for (ok in listOf("광고\\n홍보", "[^\\n]+", "광고\\s홍보", "공지 일기")) ok.validateDeletionRegex(enabled = true, label = "글 제목")
+        // 탭·눈에 안 보이는 빈칸도 갤로그 글자에는 없어 아무 데도 안 맞는다.
+        for (regex in listOf("공지\t일기", "공지\u00A0일기", "공지\u200B일기", "공지\u00AD일기")) {
+            val error = assertFailsWith<IllegalArgumentException>(regex) { regex.validateDeletionRegex(enabled = true, label = "글 제목") }
+            assertTrue("눈에 안 보이는" in error.message.orEmpty(), error.message)
+            assertTrue(DeleteFilterOption(POST_TITLE_REGEX, regex).inputError().orEmpty().startsWith("탭이나"))
+        }
+        // 숫자 조건은 칸이 숫자만 받으므로 상관없다.
+        assertTrue(DeleteFilterOption(RECOMMEND, "5").inputError() == null)
+    }
 }

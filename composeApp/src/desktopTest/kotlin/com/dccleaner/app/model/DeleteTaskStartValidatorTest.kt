@@ -29,6 +29,20 @@ class DeleteTaskStartValidatorTest {
     }
 
     @Test
+    fun selectAllStaysAllAfterEverythingWasDeleted() {
+        // 전체로 두고 다 지워 목록이 비었다가, 새 갤러리 C에 글을 썼다.
+        val emptied = DeleteTaskStartValidator.refreshSelection(listOf("a", "b"), null, listWasEmpty = false,
+            galleryMap = emptyMap(), previous = listOf("a", "b"))
+        assertEquals(SelectionRefresh(emptyList(), null), emptied)
+        val back = DeleteTaskStartValidator.refreshSelection(emptied.selection, emptied.remembered, listWasEmpty = true,
+            galleryMap = mapOf("a" to "A갤", "c" to "C갤"))
+        assertEquals(listOf("a", "c"), back.selection)
+        // 일부만 골랐으면 그대로 기억한다.
+        assertEquals(listOf("a"), DeleteTaskStartValidator.refreshSelection(listOf("a"), null, listWasEmpty = false,
+            galleryMap = emptyMap(), previous = listOf("a", "b")).remembered)
+    }
+
+    @Test
     fun restoredSelectionKeepsOnlyGalleriesStillInTheList() {
         val failed = DeleteTaskStartValidator.refreshSelection(listOf("a", "b"), null, listWasEmpty = false, galleryMap = emptyMap())
         val back = DeleteTaskStartValidator.refreshSelection(failed.selection, failed.remembered, listWasEmpty = true, galleryMap = mapOf("b" to "B갤", "c" to "C갤"))
@@ -107,7 +121,7 @@ class DeleteTaskStartValidatorTest {
         // 댓글 수가 0이 아니면 목록을 못 받은 것일 수 있다: 빼지 않는다.
         assertEquals(both, DeleteTaskStartValidator.typesToDelete(both, lists::getValue, UserInfo("닉", "12", "3")))
         // 수를 모르면(못 읽음) 빼지 않는다.
-        assertEquals(both, DeleteTaskStartValidator.typesToDelete(both, lists::getValue, UserInfo("", "0", "0")))
+        assertEquals(both, DeleteTaskStartValidator.typesToDelete(both, lists::getValue, UserInfo("", "", "")))
         assertEquals(both, DeleteTaskStartValidator.typesToDelete(both, lists::getValue, null))
         // 하나만 고른 작업은 그대로, 둘 다 비면 그대로(고르라는 안내).
         assertEquals(listOf("comment"), DeleteTaskStartValidator.typesToDelete(listOf("comment"), lists::getValue, noComments))

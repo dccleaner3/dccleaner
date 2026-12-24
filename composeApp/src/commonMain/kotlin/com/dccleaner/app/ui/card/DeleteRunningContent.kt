@@ -8,13 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +24,7 @@ import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.model.deleteLogDisplayText
 import com.dccleaner.app.model.isNumbersOnlyJob
 import com.dccleaner.app.ui.theme.BusyBar
+import com.dccleaner.app.ui.theme.ProgressBar
 import com.dccleaner.app.ui.dialog.formatNumber
 import com.dccleaner.app.ui.theme.tabularNums
 
@@ -53,7 +52,7 @@ fun DeleteRunningContent(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = uiColors.card),
 
-        shape = RoundedCornerShape(16.dp)
+        shape = MaterialTheme.shapes.large
     ) {
         Column(Modifier.padding(20.dp)) {
             // 화면 제목("삭제 작업")과 겹치지 않게 카드 제목은 캡챠를 풀어야 할 때만 둔다.
@@ -82,13 +81,9 @@ fun DeleteRunningContent(
             )
             Spacer(Modifier.height(8.dp))
             if (solvingCaptcha) {
-                BusyBar(modifier = Modifier.fillMaxWidth(), color = uiColors.primary)
+                BusyBar(modifier = Modifier.fillMaxWidth(), color = uiColors.primary, height = 10.dp)
             } else {
-                LinearProgressIndicator(
-                    progress = { safeProgress },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = uiColors.primary
-                )
+                ProgressBar(safeProgress, uiColors.primary)
             }
             // 번호만 지우는 작업은 갤러리가 하나라 갤러리 수·퍼센트 줄 없이 아래 진행 줄("3/7 (42%)")만 둔다.
             Spacer(Modifier.height(8.dp))
@@ -128,14 +123,14 @@ fun DeleteRunningContent(
             Spacer(Modifier.height(20.dp))
             onOpenProgress?.let {
                 // 진행 창·캡챠 화면의 버튼과 같은 높이.
-                Button(onClick = it, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
+                Button(onClick = it, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = MaterialTheme.shapes.medium) {
                     Text(if (waitingCaptcha) "캡챠 풀기" else "진행 보기")
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            OutlinedButton(shape = RoundedCornerShape(12.dp),
+            OutlinedButton(shape = MaterialTheme.shapes.medium,
                 onClick = onStop,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = uiColors.danger)
             ) {
                 Text("삭제 중단")

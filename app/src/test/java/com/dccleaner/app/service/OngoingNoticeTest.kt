@@ -8,7 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import java.time.LocalDate
+import kotlinx.datetime.LocalDate
 
 class OngoingNoticeTest {
     private val deleting = RunningWork(deleting = true, deleteType = "comment", galleriesDone = 1, galleriesTotal = 4, engineProgress = 0.25f)
@@ -85,7 +85,7 @@ class OngoingNoticeTest {
     }
 
     @Test fun rankingBarSplitsPostsAndComments() {
-        val posts = CrawlProgress(CrawlProgress.Stage.POSTS, listFraction = 0.5f, reachedDate = LocalDate.of(2026, 12, 1))
+        val posts = CrawlProgress(CrawlProgress.Stage.POSTS, listFraction = 0.5f, reachedDate = LocalDate(2026, 12, 1))
         assertEquals(20, rankingProgressPercent(posts))
         assertNull(rankingProgressPercent(posts.copy(seeking = true)))
         assertNull(rankingProgressPercent(CrawlProgress(CrawlProgress.Stage.RESOLVING)))

@@ -2,6 +2,7 @@ package com.dccleaner.app.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.Canvas
@@ -66,15 +67,26 @@ fun BusyIndicator(
     }
 }
 
+/** 진행률이 있는 막대. 채운 쪽과 바탕이 끊기지 않는 둥근 한 줄이다([BusyBar]와 같은 높이로 맞춰 쓴다). */
+@Composable
+fun ProgressBar(progress: Float, color: Color, modifier: Modifier = Modifier, height: Dp = 10.dp) {
+    val fraction = progress.coerceIn(0f, 1f)
+    // Material 막대는 둥근 끝이면 채운 쪽과 바탕 사이에 틈을 둬 직접 그린다.
+    Box(modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.14f))
+        .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) }) {
+        Box(Modifier.fillMaxWidth(fraction).height(height).background(color, RoundedCornerShape(50)))
+    }
+}
+
 /** 무한 진행 막대. Material [androidx.compose.material3.LinearProgressIndicator](진행률 없음)와 같은 자리에 쓴다. */
 @Composable
 fun BusyBar(
     modifier: Modifier = Modifier,
     color: Color = ProgressIndicatorDefaults.linearColor,
-    trackColor: Color = ProgressIndicatorDefaults.linearTrackColor
+    trackColor: Color = ProgressIndicatorDefaults.linearTrackColor,
+    height: Dp = 4.dp
 ) {
     val time = rememberFrameSeconds()
-    val height = 4.dp
     val radius = with(LocalDensity.current) { (height / 2).toPx() }
     Box(
         modifier

@@ -116,13 +116,28 @@ class DesktopThemePreferenceStore(
  * 전체를 골랐으면 남기지 않는다(다음에도 전체). 갤러리가 많아도 잘리지 않게 설정 저장소 대신 파일에 둔다.
  */
 class DesktopGallerySelectionStore(private val file: File = File(DesktopPaths.appDataDir, "gallery_selection.properties")) {
+    /** 로그인 때 저장한 선택을 못 읽었다. 그때 화면은 전체로 두므로, 저장하면 남아 있는 원래 선택을 덮는다. 다시 켤 때까지 저장하지 않는다. */
+    @Volatile var readFailed = false
+        private set
+
     @Synchronized
-    fun get(loginId: String, type: String): List<String>? =
-        read()?.getProperty(key(loginId, type))?.split(',')?.filter(String::isNotEmpty)
+    fun get(loginId: String, type: String): List<String>? = selectionIn(read(), loginId, type)
+
+    /** 로그인해 화면의 선택을 저장분으로 정할 때 읽는다. 못 읽으면 [readFailed]. */
+    @Synchronized
+    fun restore(loginId: String, type: String): List<String>? {
+        val props = read()
+        if (props == null) readFailed = true
+        return selectionIn(props, loginId, type)
+    }
+
+    private fun selectionIn(props: java.util.Properties?, loginId: String, type: String) =
+        props?.getProperty(key(loginId, type))?.split(',')?.filter(String::isNotEmpty)
 
     /** 파일이 있는데 못 읽으면 저장하지 않는다(빈 목록에 이 값만 써서 다른 계정의 선택까지 지우지 않게). */
     @Synchronized
     fun save(loginId: String, type: String, selection: List<String>?) {
+        if (readFailed) return
         val props = read() ?: return
         val key = key(loginId, type)
         if (selection == null) props.remove(key) else props.setProperty(key, selection.joinToString(","))

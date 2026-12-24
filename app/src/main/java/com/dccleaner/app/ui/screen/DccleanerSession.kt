@@ -27,9 +27,9 @@ class DccleanerSession(application: Application) : AndroidViewModel(application)
     private val adopted = sessionToAdopt(DcCleanerService.commentCleanerSession, Cleaner::getUserId)
     val cleaner = (adopted ?: Cleaner(CleanerLogSink { tag, message -> logManager.addLog(tag, message) })).also {
         GalleryKinds.storeFile = File(application.filesDir, "gallery_kinds.tsv")
-        // 리캡·갤창랭킹·반고닉 결과와 방명록 초안(백업 제외 폴더, PRIVACY.md).
+        // 갤창랭킹·반고닉 결과와 방명록 초안(백업 제외 폴더, PRIVACY.md).
         com.dccleaner.app.runtime.ResultFiles.dir = File(application.noBackupFilesDir, "results")
-        com.dccleaner.app.ui.recap.dropClosedKeptMyRecaps()
+        com.dccleaner.app.runtime.deleteOldRecapResults()
         com.dccleaner.app.runtime.KeptPosts.storeFile = File(application.filesDir, "kept_posts.tsv")
         // 갤로그 막힘(남은 시각·예전 속도로 돌아감)을 앱을 다시 켜도 지킨다.
         com.dccleaner.app.runtime.GallogWork.storeFile = File(application.filesDir, "gallog_block.txt")
@@ -41,11 +41,12 @@ class DccleanerSession(application: Application) : AndroidViewModel(application)
     }
     val id = mutableStateOf(adopted?.getUserId().orEmpty())
     val password = mutableStateOf("")
-    val loginInfo = mutableStateOf(adopted?.let { UserInfo(nickname = "", article_num = "0", comment_num = "0", userId = it.getUserId()) })
+    val loginInfo = mutableStateOf(adopted?.let { UserInfo(nickname = "", article_num = "", comment_num = "", userId = it.getUserId()) })
     val postingGalleries = mutableStateOf<Map<String, String>>(emptyMap())
     val commentGalleries = mutableStateOf<Map<String, String>>(emptyMap())
     val guestbookUsers = mutableStateOf("")
     val guestbookMessage = mutableStateOf("")
+    val guestbookSecret = mutableStateOf(false)
     val selectedGalleries = mutableStateOf<List<String>>(emptyList())
     /** 설정 중이 아닌 다른 종류(글/댓글)의 선택 갤러리. null이면 아직 안 건드려서 그 종류 전체. */
     val otherSelectedGalleries = mutableStateOf<List<String>?>(null)

@@ -10,11 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -22,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,6 +31,10 @@ import com.dccleaner.app.ui.dialog.keepWords
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.dccleaner.app.ui.screen.SheetSectionTitle
+import com.dccleaner.app.ui.theme.AppCard
+import com.dccleaner.app.ui.theme.IconChip
 import com.dccleaner.app.ui.theme.dccleanerSwitchColors
 
 @Composable
@@ -69,7 +68,9 @@ fun PostDeleteConditionCard(
     onMinPostAgeDaysToDeleteChange: (String) -> Unit,
     dateRecentOnly: Boolean,
     onDateRecentOnlyChange: (Boolean) -> Unit,
-    proxySpeedPerHour: Int? = null
+    proxySpeedPerHour: Int? = null,
+    /** 초고속을 골랐다. 초고속에만 맞는 안내는 이때만 보인다. */
+    fast: Boolean = false
 ) {
     val activeOptions = buildList {
         if (recommendFilterEnabled) add(DeleteFilterOption(DeleteFilterType.RECOMMEND, minRecommendToKeep.ifBlank { "1" }))
@@ -80,73 +81,69 @@ fun PostDeleteConditionCard(
     }
     val usesSlowFilter = slowPostFilter(recommendFilterEnabled, commentFilterEnabled, viewFilterEnabled)
 
-    // 삭제 설정 시트 안에 놓이므로 카드 바탕·옆 여백 없이 시트의 갤러리 버튼과 줄을 맞춘다.
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(Modifier.padding(vertical = 4.dp)) {
-            DeleteFilterOptionEditor(
-                uiColors = uiColors,
-                allowedTypes = listOf(
-                    DeleteFilterType.RECOMMEND,
-                    DeleteFilterType.COMMENT_COUNT,
-                    DeleteFilterType.VIEW_COUNT,
-                    DeleteFilterType.POST_TITLE_REGEX,
-                    DeleteFilterType.AGE_DAYS
-                ),
-                activeOptions = activeOptions,
-                // 조건이 하나면 그 줄 설명과 같은 말이라 둘 이상일 때만 합친 문장을 보여 준다.
-                summary = postDeleteConditionSummary(activeOptions).takeIf { activeOptions.size > 1 },
-                onApply = { (type, value, recentOnly, negate) ->
-                    when (type) {
-                        DeleteFilterType.RECOMMEND -> {
-                            onMinRecommendToKeepChange(value); onRecommendFilterEnabledChange(true)
-                        }
-                        DeleteFilterType.COMMENT_COUNT -> {
-                            onMinCommentToKeepChange(value); onCommentFilterEnabledChange(true)
-                        }
-                        DeleteFilterType.VIEW_COUNT -> {
-                            onMinViewToKeepChange(value); onViewFilterEnabledChange(true)
-                        }
-                        DeleteFilterType.POST_TITLE_REGEX -> {
-                            onPostContentRegexChange(value); onPostContentRegexNegateChange(negate); onPostContentFilterEnabledChange(true)
-                        }
-                        DeleteFilterType.COMMENT_CONTENT_REGEX -> Unit
-                        DeleteFilterType.AGE_DAYS -> {
-                            onMinPostAgeDaysToDeleteChange(value); onDateRecentOnlyChange(recentOnly); onDateFilterEnabledChange(true)
-                        }
+    Column(Modifier.fillMaxWidth()) {
+        DeleteFilterOptionEditor(
+            uiColors = uiColors,
+            allowedTypes = listOf(
+                DeleteFilterType.RECOMMEND,
+                DeleteFilterType.COMMENT_COUNT,
+                DeleteFilterType.VIEW_COUNT,
+                DeleteFilterType.POST_TITLE_REGEX,
+                DeleteFilterType.AGE_DAYS
+            ),
+            activeOptions = activeOptions,
+            summary = postConditionHeadline(activeOptions),
+            // 스위치는 맨 아래 고급 옵션에 있어 켜 둔 걸 잊기 쉽다.
+            warning = if (!deleteQuestionPosts) null else (if (activeOptions.isEmpty()) "" else "조건에 맞으면 ") + "삭제 제한 말머리 글도 묻지 않고 지워요",
+            onApply = { (type, value, recentOnly, negate) ->
+                when (type) {
+                    DeleteFilterType.RECOMMEND -> {
+                        onMinRecommendToKeepChange(value); onRecommendFilterEnabledChange(true)
                     }
-                },
-                onRemove = { type ->
-                    when (type) {
-                        DeleteFilterType.RECOMMEND -> onRecommendFilterEnabledChange(false)
-                        DeleteFilterType.COMMENT_COUNT -> onCommentFilterEnabledChange(false)
-                        DeleteFilterType.VIEW_COUNT -> onViewFilterEnabledChange(false)
-                        DeleteFilterType.POST_TITLE_REGEX -> onPostContentFilterEnabledChange(false)
-                        DeleteFilterType.COMMENT_CONTENT_REGEX -> Unit
-                        DeleteFilterType.AGE_DAYS -> onDateFilterEnabledChange(false)
+                    DeleteFilterType.COMMENT_COUNT -> {
+                        onMinCommentToKeepChange(value); onCommentFilterEnabledChange(true)
+                    }
+                    DeleteFilterType.VIEW_COUNT -> {
+                        onMinViewToKeepChange(value); onViewFilterEnabledChange(true)
+                    }
+                    DeleteFilterType.POST_TITLE_REGEX -> {
+                        onPostContentRegexChange(value); onPostContentRegexNegateChange(negate); onPostContentFilterEnabledChange(true)
+                    }
+                    DeleteFilterType.COMMENT_CONTENT_REGEX -> Unit
+                    DeleteFilterType.AGE_DAYS -> {
+                        onMinPostAgeDaysToDeleteChange(value); onDateRecentOnlyChange(recentOnly); onDateFilterEnabledChange(true)
                     }
                 }
-            )
-            DeleteSectionDivider(uiColors)
-            // "최근 … 부터 삭제"는 댓글 쪽처럼 맨 밑에 둔다.
-            AdvancedOptions {
-                DeleteSwitchRow(
-                    uiColors, "삭제 제한 말머리 글도 삭제하기", "켜면 묻지 않고 지워요 · 그 갤러리에서 차단돼요".keepWords(), deleteQuestionPosts,
-                    if (deleteQuestionPosts) uiColors.warningText else uiColors.textSecondary, onDeleteQuestionPostsChange
-                )
-                DeleteSwitchRow(
-                    uiColors, "최근 글부터 삭제", null, deleteNewestFirst, onDeleteNewestFirstChange
-                )
+            },
+            onRemove = { type ->
+                when (type) {
+                    DeleteFilterType.RECOMMEND -> onRecommendFilterEnabledChange(false)
+                    DeleteFilterType.COMMENT_COUNT -> onCommentFilterEnabledChange(false)
+                    DeleteFilterType.VIEW_COUNT -> onViewFilterEnabledChange(false)
+                    DeleteFilterType.POST_TITLE_REGEX -> onPostContentFilterEnabledChange(false)
+                    DeleteFilterType.COMMENT_CONTENT_REGEX -> Unit
+                    DeleteFilterType.AGE_DAYS -> onDateFilterEnabledChange(false)
+                }
             }
-            DeleteSectionDivider(uiColors)
-            // The server is halved by the same filters that halve a local run.
-            DeleteSpeedSummary(uiColors, usesSlowFilter, proxySpeedPerHour)
+        )
+        // "최근 … 부터 삭제"는 댓글 쪽처럼 맨 밑에 둔다.
+        AdvancedOptions(uiColors) {
+            DeleteSwitchRow(
+                uiColors, "삭제 제한 말머리 글도 삭제하기", "켜면 묻지 않고 지워요 · 그 갤러리에서 차단돼요", deleteQuestionPosts,
+                if (deleteQuestionPosts) uiColors.warningText else uiColors.textSecondary, onCheckedChange = onDeleteQuestionPostsChange
+            )
+            DeleteSwitchRow(uiColors, "최근 글부터 삭제", NEWEST_FIRST_SLOW_HINT.takeIf { fast }, deleteNewestFirst,
+                if (deleteNewestFirst) uiColors.warningText else uiColors.textSecondary, onCheckedChange = onDeleteNewestFirstChange)
         }
+        // The server is halved by the same filters that halve a local run.
+        DeleteSpeedSummary(uiColors, usesSlowFilter, proxySpeedPerHour)
     }
 }
+
+/** 카드 맨 위 문장. 셋부터는 한 문장이 너무 길어 개수만 말하고 뜻은 아래 조건 줄에 맡긴다. */
+internal fun postConditionHeadline(options: List<DeleteFilterOption>): String? =
+    if (options.size >= 3) "조건 ${options.size}개에 모두 맞는 글만 지워요"
+    else postDeleteConditionSummary(options)?.withoutLongRegex(options)
 
 /** 작성일 조건 구절. 뒤에 정규식 구절이 이어지면([joined]) "지났고"·"썼고"로 잇는다. */
 internal fun agePhrase(age: DeleteFilterOption, joined: Boolean): String = when {
@@ -178,33 +175,21 @@ internal fun postDeleteConditionSummary(options: List<DeleteFilterOption>): Stri
     }
 }
 
-@Composable
-internal fun DeleteSectionDivider(uiColors: UiColors) {
-    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = uiColors.outline)
-}
-
 /** 자주 안 쓰는 스위치 묶음. 늘 펼쳐 둔다(사용자 2026-12-07). */
 @Composable
-internal fun AdvancedOptions(content: @Composable ColumnScope.() -> Unit) {
-    Text(
-        // 같은 시트의 "갤러리"·"조건" 제목(SheetSectionTitle)과 같은 글자.
-        "고급 옵션", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 12.dp)
-    )
-    Column(content = content)
+internal fun AdvancedOptions(uiColors: UiColors, content: @Composable ColumnScope.() -> Unit) {
+    SheetSectionTitle("고급 옵션")
+    AppCard(uiColors, padding = 0.dp) {
+        Spacer(Modifier.height(8.dp))
+        content()
+        Spacer(Modifier.height(8.dp))
+    }
 }
 
-/** 줄 전체를 눌러도 켜고 끌 수 있는 스위치 줄. */
-@Composable
-internal fun DeleteSwitchRow(
-    uiColors: UiColors,
-    title: String,
-    description: String?,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) = DeleteSwitchRow(uiColors, title, description, checked, null, onCheckedChange)
+/** "최근 글·댓글부터 삭제" 스위치 설명. 초고속을 골랐을 때만 보인다(사용자 2026-12-23). 다 지울 거면 결과는 같고 초고속만 느려진다(2026-12 실제 작업에서 댓글이 약 37% 느림). */
+internal const val NEWEST_FIRST_SLOW_HINT = "초고속이 느려져요\n다 지울 거면 꺼 두세요"
 
-/** [descriptionColor]가 있으면 설명 줄을 그 색으로 그린다(켜면 위험한 옵션 강조용). */
+/** 줄 전체를 눌러도 켜고 끌 수 있는 스위치 줄. [icon]은 조건 줄 사이에 놓일 때만 준다. */
 @Composable
 internal fun DeleteSwitchRow(
     uiColors: UiColors,
@@ -212,21 +197,24 @@ internal fun DeleteSwitchRow(
     /** null이면 제목만(제목과 같은 말을 되풀이하지 않는다). */
     description: String?,
     checked: Boolean,
-    descriptionColor: Color?,
+    /** 켜면 위험한 옵션의 설명 줄을 강조할 때 쓴다. */
+    descriptionColor: Color = uiColors.textSecondary,
+    icon: ImageVector? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth()
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(vertical = 10.dp),
+            .heightIn(min = 52.dp).padding(horizontal = 20.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (icon != null) {
+            IconChip(icon, if (checked) uiColors.primary else Color.Unspecified, size = 36.dp)
+            Spacer(Modifier.width(12.dp))
+        }
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            if (description != null) {
-                if (descriptionColor == null) DeleteOptionDescription(description)
-                else Text(description, Modifier.padding(end = 8.dp), color = descriptionColor, style = MaterialTheme.typography.bodySmall)
-            }
+            Text(title.keepWords(), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            if (description != null) DeleteOptionDescription(description, descriptionColor)
         }
         Switch(
             checked, null, colors = dccleanerSwitchColors(uiColors),
@@ -252,7 +240,7 @@ internal fun DeleteSpeedSummary(uiColors: UiColors, halved: Boolean, proxySpeedP
                 if (halved) append(" " + "(조건 때문에 절반)".keepWords())
             }
         },
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp),
         style = MaterialTheme.typography.bodyMedium
     )
 }

@@ -20,7 +20,6 @@ import com.dccleaner.app.ui.screen.DccleanerScreenActions
 import com.dccleaner.app.ui.screen.DccleanerScreenContent
 import com.dccleaner.app.ui.screen.DccleanerScreenState
 import com.dccleaner.app.ui.theme.DccleanerTheme
-import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 
@@ -89,7 +88,7 @@ class PinnedBottomBarRefreshTest {
         onMyPostFilterEnabledChange = {}, onDcconOnlyFilterEnabledChange = {}, onCommentContentFilterEnabledChange = {},
         onCommentContentRegexChange = {}, onCommentContentRegexNegateChange = {}, onDateFilterEnabledChange = {}, onDeleteNewestFirstChange = {},
         onDeleteQuestionPostsChange = {}, onResetConditions = {}, onMinPostAgeDaysToDeleteChange = {}, onDateRecentOnlyChange = {},
-        onRecordGuestbookLogChange = {}, onCaptchaSectionPosition = {}, onDeleteOptionsSectionPosition = {}, onFilterOptionsSectionPosition = {},
+        onRecordGuestbookLogChange = {},
         onValidateTwocaptchaKey = { false }, onOpenUpdate = {}, onDismissError = {},
         onConfirmStartDeletion = {}, onDismissStartDeletion = {}, onCloseDeleteProgress = {},
         onOpenDeleteProgress = {}, onCompleteDeleteProgress = {}, onStopDeleteRequest = {}, onConfirmStopDelete = {},
@@ -98,7 +97,7 @@ class PinnedBottomBarRefreshTest {
         onGuestbookShowConfirmDialogChange = {}, onCloseGuestbookProgress = {}, onGuestbookIsSendingChange = {},
         onGuestbookProgressDoneChange = {}, onGuestbookProgressTotalChange = {}, onGuestbookSuccessCountChange = {},
         onGuestbookFailCountChange = {}, onFilterGuestbookCachedUsers = { com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult(it, 0) },
-        onClearGuestbookCachedUsers = { true }, onResolveGuestbookUserList = { it }, onStartGuestbookSend = { _, _ -> }
+        onClearGuestbookCachedUsers = { true }, onResolveGuestbookUserList = { it }, onStartGuestbookSend = { _, _, _ -> }
     )
 
 

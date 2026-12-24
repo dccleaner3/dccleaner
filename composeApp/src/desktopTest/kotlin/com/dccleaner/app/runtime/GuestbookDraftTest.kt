@@ -29,6 +29,16 @@ class GuestbookDraftTest {
         assertNull(GuestbookDrafts.load("tester"))
     }
 
+    @Test fun secretSwitchIsRememberedAndOldFilesReadAsOff() {
+        val draft = GuestbookDraft("a", "인사", secret = true)
+        GuestbookDrafts.save("tester", draft)
+        assertEquals(draft, GuestbookDrafts.load("tester"))
+        GuestbookDrafts.afterSend("tester", progress(1, 1))
+        assertEquals(GuestbookDraft("", "인사", secret = true), GuestbookDrafts.load("tester"))
+        ResultFiles.write(ResultFiles.forAccount("guestbook", "tester"), """{"users":"a","message":"인사"}""")
+        assertEquals(GuestbookDraft("a", "인사", secret = false), GuestbookDrafts.load("tester"))
+    }
+
     @Test fun brokenFileIsNoDraft() {
         ResultFiles.write(ResultFiles.forAccount("guestbook", "tester"), "{not json")
         assertNull(GuestbookDrafts.load("tester"))

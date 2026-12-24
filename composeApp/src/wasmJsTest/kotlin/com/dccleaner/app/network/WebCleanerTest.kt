@@ -1,7 +1,6 @@
 package com.dccleaner.app.network
 
 import com.dccleaner.app.model.DeleteResult
-import com.dccleaner.app.model.DeleteTaskState
 import com.dccleaner.app.model.GallListResult
 import com.dccleaner.app.model.PostListResult
 import com.dccleaner.app.runtime.CAPTCHA_RECHECK_FOREGROUND_MILLIS
@@ -11,11 +10,16 @@ import com.dccleaner.app.runtime.DccleanerExecutionTiming
 import com.dccleaner.app.runtime.DccleanerTaskController
 import com.dccleaner.app.runtime.WebScreen
 import com.dccleaner.app.web.WebReply
+import com.dccleaner.app.web.webGet
+import com.dccleaner.app.web.webPost
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
+import kotlinx.datetime.plus
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -97,6 +101,11 @@ internal class FakeGallog(val uid: String = "me1") {
 
 @JsFun("(s) => decodeURIComponent(s.replace(/\\+/g, ' '))")
 private external fun decodeURIComponent(s: String): String
+
+@JsFun("""(shift, dated) => { window.__fetch0 = window.__fetch0 || window.fetch; window.fetch = () => Promise.resolve(
+  new Response('x', { headers: dated ? { 'Date': new Date(Date.now() + shift).toUTCString() } : {} })) }""")
+private external fun fakeFetch(shift: Double, dated: Boolean)
+@JsFun("() => { window.fetch = window.__fetch0 }") private external fun restoreFetch()
 
 private fun FakeGallog.cleaner(cross: suspend (String) -> WebReply = { WebReply(0, "막힘", "") }) = WebCleaner(
     uid, get = { get(it) }, post = { url, form -> post(url, form) }, crossGet = cross, cookie = { if (it == "ci_c") "ci+tok/en" else null },
@@ -273,6 +282,53 @@ class WebCleanerTest {
         assertEquals(listOf("1", "2"), fake.deleteForms.map { it["no"] })
         assertEquals(setOf("3", "4", "5"), fake.posts.getValue("posting").map { it.no }.toSet())
         assertEquals(2, controller.runResult.value?.counts?.deleted)
+    }
+
+    /** 실제 날짜는 [TODAY], 기기 시계는 [deviceAheadDays]일 빠르다(늦으면 음수). 지워진 글의 실제 나이를 돌려준다. */
+    private suspend fun TestScope.deletedAges(deviceAheadDays: Int, days: Int, recentOnly: Boolean, header: Boolean = true): Set<Int> {
+        val ages = listOf(40, 30, 29, 20, 16, 7, 6, 3)
+        // 번호는 디시처럼 나중에 쓴 글일수록 크다(1000 - 나이).
+        fun dateOf(age: Int) = TODAY.minus(age, DateTimeUnit.DAY).toString()
+        val fake = FakeGallog().apply { posts.getValue("posting") += ages.map { FakeGallog.Post("${1000 - it}", dateOf(it).replace('-', '.'), "g1", "갤1") } }
+        // 실제 시각은 한국 0시 10분: 날짜 경계를 서울 시간으로 세는지도 본다.
+        val realNow = TODAY.toEpochDays().toLong() * 86_400 - 9 * 3600 + 600
+        val deviceNow = realNow + deviceAheadDays * 86_400L
+        fun WebReply.dated() = WebReply(status, text, url, if (header) clockOffsetMillis(realNow * 1000, deviceNow * 1000, deviceNow * 1000) else null)
+        val controller = DccleanerTaskController(timing = DccleanerExecutionTiming.Immediate, scope = backgroundScope)
+        controller.setCleaner(WebCleaner(fake.uid, get = { fake.get(it).dated() }, post = { u, f -> fake.post(u, f).dated() }, cookie = { "c" },
+            today = { TODAY.plus(deviceAheadDays, DateTimeUnit.DAY) }, nowSeconds = { deviceNow }))
+        controller.startDeletion(listOf("g1"), "posting", mapOf("g1" to "갤1"), dateFilterEnabled = true, minPostAgeDaysToDelete = days, dateRecentOnly = recentOnly)
+        runUntilStopped(controller)
+        return fake.deleteForms.map { 1000 - it.getValue("no").toInt() }.toSet()
+    }
+
+    @Test fun wrongDeviceClockDoesNotChangeWhatTheDateConditionDeletes() = runTest {
+        for (ahead in listOf(10, -10, 0)) {
+            assertEquals(setOf(30, 40), deletedAges(ahead, 30, recentOnly = false), "$ahead")
+            assertEquals(setOf(3, 6), deletedAges(ahead, 7, recentOnly = true), "$ahead")
+        }
+        // Date 머리가 없으면 전처럼 기기 시계.
+        assertEquals(setOf(30, 40), deletedAges(0, 30, recentOnly = false, header = false))
+        assertEquals(setOf(20, 29, 30, 40), deletedAges(10, 30, recentOnly = false, header = false))
+    }
+
+    @Test fun clockOffsetIsZeroWheneverTheDeviceClockCouldBeRight() {
+        assertEquals(0L, clockOffsetMillis(1_000_000, 1_000_400, 1_001_000))
+        // 답을 받고 탭이 두 시간 멈췄다 깼다: 시계는 맞다.
+        assertEquals(0L, clockOffsetMillis(1_000_000, 999_000, 8_200_000))
+        assertEquals(864_000_000L, clockOffsetMillis(865_000_000, 999_000, 1_000_000))
+        assertEquals(-864_000_000L, clockOffsetMillis(1_000_000, 865_000_000, 865_001_000))
+    }
+
+    @Test fun gallogRequestsReadTheDateHeader() = runTest {
+        try {
+            fakeFetch(864_000_000.0, true)
+            for (reply in listOf(webGet("/me1", false), webPost("/me1", "a=1"))) assertTrue(reply.clockOffset!! in 863_990_000L..864_010_000L)
+            fakeFetch(0.0, true)
+            assertEquals(0L, webGet("/me1", false).clockOffset)
+            fakeFetch(0.0, false)
+            assertNull(webGet("/me1", false).clockOffset)
+        } finally { restoreFetch() }
     }
 
     // 아이폰판 캡챠: 덮개를 닫고 이 갤로그에서 하나를 지운 뒤(디시가 캡챠를 풀어 줌) 덮개를 다시 열면 바로 다시 지워 이어 간다(앱으로 돌아온 것과 같음).

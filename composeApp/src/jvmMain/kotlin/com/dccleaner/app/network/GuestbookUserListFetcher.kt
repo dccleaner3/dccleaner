@@ -24,13 +24,19 @@ object GuestbookUserListFetcher {
             "http 또는 https 링크만 사용할 수 있어요."
         }
 
+        fetchFirst(listUrlCandidates(trimmed), ::fetchOnce)
+    }
+
+    internal fun fetchFirst(candidates: List<String>, load: (String) -> String): String {
         // 안드로이드(targetSdk 28+)는 http 요청을 넘겨주기(301)를 받기 전에 막으므로 https로 먼저 해 본다.
         var firstError: Exception? = null
-        for (candidate in listUrlCandidates(trimmed)) {
+        for (candidate in candidates) {
             try {
-                return@withContext fetchOnce(candidate)
+                return load(candidate)
             } catch (e: Exception) {
-                if (firstError == null) firstError = e
+                // 같은 사이트라 http로 또 물으면 더 막힌다. 부른 쪽이 쉬었다 다시 한다. 503은 https만 고장일 수 있어 http도 해 본다.
+                if (e is ListSiteBusyException && e.status == 429) throw e
+                if (firstError == null || e is ListSiteBusyException) firstError = e
             }
         }
         throw firstError!!
@@ -40,12 +46,13 @@ object GuestbookUserListFetcher {
     internal fun listUrlCandidates(url: String): List<String> =
         if (url.startsWith("http://", ignoreCase = true)) listOf("https://" + url.substring("http://".length), url) else listOf(url)
 
-    private fun fetchOnce(url: String): String {
+    internal fun fetchOnce(url: String): String {
         val request = Request.Builder().url(url)
             .header("Accept", "text/plain,text/html,*/*")
             .header("User-Agent", USER_AGENT)
             .build()
         return client.newCall(request).execute().use { response ->
+            if (isListSiteBusy(response.code)) throw ListSiteBusyException(response.code)
             if (!response.isSuccessful) {
                 error("유저 리스트를 불러오지 못했어요. (${response.code})")
             }

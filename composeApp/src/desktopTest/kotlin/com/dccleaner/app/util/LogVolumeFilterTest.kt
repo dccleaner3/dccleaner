@@ -9,7 +9,6 @@ class LogVolumeFilterTest {
         var now = 0L
         val filter = LogVolumeFilter(intervalMillis = 1_000, now = { now })
         assertTrue(filter.filter("Cleaner", "글 삭제 시작 - postNo: 1, type: posting").isEmpty())
-        assertTrue(filter.filter("Cleaner", "삭제 응답 파싱 성공").isEmpty())
         assertTrue(filter.filter("Cleaner", "삭제 성공 - postNo: 1 ").isEmpty())
         assertTrue(filter.filter("Cleaner", "삭제 성공 - postNo: 2 ").isEmpty())
         assertTrue(filter.filter("Service", "글 삭제 시도 - postNo: 2").isEmpty())

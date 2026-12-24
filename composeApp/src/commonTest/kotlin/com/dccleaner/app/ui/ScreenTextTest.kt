@@ -16,9 +16,11 @@ import com.dccleaner.app.ui.card.progressCountText
 import com.dccleaner.app.ui.cleaner.DeleteTargetSummary
 import com.dccleaner.app.ui.cleaner.conditionNames
 import com.dccleaner.app.ui.cleaner.summaryText
+import com.dccleaner.app.ui.cleaner.tileConditionText
 import com.dccleaner.app.ui.dialog.directEstimateText
 import com.dccleaner.app.ui.dialog.formatQuoteDuration
 import com.dccleaner.app.ui.dialog.keepWords
+import com.dccleaner.app.ui.dialog.newestFirstSlowNotice
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -96,11 +98,29 @@ class ScreenTextTest {
         val many = DeleteConditions(recommendFilterEnabled = true, commentFilterEnabled = true, viewFilterEnabled = true,
             postContentFilterEnabled = true, postContentRegex = "광고").conditionLines("posting", true)
         assertEquals("추천\u00A0수·댓글\u00A0수…", conditionNames(many))
+        assertEquals("추천\u00A0수·작성일 조건".keepWords(), tileConditionText(DeleteTargetSummary(3, 5, two)))
+        assertEquals("추천\u00A0수·댓글\u00A0수 외\u00A03개".keepWords(), tileConditionText(DeleteTargetSummary(3, 5, many)))
+        // 이름 안에 "·"가 있어도 하나로 센다.
+        val either = listOf("내 글에 단 댓글 또는 디시콘 댓글만 지워요", "최근 7일 안에 쓴 댓글만 지워요")
+        assertEquals("내\u00A0글·디시콘\u00A0댓글 외\u00A01개".keepWords(), tileConditionText(DeleteTargetSummary(3, 5, either)))
         val comments = DeleteConditions(myPostFilterEnabled = true, commentContentFilterEnabled = true, commentContentRegex = "x",
             editedType = "comment", deleteNewestFirst = true).conditionLines("comment", false)
         assertEquals("내\u00A0글\u00A0댓글…", conditionNames(comments))
+        // 지울 글을 거르지 않는 "최근부터"는 개수에 넣지 않는다(설정 시트의 "조건 N개"와 같게).
+        assertEquals("갤러리 3개 · 조건 2개 · 내\u00A0글\u00A0댓글…".keepWords(), summaryText(DeleteTargetSummary(3, 5, comments)))
         assertEquals("최근부터", conditionNames(listOf("최근 댓글부터 지워요")))
         assertEquals("작성일", conditionNames(listOf("최근 7일 안에 쓴 댓글만 지워요")))
+    }
+
+    @Test fun fastStartWarnsThatNewestFirstIsSlow() {
+        // 조건 문장이 바뀌면 안내가 조용히 사라지므로 실제 문장으로 본다.
+        val on = DeleteConditions(deleteNewestFirst = true, dateFilterEnabled = true, dateRecentOnly = true)
+        val posts = on.copy(editedType = "posting").conditionLines("posting", false)
+        val comments = on.copy(editedType = "comment").conditionLines("comment", false)
+        assertEquals("최근 글부터라 느려요\n다 지울 거면 꺼 주세요", newestFirstSlowNotice(posts))
+        assertEquals("최근 댓글부터라 느려요\n다 지울 거면 꺼 주세요", newestFirstSlowNotice(comments))
+        assertEquals("최근 글·댓글부터라 느려요\n다 지울 거면 꺼 주세요", newestFirstSlowNotice(posts + comments))
+        assertNull(newestFirstSlowNotice(on.copy(editedType = "posting", deleteNewestFirst = false).conditionLines("posting", true)))
     }
 
     @Test fun directStartEstimateUsesTwoCaptchaSpeed() {

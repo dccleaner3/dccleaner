@@ -11,7 +11,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
 
 /** 가짜 디시(PC 화면). 요청을 모두 적어 둔다. */
 private class FakeDc(val pages: Map<Int, String>, val comments: (no: String, page: String) -> String, val mobile: Boolean = false) {
@@ -55,6 +54,9 @@ private fun commentJson(vararg c: Triple<String, String, String>) = """{"comment
 class WebRankingTest {
     private val day = LocalDate(2026, 12, 13)
 
+    /** 실제 글 목록 간격(약 0.17초)을 다른 시험과 나눠 쓰면 2초 한도에 걸린다. */
+    private fun noWait() = CommentListPace(gapMillis = 0, pauseMillis = 0)
+
     private fun fakeGallery(mobile: Boolean = false) = FakeDc(
         pages = mapOf(1 to listPage(listOf(
             row(30, "철수", "chulsoo", "", "2026-12-14 01:00:00", 0),                 // 기간 뒤
@@ -75,7 +77,7 @@ class WebRankingTest {
 
     @Test fun sendsThePcBrowserNameAndCommentHeaders() = runTest {
         val dc = fakeGallery()
-        val crawler = GalleryRankingCrawler(WebRankingHttp(dc::send) { _, _ -> null }, CommentListPace(gapMillis = 0, pauseMillis = 0))
+        val crawler = GalleryRankingCrawler(WebRankingHttp(dc::send) { _, _ -> null }, noWait(), ownPages = noWait())
         val gallery = crawler.resolve("https://gall.dcinside.com/mgallery/board/lists/?id=gt")
         assertEquals(RankingGallery("gt", GalleryKind.MINOR, "테스트 갤러리", ""), gallery)
         val targets = CommentTargets()
@@ -105,14 +107,14 @@ class WebRankingTest {
     }
 
     @Test fun stopsWithAClearMessageWhenSafariGetsTheMobilePage() = runTest {
-        val crawler = GalleryRankingCrawler(WebRankingHttp(fakeGallery(mobile = true)::send) { _, _ -> null })
+        val crawler = GalleryRankingCrawler(WebRankingHttp(fakeGallery(mobile = true)::send) { _, _ -> null }, ownPages = noWait())
         val e = assertFailsWith<GalleryRankingException> { crawler.resolve("gt") }
         assertEquals(MOBILE_REDIRECT_MESSAGE, e.message)
     }
 
     @Test fun runnerMakesAResultFromTheFakeGallery() = runTest {
         CommentListPace.shared = CommentListPace(gapMillis = 0, pauseMillis = 0)
-        GalleryRankingRunner.crawler = GalleryRankingCrawler(WebRankingHttp(fakeGallery()::send) { _, _ -> null })
+        GalleryRankingRunner.crawler = GalleryRankingCrawler(WebRankingHttp(fakeGallery()::send) { _, _ -> null }, ownPages = noWait())
         val request = GalleryRankingRequest("gt", RankingPeriod.DAY, day..day)
         assertTrue(GalleryRankingRunner.start(request))
         // 러너는 제 범위(Dispatchers.Default)에서 실제 시간으로 돈다.

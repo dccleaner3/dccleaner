@@ -2,13 +2,10 @@ package com.dccleaner.app.runtime
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,27 +16,23 @@ import java.io.IOException
  * 갤로그 요청을 어떻게 나눠 쓰는지.
  * - [gate]: 어느 기능이든 갤로그 요청은 여기를 한 줄로 지난다(디시는 갤로그에 몰린 요청을 막는다, 사용자 2026-12-11 "갤로그는 1초에 하나씩").
  *   [send]가 막힘(200 + 빈 본문)을 알아채 [BLOCK_MILLIS] 동안 요청을 보내지 않는다(차단기, 사용자 2026-12-11).
- * - [during]: 갤로그에 요청을 몰아 보내는 일(삭제·방명록). 그동안 리캡·갤러리 종류 채우기처럼 미뤄도 되는 일은 쉰다.
- * - [reading]: 리캡처럼 오래 갤로그를 읽는 일. 그동안 갤러리 종류 채우기·창으로 돌아올 때 새로고침은 쉰다(리캡이 느려지지 않게).
+ * - [during]: 갤로그에 요청을 몰아 보내는 일(삭제·방명록). 그동안 갤러리 종류 채우기처럼 미뤄도 되는 일은 쉰다.
  */
 object GallogWork {
     private val active = MutableStateFlow(0)
-    private val readers = MutableStateFlow(0)
 
     /**
      * 갤로그 읽기(GET) 간격: 앞 요청이 시작되고 이만큼 지나야 다음이 나간다(한 번에 하나).
      * 실측(12-12, 로그인한 채 내 댓글 목록): 1.1·1.2·1.5·2초는 5분 정상, 1초는 16~22초 만에 막힘 → 여유를 두고 1.3초(사용자 결정).
      */
     const val START_GAP_MILLIS = 1_300L
-    /** 한 번이라도 막힌 기기(또는 이번 실행에서 빈 응답을 본 기기)의 읽기 간격: 시작 뒤 2초(실측 5분 정상). */
-    const val SLOW_START_GAP_MILLIS = 2_000L
-    /** 쓰기(POST: 삭제·방명록) 간격: 앞 응답 뒤 이만큼(2.12.1과 같음). */
+    /** 쓰기(POST: 삭제·방명록 지우기) 간격: 앞 응답 뒤 이만큼(2.12.1과 같음). */
     const val GAP_MILLIS = 900L
     /** 디시가 갤로그를 막으면(실측 약 18분) 이만큼 갤로그에 요청을 보내지 않는다. */
     const val BLOCK_MILLIS = 20 * 60_000L
     /** 가짜 디시로 도는 테스트만 0으로 둔다(실제 시간을 기다리지 않게). */
     @Volatile internal var startGapMillis = START_GAP_MILLIS
-    @Volatile internal var slowStartGapMillis = SLOW_START_GAP_MILLIS
+    @Volatile internal var guestbookGapMillis = GallogSlow.GUESTBOOK_GAP_MILLIS
     @Volatile internal var gapMillis = GAP_MILLIS
     @Volatile internal var blockMillis = BLOCK_MILLIS
     /** 막힘 시각용 벽시계(앱을 다시 켜도 이어지게 파일에 남긴다). 테스트만 바꾼다. */
@@ -49,9 +42,15 @@ object GallogWork {
     @Volatile var storeFile: File? = null
         set(value) { field = value; load() }
 
-    /** 한 번이라도 막힌 기기는 읽기를 느린 간격([SLOW_START_GAP_MILLIS], 시작 뒤)으로 보낸다. */
-    @Volatile var slowed = false
-        private set
+    /** 막혀서 늦춘 만큼(기기에 남긴다). */
+    @Volatile private var blockSlow = GallogSlow()
+    /** 막힘은 아니지만 빈 답이 와서 이번 실행만 늦춘 것. 막힌 횟수에는 넣지 않는다. */
+    @Volatile private var blankSlow = GallogSlow()
+    private val slow: GallogSlow get() = if (blockSlow.step(clock()) > 0) blockSlow else blankSlow
+    /** 하루 안에 막힌 적 있는지. */
+    val slowed: Boolean get() = slow.step(clock()) > 0
+    /** 지금 읽기 간격(막힐 때마다 두 배, [GallogSlow]). */
+    val currentGapMillis: Long get() = slow.startGap(clock(), startGapMillis)
     private val _blockedUntil = MutableStateFlow<Long?>(null)
     /** 막힘이 끝나는 시각(벽시계). 지나도 다음 요청이 정상이라고 확인할 때까지는 남는다(그 요청이 확인 역할). */
     val blockedUntil: StateFlow<Long?> = _blockedUntil.asStateFlow()
@@ -79,18 +78,21 @@ object GallogWork {
      * 틀이 이상한 200(끝을 넘은 쪽 스크립트·로그인 화면·알림 페이지)은 막힘으로 보지 않는다: 디시가 평소에도 주는 정상 답이라 20분 멈추면 안 된다.
      * 차단기는 GET에만 둔다: POST(삭제·방명록)는 막힌 동안에도 거절하지 않고, 빈 응답도 막힘으로 세지 않는다(예전 그대로 — 삭제는 빈 응답을
      * 그 글만 "제외"로 다룬다, 사용자 2026-12-11 범위 결정).
-     * 간격: 모든 요청은 앞 요청 시작 뒤 [startGapMillis](막힌 적 있는 기기는 [slowStartGapMillis]), POST는 앞 응답 뒤 [gapMillis]도
-     * (방명록 보내는 간격은 예전 그대로, 사용자 결정. 삭제 POST는 자체 1초 간격이라 더 기다리지 않는다).
+     * 간격: 모든 요청은 앞 요청 시작 뒤 [startGapMillis](막힐 때마다 두 배, [GallogSlow]), POST는 앞 응답 뒤 [gapMillis]도
+     * (삭제 POST는 자체 1초 간격이라 더 기다리지 않는다). [unspaced](방명록 쓰기)는 2.12.0까지처럼 간격 없이 앞 응답 뒤 바로 나간다
+     * (사용자 2026-12-22). 막히면 앞 시작 뒤 1초부터 두 배씩 늦춘다.
      */
     internal suspend fun <T> send(
         get: Boolean, blank: (T) -> Boolean?, close: (T) -> Unit = {},
         /** 빈 응답이 막힘인지 갤로그 첫 화면으로 한 번 더 본다: 첫 화면도 비면 true(막힘), 내용이 있으면 false, 모르면 null. 없으면 바로 막힘으로 본다. */
         confirm: (suspend () -> Boolean?)? = null,
+        unspaced: Boolean = false,
         block: suspend () -> T
     ): T =
         // 줄을 서는 사이 막힐 수 있어 규칙은 차례가 왔을 때 고른다.
-        // 모든 갤로그 요청은 앞 요청 시작 뒤 1.3초(막힌 적 있는 기기 2초)를 지키고, 쓰기(POST)는 거기에 앞 응답 뒤 0.9초도 지킨다(2.12.1과 같음).
-        gate.pass(startGap = { if (slowed) slowStartGapMillis else startGapMillis }, doneGap = { if (get) 0L else gapMillis }) {
+        // 방명록 쓰기([unspaced]) 말고 모든 갤로그 요청은 앞 요청 시작 뒤 1.3초(막힐 때마다 두 배)를 지키고, 쓰기(POST)는 거기에 앞 응답 뒤 0.9초도 지킨다(2.12.1과 같음).
+        gate.pass(startGap = { if (unspaced) slow.guestbookGap(clock(), guestbookGapMillis) else currentGapMillis },
+            doneGap = { if (get || unspaced) 0L else gapMillis }) {
             if (!get) return@pass block()
             blockedLeftMillis()?.let { throw GallogBlockedException(it) }
             val result = block()
@@ -107,16 +109,16 @@ object GallogWork {
                     // 그래서 첫 화면까지 비어야 막힘으로 보고, 아니면 그 요청만의 실패로 돌려 다시 받기에 맡긴다.
                     // 확인이 없으면 예전처럼 막힘. 확인 결과를 모르면(첫 화면이 200이 아님·연결 오류) 막힘으로 보지 않는다.
                     val blocked = if (confirm == null) true else {
-                        // 확인 요청도 한 요청으로 친다: 원래 요청 시작 뒤 느린 간격(2초)을 지키고, 다음 요청은 이 확인 뒤로 잰다.
-                        gate.spaceAgain(slowStartGapMillis)
+                        // 확인 요청도 한 요청으로 친다: 원래 요청 시작 뒤 느린 간격을 지키고, 다음 요청은 이 확인 뒤로 잰다.
+                        gate.spaceAgain(slow.atLeastOnce(clock()).startGap(clock(), startGapMillis))
                         try { confirm() } catch (e: CancellationException) { throw e } catch (e: Exception) { null } == true
                     }
                     if (blocked) {
                         markBlocked()
                         throw GallogBlockedException(blockMillis)
                     }
-                    // 빠른 간격에서 빈 응답이 오면 이번 실행 동안은 예전 간격으로 늦춘다(기기 파일엔 남기지 않음).
-                    slowed = true
+                    // 빠른 간격에서 빈 응답이 오면 늦춘다(막힘이 아니라 기기 파일엔 바로 적지 않음).
+                    blankSlow = blankSlow.atLeastOnce(clock())
                     throw IOException("갤로그 빈 응답")
                 }
                 false -> if (_blockedUntil.value != null) markOpen()
@@ -126,7 +128,8 @@ object GallogWork {
         }
 
     private fun markBlocked() {
-        slowed = true
+        // 앞 막힘이 풀린 걸 본 적 없으면 같은 막힘이라 더 늦추지 않는다.
+        blockSlow = if (_blockedUntil.value == null) blockSlow.blockedAgain(clock()) else blockSlow.atLeastOnce(clock())
         _blockedUntil.value = clock() + blockMillis
         save()
     }
@@ -147,15 +150,17 @@ object GallogWork {
 
     /** 테스트용: 막힘·속도 표시를 처음으로. */
     internal fun resetForTest() {
-        slowed = false
+        blockSlow = GallogSlow()
+        blankSlow = GallogSlow()
         _blockedUntil.value = null
     }
 
     private fun load() {
         val lines = runCatching { storeFile?.takeIf(File::isFile)?.readLines() }.getOrNull() ?: return
         // 파일을 정하기 전에 이번 실행에서 이미 막혔으면 그것도 지킨다(안드로이드 서비스가 화면보다 먼저 뜬 경우).
-        slowed = slowed || lines.getOrNull(0) == "slow"
+        if (blockSlow.step(clock()) == 0) blockSlow = GallogSlow.read(lines.getOrNull(0), clock())
         lines.getOrNull(1)?.toLongOrNull()?.let { saved -> _blockedUntil.update { maxOf(it ?: saved, saved) } }
+        if (lines.getOrNull(0) == "slow") save() // 예전 판 기록: 하루를 셀 시각을 적어 둔다.
     }
 
     private fun save() {
@@ -163,7 +168,7 @@ object GallogWork {
         // 저장이 실패해도 이번 실행 동안은 지킨다.
         runCatching {
             file.parentFile?.mkdirs()
-            file.writeText("${if (slowed) "slow" else "fast"}\n${_blockedUntil.value ?: ""}\n")
+            file.writeText("${blockSlow.saved()}\n${_blockedUntil.value ?: ""}\n")
         }
     }
 
@@ -178,39 +183,10 @@ object GallogWork {
         }
     }
 
-    suspend fun <T> reading(block: suspend () -> T): T {
-        readers.update { it + 1 }
-        try {
-            return block()
-        } finally {
-            readers.update { it - 1 }
-        }
-    }
-
-    /** [reading] 안에서 읽지 않고 오래 기다릴 때(삭제·초고속이 끝나길): 그동안은 읽는 중으로 세지 않는다. */
-    suspend fun <T> notReading(block: suspend () -> T): T {
-        readers.update { it - 1 }
-        try {
-            return block()
-        } finally {
-            readers.update { it + 1 }
-        }
-    }
-
     val isBusy: Boolean get() = active.value > 0
-    val busy: Flow<Boolean> = active.map { it > 0 }
-
-    /** 리캡처럼 오래 읽는 일이 도는 수. */
-    val isReading: Boolean get() = readers.value > 0
-    val readingCount: StateFlow<Int> = readers.asStateFlow()
 
     suspend fun awaitIdle() {
         active.first { it == 0 }
-    }
-
-    /** 삭제·방명록도, 리캡도 돌지 않을 때까지 기다린다(미뤄도 되는 갤로그 요청용). */
-    suspend fun awaitQuiet() {
-        combine(active, readers) { a, r -> a == 0 && r == 0 }.first { it }
     }
 }
 

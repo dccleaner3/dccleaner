@@ -104,13 +104,6 @@ class ProxyCleanerController(
         private set
     var isCancelling by mutableStateOf(false)
         private set
-    /** When the wait before the next job sync began; with [syncIntervalMillis] it drives the countdown bar. */
-    var syncWaitStartedAt by mutableStateOf(0L)
-        private set
-    var syncIntervalMillis by mutableStateOf(JOB_POLL_INTERVAL_MILLIS)
-        private set
-    var isSyncing by mutableStateOf(false)
-        private set
     /** The last job sync failed; the next poll retries. */
     var syncFailed by mutableStateOf(false)
         private set
@@ -140,6 +133,13 @@ class ProxyCleanerController(
     // 도는 작업은 잔고에서 조금씩 떼어 두고 지우는 만큼 다시 떼어 간다. 그동안 잔고가 0으로 보여도 작업은 남은 몫을 지운다(정산을 기다리는 동안도 같다).
     val canRunOnServer: Boolean
         get() = jobBusy || (balance ?: 0L) >= 1L
+
+    /**
+     * 말머리 질문을 물어도 되는지. 끝난 작업의 글은 새 작업으로 지우므로, 남은 개수가 없거나 정산을 기다리는 동안에는
+     * "삭제"를 눌러도 시작하지 못해 닫을 수 없는 같은 창이 계속 뜬다. 충전·정산 뒤에 묻는다.
+     */
+    val canAskRestricted: Boolean
+        get() = jobForCurrentAccount && (hasActiveJob || (!jobSettling && (balance ?: 0L) >= 1L))
 
     val runOnServer: Boolean
         get() = canRunOnServer && !serverOptOut
@@ -212,6 +212,10 @@ class ProxyCleanerController(
         return answers - answeredWhileRunning?.takeIf { it.first == current.id }?.second.orEmpty()
     }
 
+    /** 서버가 보낸 말머리 글이 한도만큼 찼다: 더 있었을 수 있고, 지우기로 해도 이만큼만 지운다. */
+    val restrictedCapped: Boolean
+        get() = (job?.restrictedPending?.sumOf { it.postNumbers.size } ?: 0) >= MAX_RESTRICTED_POST_NUMBERS
+
     /** 삭제 제한 말머리 글 답을 기다리는 갤러리(만난 순서). */
     val restrictedPending: List<RestrictedGallery>
         get() {
@@ -232,7 +236,8 @@ class ProxyCleanerController(
         val current = (job ?: return emptyList<String>() to null).let { seen ->
             if (!seen.isActive) seen
             else try {
-                backend.latestJob(accountId)?.takeIf { it.id == seen.id }?.also { job = it } ?: seen
+                val account = accountId
+                backend.latestJob(account)?.takeIf { it.id == seen.id }?.also { if (accountId == account) job = it } ?: seen
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -240,24 +245,31 @@ class ProxyCleanerController(
             }
         }
         val answers = answersFor(current)
-        restrictedAnswers = current.id to answers + (gallery to delete)
+        // 끝난 작업의 "모든 갤러리"는 아직 답하지 않은 갤러리마다 따로 답한다. 하나로 보내면 이미 "삭제"로 답한 갤러리까지
+        // 서버가 건너뛰기로 지우고, 삭제 작업 시작에 실패했을 때 그 갤러리를 다시 묻지 못한다.
+        val targets = if (!current.isActive && gallery == RESTRICTED_ALL_GALLERIES)
+            current.restrictedPending.map { it.key }.filter { it !in answers } else listOf(gallery)
+        // 끝난 작업에서 다시 답하면 진행 중에 보낸 답(러너가 못 받음)은 이 답으로 바뀐다. 빼지 않으면 새 답도 걸러져 같은 질문이 계속 뜬다.
+        if (!current.isActive) answeredWhileRunning = answeredWhileRunning?.let { (id, galleries) -> id to (galleries - targets.toSet() - gallery) }
+        restrictedAnswers = current.id to answers + targets.associateWith { delete }
         if (current.isActive) {
             answeredWhileRunning = current.id to
                 (answeredWhileRunning?.takeIf { it.first == current.id }?.second.orEmpty() + gallery)
         }
         if (current.isActive || !delete) {
             try {
-                backend.answerRestricted(current.id, gallery, delete)
+                targets.forEach { backend.answerRestricted(current.id, it, delete) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                restrictedAnswers = current.id to answers
+                // 답한 갤러리는 답 없음으로 되돌려 다시 묻는다(진행 중에 한 옛 답이 되살아나 지우지 않게).
+                restrictedAnswers = current.id to (answers - targets.toSet())
                 return emptyList<String>() to e.toProxyMessage()
             }
         }
         if (current.isActive || restrictedPending.isNotEmpty()) return emptyList<String>() to null
         val all = answersFor(current)
-        // ponytail: 서버가 한 작업에 1,000개까지 받으므로 넘는 글은 빠진다. 넘는 일이 생기면 나눠 시작한다.
+        // 서버가 한 작업에 1,000개까지 받으므로 넘는 글은 빠진다(확인 창이 [restrictedCapped]로 알린다, 다시 지우면 또 묻는다).
         val numbers = current.restrictedPending
             .filter { all[it.key] ?: all[RESTRICTED_ALL_GALLERIES] ?: false }
             .flatMap { it.postNumbers }
@@ -290,7 +302,9 @@ class ProxyCleanerController(
             // 처음 읽을 때(이전 잔고 없음)는 충전으로 보지 않는다.
             // 진행 중인 신청은 서버의 신청 상태로 본다(잔고 차이는 도는 작업·정산과 겹치면 틀린다). 모를 때만 잔고 차이로.
             if (purchaseCharge() == null) { if (previous != null) noteCharge(previous, current) else settleChargeRequest() }
-            job = backend.latestJob(accountId)
+            // 기다리는 사이 계정이 바뀌었으면 앞 계정의 작업을 새 계정 것으로 붙이지 않는다.
+            val latest = backend.latestJob(account)
+            if (accountId == account) job = latest
             // 앱을 켜 둔 채 만료된 신청은 비우고, 서버에 남은 대기 신청을 다시 읽는다(앱을 다시 켜도 진행 중인 신청을 이어서 보여 준다).
             clearExpiredPurchase()
             if (purchase == null) restorePendingPurchase(null, 0L)
@@ -422,6 +436,11 @@ class ProxyCleanerController(
     ): Boolean {
         val (pending, seen) = try { backend.pendingPurchase(requestedCount, minRemainingMillis) }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: return false
+        // 앱을 켜 둔 사이 가격이 바뀌면 서버 신청 금액이 앱 가격과 달라, 같은 개수로 다시 눌러도 "이어 쓸 수 없음"으로 보고
+        // 대기 신청을 하나 더 만든다(둘이면 자동 충전이 멈춘다). 금액이 다르면 가격부터 다시 읽는다.
+        pricing?.let { shown ->
+            if (shown.calculateQuote(pending.requestedCount, 0).finalPrice != pending.amountWon) fetchPricing()?.let { pricing = it; pricingFailed = false }
+        }
         if (!accept(pending, seen)) return false
         if (pending.id != purchase?.id) purchaseRequest = null
         purchase = pending
@@ -588,22 +607,18 @@ class ProxyCleanerController(
             if (job?.needsSettlement != true) settlingSince = 0L
             else if (settlingSince == 0L) settlingSince = currentTimeMillis()
             val slow = jobStalled || (settlingSince != 0L && currentTimeMillis() - settlingSince > SETTLE_FAST_POLL_MILLIS)
-            syncIntervalMillis = if (slow) STALLED_POLL_INTERVAL_MILLIS else JOB_POLL_INTERVAL_MILLIS
-            syncWaitStartedAt = currentTimeMillis()
-            delay(syncIntervalMillis)
-            isSyncing = true
+            delay(if (slow) STALLED_POLL_INTERVAL_MILLIS else JOB_POLL_INTERVAL_MILLIS)
             try {
                 // 잔고 조회가 서버에서 멈춘 작업을 정산한다(heartbeat 30분 기준).
                 if (jobStalled || job?.needsSettlement == true) backend.balance()
-                backend.latestJob(accountId)?.takeIf { it.id == job?.id }?.let { job = it; observeHeartbeat(it) }
+                val account = accountId
+                backend.latestJob(account)?.takeIf { it.id == job?.id && accountId == account }?.let { job = it; observeHeartbeat(it) }
                 syncFailed = false
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 // Keep showing the last known row; the next poll retries.
                 syncFailed = true
-            } finally {
-                isSyncing = false
             }
         }
         jobStalled = false
@@ -629,7 +644,8 @@ class ProxyCleanerController(
 
     /** After a lost start response the job may exist server-side; show it instead of hiding it. */
     private suspend fun recoverActiveJob(): Boolean = try {
-        backend.latestJob(accountId)?.takeIf { it.isActive }?.let {
+        val account = accountId
+        backend.latestJob(account)?.takeIf { it.isActive && accountId == account }?.let {
             job = it
             showProgress = true
             // 시작 응답이 끊겼어도 작업은 시작됐다. 충전 탭의 "충전 완료 · 삭제 시작" 안내는 끝났다.
@@ -729,7 +745,8 @@ class ProxyCleanerController(
             // 충전 뒤 삭제를 시작했으니 충전 탭의 "충전 완료 · 삭제 시작" 안내는 끝났다.
             justCharged = null
             // Acceptance must survive a failed follow-up read so polling and cancellation retain the ID.
-            job = ProxyJob(
+            // 기다리는 사이 계정이 바뀌었어도 이 작업은 시작한 계정의 것이다.
+            jobRow = userId to ProxyJob(
                 id = jobId, status = "queued", deleteType = deleteType,
                 // 떼어 둔 개수는 서버 행을 읽어야 안다. 잔고를 넣으면 "남은 삭제 개수"가 잔고+잔고로 두 배가 된다.
                 reservedCount = 0L, consumedCount = null,
@@ -740,13 +757,19 @@ class ProxyCleanerController(
                 logTail = emptyList(), cancelRequested = false, error = null
             )
             showProgress = true
+            // 원래 작업에 삭제 답을 먼저 보낸다(아래 읽기가 실패해도 서버 대기 목록에 남지 않게).
             try {
-                backend.logEvent("proxy_start_success", mapOf("delete_type" to deleteType))
-                backend.latestJob(accountId)?.takeIf { it.id == jobId }?.let { job = it }
-                balance = backend.balance()
                 restrictedSource?.let { (previousId, galleries) ->
                     galleries.forEach { backend.answerRestricted(previousId, it, true) }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
+            try {
+                backend.logEvent("proxy_start_success", mapOf("delete_type" to deleteType))
+                val account = accountId
+                backend.latestJob(account)?.takeIf { it.id == jobId && accountId == account }?.let { job = it }
+                balance = backend.balance()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -756,7 +779,8 @@ class ProxyCleanerController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (e is ProxyCleanerException && e.code in setOf("network", "job_already_active") && recoverActiveJob()) ProxyStartResult.Recovered
+            // 게이트웨이 오류(코드가 제각각)나 깨진 응답은 거절과 구분되지 않아, 어떤 실패든 서버에 들어간 작업부터 찾는다.
+            if (recoverActiveJob()) ProxyStartResult.Recovered
             else ProxyStartResult.Failed(if (e is ProxyCleanerException) proxyStartErrorMessage(e.code, config) else e.toProxyMessage(),
                 maybeStarted = !(e is ProxyCleanerException && e.isDefiniteRefusal()))
         } finally {
@@ -770,7 +794,16 @@ class ProxyCleanerController(
         isCancelling = true
         return try {
             backend.cancelJob(jobId)
-            job = backend.latestJob(accountId) ?: job
+            // 아래 읽기가 실패해도 "삭제 중"으로 돌아가 보이지 않게 먼저 반영한다. 그사이 계정이 바뀌었어도 붙은 계정은 그대로 둔다.
+            jobRow = jobRow.let { (account, row) -> account to if (row?.id == jobId) row.copy(cancelRequested = true) else row }
+            try {
+                val account = accountId
+                backend.latestJob(account)?.let { if (accountId == account) job = it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 서버가 중단을 받았다. 상태는 다음 주기 확인(pollActiveJob)이 읽는다.
+            }
             null
         } catch (e: CancellationException) {
             throw e
@@ -866,7 +899,7 @@ fun contactForm(userCode: String?, appVersion: String, device: String, job: Prox
             it.status == "cancelled" -> "중단"
             else -> "알 수 없음"
         }
-        appendLine(listOfNotNull("마지막 초고속 작업: $status", "${formatNumber(it.deletedCount.toLong())}개 지움", it.error).joinToString(" · "))
+        appendLine(listOfNotNull("마지막 초고속 작업: $status", "${formatNumber(it.deletedCount.toLong())}개 지움", it.shownError).joinToString(" · "))
     }
     append("(문의 내용)")
 }

@@ -1,5 +1,6 @@
 package com.dccleaner.app.web
 
+import com.dccleaner.app.network.clockOffsetMillis
 import kotlinx.coroutines.await
 import org.khronos.webgl.ArrayBuffer
 import org.khronos.webgl.Int8Array
@@ -11,8 +12,8 @@ import kotlin.js.Promise
 
 // 아이폰 사파리(Wasm 판)에서 브라우저 기능 부르기(@JsFun). 바이트는 Int8Array와 한 칸씩 옮긴다.
 
-/** 같은 사이트 요청(쿠키 자동). 연결이 안 되면 status 0, text에 까닭. [url]은 옮겨 간 뒤 주소. */
-internal class WebReply(val status: Int, val text: String, val url: String)
+/** 같은 사이트 요청(쿠키 자동). 연결이 안 되면 status 0, text에 까닭. [url]은 옮겨 간 뒤 주소. [clockOffset]은 디시 시계 − 기기 시계(모르면 null). */
+internal class WebReply(val status: Int, val text: String, val url: String, val clockOffset: Long? = null)
 
 /** 이미지를 크게 띄워 길게 눌러 저장하게 하는 화면(PC 브라우저는 내려받기 단추도). */
 private const val SHOW_IMAGE_JS = """
@@ -46,7 +47,7 @@ private const val ABORT_30S_JS = """const ac = new AbortController(); const tm =
 
 @JsFun("""(url, xhr) => { """ + ABORT_30S_JS + """
   return fetch(url, { credentials: 'include', signal: ac.signal, headers: xhr ? { 'X-Requested-With': 'XMLHttpRequest' } : {} })
-  .then(r => r.text().then(t => [r.status, t, r.url]))
+  .then(r => { const at = Date.now(); return r.text().then(t => [r.status, t, r.url, Date.parse(r.headers.get('date') || ''), at]) })
   .catch(e => [0, String(e && e.name || e), ''])
   .finally(() => clearTimeout(tm)) }""")
 private external fun jsGet(url: String, xhr: Boolean): Promise<JsAny>
@@ -54,23 +55,28 @@ private external fun jsGet(url: String, xhr: Boolean): Promise<JsAny>
 @JsFun("(a, i) => a[i]")
 private external fun jsAt(array: JsAny, index: Int): JsAny
 
+/** [status, 본문, 주소, Date 머리(없으면 NaN), 받은 시각] → [WebReply]. [sent]는 보낸 기기 시각. */
+private fun JsAny.toTimedReply(sent: Double): WebReply {
+    val server = (jsAtOrNull(this, 3) as? JsNumber)?.toDouble()?.takeUnless(Double::isNaN)
+    return WebReply((jsAt(this, 0) as JsNumber).toInt(), (jsAt(this, 1) as JsString).toString(), (jsAt(this, 2) as JsString).toString(),
+        server?.let { clockOffsetMillis(it.toLong(), sent.toLong(), (jsAt(this, 4) as JsNumber).toDouble().toLong()) })
+}
+
 internal suspend fun webGet(url: String, xhr: Boolean): WebReply {
-    val r = jsGet(url, xhr).await<JsAny>()
-    return WebReply((jsAt(r, 0) as JsNumber).toInt(), (jsAt(r, 1) as JsString).toString(), (jsAt(r, 2) as JsString).toString())
+    val sent = webNow()
+    return jsGet(url, xhr).await<JsAny>().toTimedReply(sent)
 }
 
 private fun Int8Array.toBytes() = ByteArray(length) { this[it] }
 private fun ByteArray.toInt8Array(): Int8Array = Int8Array(size).also { a -> forEachIndexed { i, b -> a[i] = b } }
 
 @JsFun("() => Date.now()") private external fun jsNow(): Double
-@JsFun("() => performance.now()") private external fun jsMonotonic(): Double
 // 문자열 모양은 ICU 판마다 다를 수 있어 연·월·일 조각으로 직접 붙인다.
 @JsFun("""() => { const p = {}; for (const x of new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())) p[x.type] = x.value; return p.year + '-' + p.month + '-' + p.day }""")
 private external fun jsSeoulDate(): String
 @JsFun("(s) => encodeURIComponent(s)") private external fun jsEncodeUri(text: String): String
 
 internal fun webNow(): Double = jsNow()
-internal fun webMonotonic(): Double = jsMonotonic()
 /** 오늘 날짜(한국 시간) "YYYY-MM-DD". */
 internal fun webSeoulDate(): String = jsSeoulDate()
 internal fun webEncodeUri(text: String): String = jsEncodeUri(text)
@@ -80,21 +86,6 @@ internal fun parseHtml(html: String): Document = DOMParser().parseFromString(htm
 private external fun jsShowImage(bytes: Int8Array, name: String)
 
 internal fun webShowImage(png: ByteArray, name: String) = jsShowImage(png.toInt8Array(), name)
-
-@JsFun("""(bytes, name) => {
-  try {
-    const file = new File([bytes], name, { type: 'image/png' });
-    if (!navigator.canShare || !navigator.canShare({ files: [file] })) return Promise.resolve(false);
-    return navigator.share({ files: [file] }).then(() => true, e => !!(e && e.name === 'AbortError'));
-  } catch (e) { return Promise.resolve(false); }
-}""")
-private external fun jsShare(bytes: Int8Array, name: String): Promise<JsBoolean>
-
-/** 공유 창을 열었으면(또는 사람이 닫았으면) true, 못 열면 false. */
-internal suspend fun webShare(png: ByteArray, name: String): Boolean = jsShare(png.toInt8Array(), name).await<JsBoolean>().toBoolean()
-
-@JsFun("() => !!(navigator.share && navigator.canShare)") private external fun jsCanShare(): Boolean
-internal fun webCanShare(): Boolean = jsCanShare()
 
 @JsFun("() => fetch('dcc-font.ttf').then(r => r.arrayBuffer())")
 private external fun loadFontBuffer(): Promise<ArrayBuffer>
@@ -127,27 +118,10 @@ internal fun webGo(url: String) = jsGo(url)
 private external fun jsMarkReady(): Boolean
 internal fun webMarkReady(): Boolean = jsMarkReady()
 
-/** 로그인 화면으로 가기 전 확인(만들기 중단 버튼과 같은 자리라 연달아 누르면 페이지를 떠나 버린다). */
-@JsFun("(text) => window.confirm(text)")
-private external fun jsConfirm(text: String): Boolean
-internal fun webConfirm(text: String): Boolean = jsConfirm(text)
-
-/**
- * 로그인하고 이 탭에서 [uid] 갤로그로 돌아오면 로더가 덮개를 연다: [tab]이 "recap"이면 리캡을 열고 바로 만들고, "cleaner"면 클리너를 연다
- * (sessionStorage는 탭·사이트마다 따로라 다른 탭엔 안 번진다).
- * [hop]이면 로그인 뒤 내 갤로그로 옮겨 가는 길이라 그 페이지에서는 다시 옮기지 않는다(끝없이 오가지 않게).
- */
-@JsFun("(uid, hop, tab) => { if (hop) window.__dccMoved = true; try { sessionStorage.setItem('dcc-recap-return', JSON.stringify({ t: Date.now(), uid: uid, hop: hop, tab: tab })) } catch (e) {} }")
-private external fun jsMarkLoginReturn(uid: String, hop: Boolean, tab: String)
-internal fun webMarkLoginReturn(uid: String, hop: Boolean = false, tab: String = "recap") = jsMarkLoginReturn(uid, hop, tab)
-
-/** 로더가 "로그인하고 돌아옴"으로 열었는지(한 번만 참). */
-@JsFun("() => { const v = !!window.__dccAutoStart; window.__dccAutoStart = false; return v }")
-private external fun jsTakeAutoStart(): Boolean
-internal fun webTakeAutoStart(): Boolean = jsTakeAutoStart()
-/** 로그인 뒤 내 갤로그로 옮겨 와서 열었는지. */
-@JsFun("() => !!window.__dccAutoHop") private external fun jsAutoHop(): Boolean
-internal fun webAutoHop(): Boolean = jsAutoHop()
+/** 로그인하고 이 탭에서 [uid] 갤로그로 돌아오면 로더가 덮개를 연다(sessionStorage는 탭·사이트마다 따로라 다른 탭엔 안 번진다). */
+@JsFun("(uid) => { try { sessionStorage.setItem('dcc-login-return', JSON.stringify({ t: Date.now(), uid: uid })) } catch (e) {} }")
+private external fun jsMarkLoginReturn(uid: String)
+internal fun webMarkLoginReturn(uid: String) = jsMarkLoginReturn(uid)
 
 // 화면 켜 두기: 읽는 동안 잡고, 다른 앱에 다녀오면(사파리가 놓는다) 다시 잡는다. 못 잡으면 window.__dccWakeOk = false.
 @JsFun("""() => {
@@ -202,14 +176,14 @@ internal fun webClock(): String = jsClock()
     'Accept': 'application/json, text/javascript, */*; q=0.01',
     'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
     'X-Requested-With': 'XMLHttpRequest' }, body: form })
-  .then(r => r.text().then(t => [r.status, t, r.url]))
+  .then(r => { const at = Date.now(); return r.text().then(t => [r.status, t, r.url, Date.parse(r.headers.get('date') || ''), at]) })
   .catch(e => [0, String(e && e.name || e), ''])
   .finally(() => clearTimeout(tm)) }""")
 private external fun jsPost(url: String, form: String, referrer: String?): Promise<JsAny>
 
 internal suspend fun webPost(url: String, form: String, referrer: String? = null): WebReply {
-    val r = jsPost(url, form, referrer).await<JsAny>()
-    return WebReply((jsAt(r, 0) as JsNumber).toInt(), (jsAt(r, 1) as JsString).toString(), (jsAt(r, 2) as JsString).toString())
+    val sent = webNow()
+    return jsPost(url, form, referrer).await<JsAny>().toTimedReply(sent)
 }
 
 // 다른 사이트(2Captcha 옛 API, header_acao=1로 사파리 허용) GET. 쿠키·머리 없이(단순 요청).
@@ -317,8 +291,3 @@ internal suspend fun webSecureDelete(key: String): Boolean = jsGmDelete(key).awa
 private external fun jsCookie(name: String): String?
 /** 이 사이트 쿠키 값(화면·로그에 내지 않는다). */
 internal fun webCookie(name: String): String? = jsCookie(name)
-
-/** 로더가 처음 열 탭("cleaner"·"recap"). 한 번만 읽는다. */
-@JsFun("() => { const v = window.__dccOpenTab || ''; window.__dccOpenTab = ''; return v }")
-private external fun jsTakeOpenTab(): String
-internal fun webTakeOpenTab(): String = jsTakeOpenTab()

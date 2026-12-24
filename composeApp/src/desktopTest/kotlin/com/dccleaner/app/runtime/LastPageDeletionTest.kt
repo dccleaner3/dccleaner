@@ -86,6 +86,27 @@ class LastPageDeletionTest {
         }
     }
 
+    /** 다시 시도에서 글은 확인했지만 삭제만 실패하면 표시가 남아, 그다음 다시 시도도 글을 다시 보고 그사이 기준을 넘었으면 남긴다. */
+    @Test fun secondRetryChecksCountsAgainWhenOnlyTheDeletionFailed() = runBlocking {
+        val fake = gallog(3)
+        fake.details = { no -> if (no == "99") null else PostDetails(0, 0, 0) }
+        val c = run(fake) { startDeletion(listOf("g"), it, mapOf("g" to "갤"), recordGuestbookLog = false,
+            recommendFilterEnabled = true, minRecommendToKeep = 3) }
+        try {
+            fake.details = { PostDetails(2, 0, 0) }
+            fake.deleteAnswer = { DeleteResult.Failed }
+            c.startTask(assertNotNull(c.runResult.value?.retryTask("")))
+            awaitStopped(c)
+            assertEquals(setOf("99"), c.runResult.value?.failures?.countChecks?.keys)
+            fake.details = { PostDetails(3, 0, 0) }
+            fake.deleteAnswer = { DeleteResult.Success(emptyMap()) }
+            c.startTask(assertNotNull(c.runResult.value?.retryTask("")))
+            awaitStopped(c)
+            assertEquals(listOf("98", "100"), fake.deletes.toList())
+            assertEquals(emptyList(), c.runResult.value?.failures?.postNumbers)
+        } finally { c.close() }
+    }
+
     @Test fun deletesOldestFirstAcrossPagesStartingFromTheLastPage() = runBlocking {
         val fake = gallog(8)
         val controller = run(fake)

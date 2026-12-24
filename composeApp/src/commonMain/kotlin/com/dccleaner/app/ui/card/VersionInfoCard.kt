@@ -1,39 +1,42 @@
 package com.dccleaner.app.ui.card
 
 import com.dccleaner.app.model.*
+import com.dccleaner.app.ui.dialog.keepWords
+import com.dccleaner.app.ui.theme.BusyIndicator
+import com.dccleaner.app.ui.theme.IconChip
+import com.dccleaner.app.ui.theme.PrimaryButton
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.dccleaner.app.ui.theme.BusyIndicator
 
 internal fun isVersionNewer(latestVersion: String, currentVersion: String): Boolean {
     fun parse(version: String): List<Int>? = version
@@ -66,19 +69,21 @@ fun UpdateNotice(
 ) {
     if (isCheckingVersion || latestVersion == null || !isVersionNewer(latestVersion, currentVersion)) return
 
-    Surface(
-        onClick = onUpdateClick,
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("새 버전 $latestVersion", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            Text("업데이트", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+    NoticeRow(modifier, onUpdateClick, action = "업데이트") {
+        Text("새 버전 $latestVersion".keepWords(), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** 화면 맨 위 업데이트 띠: 흰 카드 한 줄, 왼쪽 그림과 오른쪽 할 일. 줄 전체를 누른다. */
+@Composable
+private fun NoticeRow(modifier: Modifier, onClick: () -> Unit, action: String, content: @Composable ColumnScope.() -> Unit) {
+    Surface(onClick = onClick, modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+        Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconChip(Icons.Outlined.Download, MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), content = content)
+            Spacer(Modifier.width(12.dp))
+            Text(action, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -89,24 +94,10 @@ fun UpdateNotice(
  */
 @Composable
 fun ReloadAfterUpdateNotice(modifier: Modifier, onReload: () -> Unit, onReopen: () -> Unit) {
-    Surface(
-        onClick = onReload,
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("설치했으면 새로고침해 주세요", style = MaterialTheme.typography.bodyMedium)
-                Text("설치 파일 다시 열기", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.clickable(role = Role.Button, onClick = onReopen).padding(vertical = 6.dp))
-            }
-            Text("새로고침", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-        }
+    NoticeRow(modifier, onReload, action = "새로고침") {
+        Text("설치했으면 새로고침해 주세요".keepWords(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        Text("설치 파일 다시 열기", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.clickable(role = Role.Button, onClick = onReopen).padding(vertical = 6.dp))
     }
 }
 
@@ -119,12 +110,10 @@ fun VersionInfoCard(
     onUpdateClick: () -> Unit,
     onDeveloperModeToggle: () -> Unit
 ) {
-    val primaryColor = uiColors.primary
     val updateAvailable = latestVersion?.let {
         isVersionNewer(it, currentVersion)
     } == true
     var versionClickCount by remember { mutableIntStateOf(0) }
-    // 사파리판은 창 제목 "디시클리너"와 같은 머리("버전 정보")를 또 두지 않는다.
     val inBrowser = com.dccleaner.app.ui.screen.LocalScreenFeatures.current.inBrowser
 
     // 앱 정보 창(AlertDialog) 본문에 바로 놓인다. 창 안에 카드를 한 겹 더 두면 들여쓰기·아래 빈 칸만 늘어서 카드 없이 둔다.
@@ -140,112 +129,46 @@ fun VersionInfoCard(
                 }
             })
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (!inBrowser) Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Default.Info,
-                    contentDescription = null,
-                    tint = primaryColor,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "버전 정보",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+        // 두 버전을 나란히 크게 두어 한눈에 견준다.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            VersionColumn(uiColors, "현재 버전") { VersionText(currentVersion, MaterialTheme.colorScheme.onSurface) }
+            VersionColumn(uiColors, "최신 버전") {
+                if (isCheckingVersion) BusyIndicator(Modifier.padding(top = 4.dp).size(20.dp), color = uiColors.primary, strokeWidth = 2.dp)
+                else if (latestVersion != null) VersionText(latestVersion, if (updateAvailable) uiColors.primary else MaterialTheme.colorScheme.onSurface)
+                else Text("확인하지 못함".keepWords(), style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary, modifier = Modifier.padding(top = 3.dp))
             }
+        }
 
-            if (!inBrowser) Spacer(Modifier.height(12.dp))
+        // 같은 버전이면 두 숫자를 견주지 않아도 최신인 걸 알게 한다. 앱 안 업데이트가 쓰는 말과 같다.
+        if (!isCheckingVersion && latestVersion != null && !updateAvailable) Row(Modifier.padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = uiColors.success, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("이미 최신 버전이에요".keepWords(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface)
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "현재 버전:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    currentVersion,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "최신 버전:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (isCheckingVersion) {
-                    BusyIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = primaryColor,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Text(
-                        latestVersion ?: "확인하지 못함",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = if (updateAvailable) {
-                            primaryColor
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-            }
-
-            // 서버의 최신 버전이 현재 버전보다 높을 경우에만 표시
-            if (!isCheckingVersion && updateAvailable) {
-                Spacer(Modifier.height(16.dp))
-                Button(
-                    onClick = onUpdateClick,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = primaryColor
-                    ),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "업데이트",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                // 사파리판은 버튼이 새 스크립트 파일을 연다: Userscripts가 같은 이름이면 덮어쓴다.
-                if (inBrowser) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "새 탭에서 Userscripts로 다시 설치하면 바뀌어요",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        // 서버의 최신 버전이 현재 버전보다 높을 경우에만 표시
+        if (!isCheckingVersion && updateAvailable) {
+            PrimaryButton("업데이트", onUpdateClick, Modifier.fillMaxWidth().padding(top = 20.dp))
+            // 사파리판은 버튼이 새 스크립트 파일을 연다: Userscripts가 같은 이름이면 덮어쓴다.
+            if (inBrowser) Text(
+                "새 탭에서 Userscripts로 다시 설치하면 바뀌어요".keepWords(),
+                style = MaterialTheme.typography.bodySmall,
+                color = uiColors.textSecondary,
+                modifier = Modifier.padding(top = 8.dp)
+            )
         }
     }
 }
+
+@Composable
+private fun RowScope.VersionColumn(uiColors: UiColors, label: String, value: @Composable () -> Unit) {
+    Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+        value()
+    }
+}
+
+@Composable
+private fun VersionText(version: String, color: Color) =
+    Text(version, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = color)

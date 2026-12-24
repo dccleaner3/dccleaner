@@ -58,7 +58,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
@@ -190,8 +189,6 @@ class DcCleanerService : Service() {
         get() = engine.showCaptchaDialog
     val captchaEpisode: StateFlow<Long>
         get() = engine.captchaEpisode
-    val captchaFlag: StateFlow<Boolean>
-        get() = engine.captchaFlag
     val restrictedPending: StateFlow<List<RestrictedGallery>>
         get() = engine.restrictedPending
 
@@ -387,9 +384,9 @@ class DcCleanerService : Service() {
 
     fun setCleaner(cleaner: Cleaner) = runEngineCommand { engine.setCleaner(cleaner) }
 
-    fun prepareGuestbook(cleaner: Cleaner, userIds: List<String>, message: String) {
+    fun prepareGuestbook(cleaner: Cleaner, userIds: List<String>, message: String, secret: Boolean) {
         guestbookStopRequested = false
-        preparedGuestbook = PreparedGuestbook(cleaner, userIds, message)
+        preparedGuestbook = PreparedGuestbook(cleaner, userIds, message, secret)
     }
 
     fun prepareCommentCleaner(
@@ -406,10 +403,6 @@ class DcCleanerService : Service() {
     fun clearError() = engine.clearError()
     fun clearLogs() = engine.clearLogs()
     fun acknowledgeDeletionResult() = engine.acknowledgeDeletionResult()
-    fun resolveCaptcha() {
-        runEngineCommand { engine.resolveCaptcha() }
-        notifier.cancelCaptchaNotification()
-    }
 
     /** 엔진이 동기화된 작은 기록만 바꾸므로 바로 부른다(뒤이은 시작 명령보다 먼저 반영돼야 한다). */
     fun answerRestricted(gallery: String, delete: Boolean) = engine.answerRestricted(gallery, delete)
@@ -446,10 +439,11 @@ class DcCleanerService : Service() {
         restrictedPostNumbers: List<String> = emptyList(),
         dateRecentOnly: Boolean = false,
         postContentRegexNegate: Boolean = false,
-        commentContentRegexNegate: Boolean = false
+        commentContentRegexNegate: Boolean = false,
+        onRejected: () -> Unit = {}
     ) {
         runEngineCommand {
-            engine.startDeletion(
+            val started = engine.startDeletion(
                 selectedGalleries = selectedGalleries,
                 deleteType = deleteType,
                 galleryMap = galleryMap,
@@ -477,6 +471,7 @@ class DcCleanerService : Service() {
                 postContentRegexNegate = postContentRegexNegate,
                 commentContentRegexNegate = commentContentRegexNegate
             )
+            if (!started) onRejected()
         }
     }
 
@@ -497,7 +492,7 @@ class DcCleanerService : Service() {
         if (_isGuestbookSending.value || preparedGuestbook != null) guestbookStopRequested = true
     }
 
-    fun startGuestbook(userIds: List<String>, message: String, cleaner: Cleaner) {
+    fun startGuestbook(userIds: List<String>, message: String, cleaner: Cleaner, secret: Boolean) {
         if (userIds.isEmpty()) return
         if (_isGuestbookSending.value) return
         acquireWakeLockIfNeeded()
@@ -517,9 +512,11 @@ class DcCleanerService : Service() {
                 GuestbookExecutionRunner.run(
                     userIds = userIds,
                     message = message,
-                    send = cleaner::writeGuestbook,
+                    send = { id, text -> cleaner.writeGuestbook(id, text, secret) },
+                    checkOpen = cleaner::checkGallogOpen,
                     onResult = sentRecorder::record,
-                    shouldStop = { guestbookStopRequested }
+                    // 로그인이 풀리거나 다른 계정으로 바뀌면 멈춘다(PC·웹과 같다). 남은 사람에게 새 계정 이름으로 나가지 않게.
+                    shouldStop = { guestbookStopRequested || cleaner.getUserId() != senderId }
                 ) { progress ->
                     latestProgress = progress
                     val now = SystemClock.elapsedRealtime()
@@ -565,7 +562,7 @@ class DcCleanerService : Service() {
             refreshServiceLifetime()
             return
         }
-        startGuestbook(prepared.userIds, prepared.message, prepared.cleaner)
+        startGuestbook(prepared.userIds, prepared.message, prepared.cleaner, prepared.secret)
     }
 
     private fun startPreparedCommentCleaner() {
@@ -807,7 +804,7 @@ class DcCleanerService : Service() {
         if (!foregroundStarted) return
         foregroundStarted = false
         cancelNotificationUpdate()
-        stopForegroundCompat(removeNotification = true)
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -816,7 +813,7 @@ class DcCleanerService : Service() {
         if (ScreenInView.showing(NoticeScreen.GUESTBOOK)) return
         val progress = _guestbookProgress.value
         val (title, text) = guestbookResultNotice(progress.done, progress.total, progress.successCount, progress.failCount,
-            autoStopped = progress.autoStopReason != null)
+            autoStopReason = progress.autoStopReason)
         notifier.showGuestbookCompletedNotification(title, text)
     }
 
@@ -836,7 +833,7 @@ class DcCleanerService : Service() {
         notifier.cancelCaptchaNotification()
         wakeLockManager.release()
         foregroundStarted = false
-        stopForegroundCompat(removeNotification = true)
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
 
@@ -846,17 +843,6 @@ class DcCleanerService : Service() {
             startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(id, notification)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun stopForegroundCompat(removeNotification: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(
-                if (removeNotification) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH
-            )
-        } else {
-            stopForeground(removeNotification)
         }
     }
 
@@ -893,7 +879,8 @@ private const val RESTRICTED_NOTICE = "restricted"
 private data class PreparedGuestbook(
     val cleaner: Cleaner,
     val userIds: List<String>,
-    val message: String
+    val message: String,
+    val secret: Boolean
 )
 
 private fun emptyGuestbookProgress(total: Int = 0) = GuestbookExecutionProgress(

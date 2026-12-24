@@ -91,28 +91,28 @@ class UserPostSearchTest {
 
     @Test
     fun normalizesInputs() {
-        assertEquals("118.235", UserPostSearchCrawler.normalizeIp("118.235"))
-        assertEquals("118.235", UserPostSearchCrawler.normalizeIp(" (118.235) "))
-        assertEquals("118.235", UserPostSearchCrawler.normalizeIp("118.235.10.4"))
-        assertEquals("1.2", UserPostSearchCrawler.normalizeIp("001.02"))
-        assertNull(UserPostSearchCrawler.normalizeIp("118"))
-        assertNull(UserPostSearchCrawler.normalizeIp("300.1"))
-        assertNull(UserPostSearchCrawler.normalizeIp("118.235.1"))
-        assertEquals("fila_12", UserPostSearchCrawler.normalizeUid(" fila_12 "))
+        assertEquals("118.235", UserPostInput.normalizeIp("118.235"))
+        assertEquals("118.235", UserPostInput.normalizeIp(" (118.235) "))
+        assertEquals("118.235", UserPostInput.normalizeIp("118.235.10.4"))
+        assertEquals("1.2", UserPostInput.normalizeIp("001.02"))
+        assertNull(UserPostInput.normalizeIp("118"))
+        assertNull(UserPostInput.normalizeIp("300.1"))
+        assertNull(UserPostInput.normalizeIp("118.235.1"))
+        assertEquals("fila_12", UserPostInput.normalizeUid(" fila_12 "))
         // 휴대폰 키보드가 첫 글자를 대문자로 바꿔도 디시 식별코드(소문자)로 맞춘다.
-        assertEquals("cling2258", UserPostSearchCrawler.normalizeUid("Cling2258"))
+        assertEquals("cling2258", UserPostInput.normalizeUid("Cling2258"))
         // PC·모바일 갤로그 주소를 붙여 넣어도 식별코드만 꺼낸다.
-        assertEquals("cling2258", UserPostSearchCrawler.normalizeUid("https://gallog.dcinside.com/cling2258"))
-        assertEquals("cling2258", UserPostSearchCrawler.normalizeUid("gallog.dcinside.com/Cling2258/posting?cno=2"))
-        assertEquals("cling2258", UserPostSearchCrawler.normalizeUid(" https://m.dcinside.com/gallog/cling2258 "))
-        assertEquals("cling2258", UserPostSearchCrawler.normalizeUid("http://m.dcinside.com/gallog/cling2258/home#top"))
-        assertNull(UserPostSearchCrawler.normalizeUid("https://gall.dcinside.com/board/lists/?id=programming"))
-        assertNull(UserPostSearchCrawler.normalizeUid("https://gallog.dcinside.com/"))
+        assertEquals("cling2258", UserPostInput.normalizeUid("https://gallog.dcinside.com/cling2258"))
+        assertEquals("cling2258", UserPostInput.normalizeUid("gallog.dcinside.com/Cling2258/posting?cno=2"))
+        assertEquals("cling2258", UserPostInput.normalizeUid(" https://m.dcinside.com/gallog/cling2258 "))
+        assertEquals("cling2258", UserPostInput.normalizeUid("http://m.dcinside.com/gallog/cling2258/home#top"))
+        assertNull(UserPostInput.normalizeUid("https://gall.dcinside.com/board/lists/?id=programming"))
+        assertNull(UserPostInput.normalizeUid("https://gallog.dcinside.com/"))
         // 디시는 검색어의 '.'을 '%'로 바꿔 한 번 더 풀기 때문에, 모든 바이트를 '.XX'로 보낸다.
         assertEquals(".E3.85.87.E3.85.87", UserPostSearchCrawler.dcKeyword("ㅇㅇ"))
         assertEquals(".67.75.69.2E.6F.72.67.2B.20", UserPostSearchCrawler.dcKeyword("gui.org+ "))
-        assertNull(UserPostSearchCrawler.normalizeUid("닉네임"))
-        assertNull(UserPostSearchCrawler.normalizeUid("a"))
+        assertNull(UserPostInput.normalizeUid("닉네임"))
+        assertNull(UserPostInput.normalizeUid("a"))
     }
 
     @Test
@@ -370,7 +370,7 @@ class UserPostSearchTest {
     fun aBlankGallogReplyThatIsNotABlockIsFetchedAgain(): Unit = runBlocking {
         com.dccleaner.app.runtime.GallogWork.gapMillis = 0
         com.dccleaner.app.runtime.GallogWork.startGapMillis = 0
-        com.dccleaner.app.runtime.GallogWork.slowStartGapMillis = 0
+        com.dccleaner.app.runtime.GallogWork.guestbookGapMillis = 0
         com.dccleaner.app.runtime.GallogWork.resetForTest()
         val nickRequests = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor { chain ->

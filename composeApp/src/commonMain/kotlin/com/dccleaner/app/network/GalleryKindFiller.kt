@@ -30,11 +30,11 @@ internal fun galleryKindOfPath(firstSegment: String?): GalleryKind = when (first
 
 /** 갤러리 종류 채우기가 플랫폼(앱 GallogWork·파일, 아이폰판 갤로그 문·Userscripts 저장소)에서 빌려 쓰는 것. */
 internal interface GalleryKindHost {
-    /** 삭제·방명록·리캡이 돌거나 갤로그가 막혀 지금은 묻지 않는다. */
+    /** 삭제·방명록이 돌거나 갤로그가 막혀 지금은 묻지 않는다. */
     val mustWait: Boolean
     /** 갤로그가 막혀 쉬는 중. */
     val isBlocked: Boolean
-    /** 막힘이 풀리고 삭제·방명록·리캡이 모두 쉴 때까지 기다린다. */
+    /** 막힘이 풀리고 삭제·방명록이 모두 쉴 때까지 기다린다. */
     suspend fun awaitIdle()
     fun now(): Long
     /** 저장한 글자. 없거나 못 읽으면 null. */
@@ -169,7 +169,7 @@ internal class GalleryKindFiller(private val host: GalleryKindHost, dispatcher: 
     }
 
     /**
-     * 삭제·방명록·리캡이 도는 동안은 "이어서 확인" 상태로 보여 주며 기다린다(미뤄도 되는 일이라 그쪽 요청 사이에 끼지 않는다).
+     * 삭제·방명록이 도는 동안은 "이어서 확인" 상태로 보여 주며 기다린다(미뤄도 되는 일이라 그쪽 요청 사이에 끼지 않는다).
      * 갤로그가 막혔으면 풀릴 때까지 쉰다(막힌 동안 요청 0).
      */
     private suspend fun waitIdle() {

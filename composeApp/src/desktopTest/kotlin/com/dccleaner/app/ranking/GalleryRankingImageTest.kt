@@ -91,6 +91,15 @@ class GalleryRankingImageTest {
         assertTrue("IDAT" in types)
     }
 
+    @Test fun rankNumbersFitTheirSlot() {
+        // 세 자리 순위가 "3…"처럼 잘린 적이 있다. 가장 넓은 숫자로 네 자리까지 본다.
+        val measurer = TextMeasurer(createFontFamilyResolver(), Density(1f), LayoutDirection.Ltr)
+        val style = androidx.compose.ui.text.TextStyle(fontSize = androidx.compose.ui.unit.TextUnit(MIN_TEXT, androidx.compose.ui.unit.TextUnitType.Sp),
+            fontFamily = FontFamily(Font("DCCleanerRanking-Medium", rankingFontBytes(), FontWeight.Medium)), fontWeight = FontWeight.Bold)
+        val widest = ('0'..'9').maxOf { measurer.measure("$it".repeat(4), style, density = Density(1f)).size.width }
+        assertTrue(widest <= RANK_WIDTH, "$widest")
+    }
+
     @Test fun longImageIsContinuousAcrossStrips() {
         assertContinuous(image(result(30)))
     }
@@ -102,11 +111,12 @@ class GalleryRankingImageTest {
         // 띠 높이를 달리해 그려도 픽셀이 같아야 경계에서 잘리거나 겹치지 않은 것이다.
         val other = ImageIO.read(ByteArrayInputStream(long.png(stripRows = 994)))
         assertEquals(decoded.height, other.height)
-        for (y in 0 until decoded.height step 7) for (x in 0 until decoded.width step 13) {
-            // 가장자리 안티앨리어싱은 그리는 자리에 따라 값이 살짝 달라진다.
+        // 가장자리 안티앨리어싱은 그리는 자리에 따라 몇 점만 살짝 달라진다(재 보니 24를 넘는 점 8개). 옅은 구분선도 한 줄 잘리면 수백 점이다.
+        val different = (0 until decoded.height).sumOf { y -> (0 until decoded.width).count { x ->
             val (p, q) = decoded.getRGB(x, y) to other.getRGB(x, y)
-            assertTrue(listOf(0, 8, 16).all { abs((p shr it and 0xFF) - (q shr it and 0xFF)) <= 24 }, "x=$x y=$y")
-        }
+            listOf(0, 8, 16).any { abs((p shr it and 0xFF) - (q shr it and 0xFF)) > 24 }
+        } }
+        assertTrue(different <= 100, "다른 점 $different")
     }
 
     private fun RankingImage.png(stripRows: Int) =
@@ -191,11 +201,11 @@ class GalleryRankingImageTest {
         val drawn = png(listOf(RankingExtra.COVER), cover)
         assertEquals(trophy.height, drawn.height)
         // 대문 가운데(오른쪽 위)에 빨간 원이 보이고, 대문을 끄면 없다.
-        fun red(img: java.awt.image.BufferedImage) = img.getRGB(696, 125).let { (it shr 16 and 0xFF) > 180 && (it shr 8 and 0xFF) < 80 }
+        fun red(img: java.awt.image.BufferedImage) = img.getRGB(649, 192).let { (it shr 16 and 0xFF) > 180 && (it shr 8 and 0xFF) < 80 }
         assertTrue(red(drawn))
         assertFalse(red(trophy))
         // 대문 그림을 못 받았으면 골라도 트로피 그대로다.
-        assertEquals(trophy.getRGB(696, 125), png(listOf(RankingExtra.COVER), null).getRGB(696, 125))
+        assertEquals(trophy.getRGB(649, 192), png(listOf(RankingExtra.COVER), null).getRGB(649, 192))
     }
 
     @Test fun nameNeverRunsPastItsWidth() {
@@ -219,11 +229,30 @@ class GalleryRankingImageTest {
 
     @Test fun skippedCommentsDrawNoTimeline() {
         val skipped = result(3).let { it.copy(rankings = it.rankings - RankingSort.COMMENT, commentsSkipped = true) }
-        fun height(timeline: Boolean) = ImageIO.read(ByteArrayInputStream(RankingImage(
-            skipped, TextMeasurer(createFontFamilyResolver(), Density(1f), LayoutDirection.Ltr),
+        fun height(result: GalleryRankingResult, timeline: Boolean) = RankingImage(
+            result, TextMeasurer(createFontFamilyResolver(), Density(1f), LayoutDirection.Ltr),
             FontFamily(Font("DCCleanerRanking-Medium", rankingFontBytes(), FontWeight.Medium)), emptyMap(),
-            timeline = timeline).png())).height
-        assertEquals(height(timeline = false), height(timeline = true))
-        assertTrue(ImageIO.read(ByteArrayInputStream(image(result(3)).png())).height > height(timeline = false))
+            timeline = timeline).pageRows(0)
+        assertEquals(height(skipped, timeline = false), height(skipped, timeline = true))
+        assertTrue(height(result(3), timeline = true) > height(result(3), timeline = false))
+    }
+
+    /** 하루치뿐인 주·월·연 이미지에는 날짜 줄이 있어 그만큼 머리가 높고, 그 아래는 하루 이미지와 똑같다(머리 높이와 배치가 같이 맞음). */
+    @Test fun oneDayPeriodsHaveADateLineAndMatchingHeaderHeight() {
+        fun draw(period: RankingPeriod) = image(result(3).copy(period = period), listOf(RankingSort.POST)).png()
+            .let { ImageIO.read(ByteArrayInputStream(it)) }
+        val daily = draw(RankingPeriod.DAY)
+        for (period in listOf(RankingPeriod.WEEK, RankingPeriod.MONTH, RankingPeriod.YEAR)) {
+            val drawn = draw(period)
+            val extra = drawn.height - daily.height
+            assertTrue(extra > 20, "$period 에 날짜 줄 자리가 없음($extra)")
+            // 저장 배율 때문에 옮긴 거리가 정수 픽셀이 아니라 가장자리만 조금 다르다. 배치가 어긋나면 평균이 크게 벌어진다.
+            fun difference(shift: Int): Double {
+                val diffs = (daily.height / 2 until daily.height - 40).flatMap { y -> (0 until daily.width step 5).map { x ->
+                    abs((daily.getRGB(x, y) and 0xFF) - (drawn.getRGB(x, y + shift) and 0xFF)) } }
+                return diffs.average()
+            }
+            assertTrue(difference(extra) * 4 < difference(extra - 8), "$period 날짜 줄 아래가 ${extra}px만큼 밀리지 않음: ${difference(extra)} / ${difference(extra - 8)}")
+        }
     }
 }

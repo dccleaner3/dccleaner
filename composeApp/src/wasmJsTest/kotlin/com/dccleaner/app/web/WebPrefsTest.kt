@@ -109,7 +109,7 @@ class WebPrefsTest {
 
     @Test
     fun aResultTooBigForTheSiteStorageDoesNotLeaveTheOldOneBehind() {
-        val name = ResultFiles.forAccount("recap", "big")
+        val name = GalleryRankingStore.FILE
         assertTrue(ResultFiles.write(name, "{}"))
         // 사이트 저장소 한도(약 5MB)를 넘는 결과: 못 적었으면 옛 결과도 지워 다시 열 때 되살아나지 않는다.
         assertFalse(ResultFiles.write(name, "x".repeat(12_000_000)))
@@ -122,9 +122,9 @@ class WebPrefsTest {
     }
 
     @Test
-    fun logoutRemovesRankingRecapAndUserPostResultsFromTheSiteStorage() {
+    fun logoutRemovesRankingAndUserPostResultsFromTheSiteStorage() {
         localStorage.setItem("dcc-pref:dark", "true")
-        val names = listOf(GalleryRankingStore.FILE, UserPostSearchStore.FILE, ResultFiles.forAccount("recap", "someone"), ResultFiles.forAccount("recap", "-guest"))
+        val names = listOf(GalleryRankingStore.FILE, UserPostSearchStore.FILE)
         names.forEach { assertTrue(ResultFiles.write(it, "{}")) }
         clearAccountResults()
         names.forEach { assertFalse(ResultFiles.exists(it), it) }

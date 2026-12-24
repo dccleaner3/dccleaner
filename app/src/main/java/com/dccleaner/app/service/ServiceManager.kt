@@ -107,8 +107,6 @@ class ServiceManager(context: Context) {
     private val _captchaEpisode = MutableStateFlow(0L)
     val captchaEpisode: StateFlow<Long> = _captchaEpisode.asStateFlow()
 
-    private val _captchaFlag = MutableStateFlow(false)
-    val captchaFlag: StateFlow<Boolean> = _captchaFlag.asStateFlow()
 
     private val _restrictedPending = MutableStateFlow(emptyList<RestrictedGallery>())
     /** 삭제 제한 말머리 글 답을 기다리는 갤러리. 작업이 끝나도 답할 때까지 남는다. */
@@ -193,7 +191,6 @@ class ServiceManager(context: Context) {
         _errorMessage.value = service.errorMessage.value
         _captchaEpisode.value = service.captchaEpisode.value
         _showCaptchaDialog.value = service.showCaptchaDialog.value
-        _captchaFlag.value = service.captchaFlag.value
         _restrictedPending.value = service.restrictedPending.value
         updateGuestbookProgress(service.guestbookProgress.value)
         _isGuestbookSending.value = service.isGuestbookSending.value
@@ -226,7 +223,6 @@ class ServiceManager(context: Context) {
             } }
             launch { service.captchaEpisode.collect { _captchaEpisode.value = it } }
             launch { service.showCaptchaDialog.collect { _showCaptchaDialog.value = it } }
-            launch { service.captchaFlag.collect { _captchaFlag.value = it } }
             launch { service.restrictedPending.collect { _restrictedPending.value = it } }
             launch { service.isGuestbookSending.collect { _isGuestbookSending.value = it } }
             launch { service.isCommentCleanerRunning.collect { _isCommentCleanerRunning.value = it } }
@@ -498,13 +494,13 @@ class ServiceManager(context: Context) {
         resetProgress()
     }
 
-    fun resolveCaptcha() {
-        dcCleanerService?.resolveCaptcha()
-    }
+    /** [gallery]가 RESTRICTED_ALL_GALLERIES면 이번 작업의 모든 갤러리. 다른 계정의 질문이라 버렸으면 false(저장분 작업을 시작하지 않는다). */
+    fun answerRestricted(gallery: String, delete: Boolean): Boolean =
+        dcCleanerService?.answerRestricted(gallery, delete) ?: true
 
-    /** [gallery]가 RESTRICTED_ALL_GALLERIES면 이번 작업의 모든 갤러리. */
-    fun answerRestricted(gallery: String, delete: Boolean) {
-        dcCleanerService?.answerRestricted(gallery, delete)
+    /** 로그인했다. 다른 계정에서 남은 말머리 질문을 버린다(같은 계정이면 그대로). */
+    fun setCleaner(cleaner: Cleaner) {
+        dcCleanerService?.setCleaner(cleaner)
     }
 
     fun useTwoCaptchaKey(key: String) {
@@ -519,7 +515,7 @@ class ServiceManager(context: Context) {
 
     fun getCurrentTaskLoginId(): String = _currentTaskLoginId.value
 
-    fun startGuestbook(cleaner: Cleaner, userIds: List<String>, message: String): Boolean {
+    fun startGuestbook(cleaner: Cleaner, userIds: List<String>, message: String, secret: Boolean): Boolean {
         if (userIds.isEmpty()) return false
         if (_isGuestbookSending.value) return false
         _isGuestbookSending.value = true
@@ -531,7 +527,7 @@ class ServiceManager(context: Context) {
                 failCount = 0
             )
         )
-        pendingGuestbook = PendingGuestbook(cleaner, userIds, message)
+        pendingGuestbook = PendingGuestbook(cleaner, userIds, message, secret)
         if (dcCleanerService != null) {
             executePendingGuestbook()
         } else if (!bindService()) {
@@ -602,7 +598,7 @@ class ServiceManager(context: Context) {
         val pending = pendingGuestbook ?: return
         val service = dcCleanerService ?: return
         try {
-            service.prepareGuestbook(pending.cleaner, pending.userIds, pending.message)
+            service.prepareGuestbook(pending.cleaner, pending.userIds, pending.message, pending.secret)
             startForegroundService(DcCleanerService.ACTION_START_GUESTBOOK)
             pendingGuestbook = null
         } catch (e: RuntimeException) {
@@ -704,7 +700,13 @@ class ServiceManager(context: Context) {
             dateRecentOnly,
             postContentRegexNegate,
             commentContentRegexNegate
-        )
+        ) {
+            // 엔진이 거절하면 삭제 상태가 바뀌지 않아 새 값이 오지 않는다. 미리 켠 "삭제 중"을 여기서 끄고 화면에 알린다.
+            if (!service.isDeleting.value) {
+                _isDeleting.value = false
+                _errorMessage.value = "삭제 서비스를 시작하지 못했어요. 다시 시도해 주세요."
+            }
+        }
         return true
     }
 
@@ -729,7 +731,6 @@ class ServiceManager(context: Context) {
         _totalCount.value = 0
         _deleteLog.value = emptyList()
         _showCaptchaDialog.value = false
-        _captchaFlag.value = false
     }
 }
 
@@ -775,7 +776,8 @@ private data class PendingDeletion(
 private data class PendingGuestbook(
     val cleaner: Cleaner,
     val userIds: List<String>,
-    val message: String
+    val message: String,
+    val secret: Boolean
 )
 
 private data class PendingCommentCleaner(

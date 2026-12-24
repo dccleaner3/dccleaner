@@ -18,18 +18,9 @@ enum class PlatformFamily {
 data class RuntimePlatform(
     val family: PlatformFamily,
     val name: String,
-    val appDataDescription: String,
     /** 다시 해 보라는 말(아이폰 사파리판은 앱이 아니라 페이지라 "페이지를 새로고침해 주세요"). */
     val restartHint: String = "앱을 다시 시작해 주세요."
 )
-
-interface ExternalNavigator {
-    fun openUrl(url: String): Boolean
-}
-
-interface SecureAccountRepository {
-    fun getSavedAccountIds(): List<String>
-}
 
 interface ProxyCleanerStorage {
     /** Returns null only when no token was ever saved; throws when secure storage can't be read. */
@@ -151,6 +142,7 @@ expect fun generateDeleteTaskId(): String
 
 expect fun currentTimeMillis(): Long
 
+/** 띄울 공지. 공지가 없으면 null, 받지 못했으면 던진다. */
 expect suspend fun fetchRemoteBannerConfig(localJson: String?): RemoteBannerConfig?
 
 expect suspend fun fetchProxyCleanerPricing(): ProxyCleanerPricing?

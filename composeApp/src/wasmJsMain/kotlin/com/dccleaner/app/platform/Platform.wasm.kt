@@ -14,14 +14,18 @@ import com.dccleaner.app.web.webCrossRequest
 import kotlinx.coroutines.withTimeoutOrNull
 
 // 아이폰 사파리는 휴대폰 화면 배치를 쓴다.
-actual val currentPlatform: RuntimePlatform = RuntimePlatform(PlatformFamily.Android, "iPhone Safari", "이 브라우저", "페이지를 새로고침해 주세요.")
+actual val currentPlatform: RuntimePlatform = RuntimePlatform(PlatformFamily.Android, "iPhone Safari", "페이지를 새로고침해 주세요.")
 // 앱처럼 UUID(서버 충전 신청 p_request_id가 uuid 열이라 다른 모양은 거절된다).
 actual fun generateDeleteTaskId(): String = randomUuid()
 actual fun currentTimeMillis(): Long = nowMillis().toLong()
 /** 앱과 같은 공지 띠 파일을 Userscripts 요청으로 받는다(앱처럼 연결 5초·읽기 5초 → 합쳐 10초). 링크는 https만(누른 순간 새 탭으로 연다). */
-actual suspend fun fetchRemoteBannerConfig(localJson: String?): RemoteBannerConfig? = withTimeoutOrNull(APP_FETCH_TIMEOUT_MILLIS) {
-    webCrossRequest("GET", REMOTE_BANNER_URL, mapOf("Accept" to "application/json", "Cache-Control" to "no-cache"))
-        .takeIf { it.status in 200..299 && it.text.isNotBlank() && it.text.length <= REMOTE_BANNER_MAX_LENGTH }
+actual suspend fun fetchRemoteBannerConfig(localJson: String?): RemoteBannerConfig? {
+    val reply = withTimeoutOrNull(APP_FETCH_TIMEOUT_MILLIS) {
+        webCrossRequest("GET", REMOTE_BANNER_URL, mapOf("Accept" to "application/json", "Cache-Control" to "no-cache"))
+    }
+    if (reply?.status == 404) return null // 파일을 지워 공지를 내렸다.
+    check(reply != null && reply.status in 200..299) { "공지를 받지 못했어요" }
+    return reply.takeIf { it.text.isNotBlank() && it.text.length <= REMOTE_BANNER_MAX_LENGTH }
         ?.let { parseRemoteBanner(it.text) }
         ?.let { banner -> banner.copy(actionUrl = banner.actionUrl?.takeIf { it.startsWith("https://") }) }
 }

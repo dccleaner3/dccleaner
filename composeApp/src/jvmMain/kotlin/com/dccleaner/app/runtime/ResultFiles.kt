@@ -6,7 +6,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /**
- * 오래 걸려 얻은 결과(리캡·갤창랭킹·반고닉 글 찾기)와 방명록 초안을 앱이 꺼져도 남게 두는 곳(사용자 2026-12-11).
+ * 오래 걸려 얻은 결과(갤창랭킹·반고닉 글 찾기)와 방명록 초안을 앱이 꺼져도 남게 두는 곳(사용자 2026-12-11).
  * 이 기기에만 두고 서버로 보내지 않는다(PRIVACY.md). 안드로이드는 noBackupFilesDir 아래라 기기 백업에서 빠진다.
  * 플랫폼이 앱을 켤 때 [dir]를 정한다(안드로이드 DccleanerSession, PC DesktopApp). 정해지기 전이면 읽기·쓰기는 아무것도 하지 않는다.
  */
@@ -46,11 +46,6 @@ actual object ResultFiles {
         // 옮기다 남은 임시 파일도 같이(로그아웃 뒤 결과가 기기에 남지 않게).
         runCatching { dir?.let { File(it, name).delete(); File(it, "$name.tmp").delete() } }
     }
-
-    @Synchronized
-    actual fun list(prefix: String): List<String> = runCatching {
-        dir?.listFiles { f -> f.isFile && f.name.startsWith(prefix) && !f.name.endsWith(".tmp") }?.map { it.name }?.sorted()
-    }.getOrNull().orEmpty()
 
     /** [prefix]로 시작하는 파일을 모두 지운다(로그아웃 때 그 기능의 계정별 결과를 지우는 데 쓴다). */
     @Synchronized

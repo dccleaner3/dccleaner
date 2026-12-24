@@ -3,7 +3,7 @@ package com.dccleaner.app.runtime
 import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
 import com.dccleaner.app.model.RestrictedGallery
 import com.dccleaner.app.model.RestrictedSnapshot
-import com.dccleaner.app.recap.JvmSync
+import com.dccleaner.app.util.JvmSync
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

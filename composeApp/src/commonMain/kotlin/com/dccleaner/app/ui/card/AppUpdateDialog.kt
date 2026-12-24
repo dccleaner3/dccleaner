@@ -4,16 +4,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.dccleaner.app.model.AppUpdateState
+import com.dccleaner.app.ui.theme.DialogButtons
 import com.dccleaner.app.ui.dialog.keepWords
+import com.dccleaner.app.ui.theme.BusyBar
+import com.dccleaner.app.ui.theme.ProgressBar
+import com.dccleaner.app.ui.theme.SoftButton
+import com.dccleaner.app.ui.theme.tabularNums
 
 /** 앱 안 업데이트 창. 받는 중·(닫을 수 없는) 설치 중에는 바깥을 눌러도 닫히지 않는다. */
 @Composable
@@ -31,29 +35,20 @@ fun AppUpdateDialog(
     AlertDialog(
         onDismissRequest = { if (!locked) onDismiss() },
         properties = DialogProperties(dismissOnBackPress = !locked, dismissOnClickOutside = !locked),
-        title = { Text(appUpdateTitle(state).keepWords()) },
+        shape = MaterialTheme.shapes.large,
+        title = { Text(appUpdateTitle(state).keepWords(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
         text = { AppUpdateBody(state) },
         confirmButton = {
             when (state) {
-                is AppUpdateState.Failed -> TextButton(onClick = onRetry) { Text("다시 시도") }
-                is AppUpdateState.Waiting -> if (state.canRetry) {
-                    TextButton(onClick = onRetry) { Text("다시 시도") }
-                } else if (state.offersQuit) {
-                    TextButton(onClick = onQuitApp) { Text("앱 끄기") }
-                } else {
-                    TextButton(onClick = onDismiss) { Text("확인") }
+                is AppUpdateState.Downloading -> SoftButton("취소", onCancel, Modifier.fillMaxWidth())
+                is AppUpdateState.Installing -> if (state.canHide) SoftButton("닫기", onDismiss, Modifier.fillMaxWidth())
+                is AppUpdateState.Failed -> DialogButtons("다시 시도", onRetry, "직접 받기", { onDismiss(); onOpenReleasePage() })
+                is AppUpdateState.Waiting -> when {
+                    state.offersQuit -> DialogButtons("앱 끄기", onQuitApp, "닫기", onDismiss)
+                    else -> DialogButtons("확인", onDismiss, null, onDismiss)
                 }
-                is AppUpdateState.Notice -> TextButton(onClick = onDismiss) { Text("확인") }
-                is AppUpdateState.Installing -> if (state.canHide) TextButton(onClick = onDismiss) { Text("닫기") }
-                else -> Unit
-            }
-        },
-        dismissButton = {
-            when (state) {
-                is AppUpdateState.Downloading -> TextButton(onClick = onCancel) { Text("취소") }
-                is AppUpdateState.Failed -> TextButton(onClick = { onDismiss(); onOpenReleasePage() }) { Text("직접 받기") }
-                is AppUpdateState.Waiting -> if (state.canRetry || state.offersQuit) TextButton(onClick = onDismiss) { Text("닫기") }
-                else -> Unit
+                is AppUpdateState.Notice -> DialogButtons("확인", onDismiss, null, onDismiss)
+                AppUpdateState.Idle -> Unit
             }
         }
     )
@@ -75,23 +70,20 @@ private fun String.forDialog(): String =
 @Composable
 internal fun AppUpdateBody(state: AppUpdateState) {
     val bodyStyle = MaterialTheme.typography.bodyMedium
-    val track = MaterialTheme.colorScheme.outlineVariant
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val bar = MaterialTheme.colorScheme.primary
+    val track = bar.copy(alpha = 0.14f)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when (state) {
             is AppUpdateState.Downloading -> {
-                if (state.progress < 0f) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = track)
-                } else {
-                    LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth(), trackColor = track)
-                }
+                if (state.progress < 0f) BusyBar(Modifier.fillMaxWidth(), color = bar, trackColor = track, height = 10.dp)
+                else ProgressBar(state.progress, bar)
                 Text(
                     if (state.progress < 0f) "받을 준비를 하고 있어요." else "${(state.progress * 100).toInt()}% 받았어요.",
-                    style = bodyStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = bodyStyle.tabularNums
                 )
             }
             is AppUpdateState.Installing -> {
-                LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = track)
+                BusyBar(Modifier.fillMaxWidth(), color = bar, trackColor = track, height = 10.dp)
                 Text(state.message.forDialog(), style = bodyStyle)
             }
             is AppUpdateState.Waiting -> Text(state.message.forDialog(), style = bodyStyle)

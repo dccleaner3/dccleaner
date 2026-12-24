@@ -6,6 +6,10 @@ import com.dccleaner.app.proxy.toJson
 
 const val PROXY_BALANCE_EXHAUSTED_MESSAGE = "충전된 삭제 개수를 모두 사용해 작업을 멈췄습니다"
 const val PROXY_LOGIN_FAILED_MESSAGE = "로그인에 실패했습니다. 아이디와 비밀번호를 확인해 주세요."
+/** 비밀번호가 아니라 디시의 추가 확인(2단계 인증 등)으로 로그인이 막혔을 때 서버가 보내는 상태 문구. 오류 칸은 [PROXY_LOGIN_FAILED_MESSAGE] 그대로다. */
+const val PROXY_LOGIN_VERIFICATION_MESSAGE = "디시에서 추가 확인을 요구해 로그인하지 못했어요. 2단계 인증을 끄거나 디시에 직접 로그인해 확인한 뒤 다시 시작해 주세요."
+/** 완료했지만 폐쇄된 갤러리라 조건을 확인하지 못해 못 지운 것이 있을 때 서버가 보내는 문구(서버와 글자 그대로 같아야 한다). */
+const val PROXY_CLOSED_GALLERY_MESSAGE = "일부는 폐쇄된 갤러리라 조건을 확인할 수 없었어요."
 /** 러너가 글·댓글을 함께(동시에) 지울 때 current_gallery에 보내는 세부 상태. 화면은 이 문구로 합친 진행인지 안다. */
 const val PROXY_CONCURRENT_DETAIL = "게시글·댓글 함께 삭제 중"
 const val PROXY_CONCURRENT_COMMENTS_LEFT_DETAIL = "게시글 완료 · 남은 댓글 삭제 중"
@@ -57,8 +61,17 @@ data class ProxyJob(
     val stoppedByBalance: Boolean
         get() = status == "completed" && statusMessage.trim() == PROXY_BALANCE_EXHAUSTED_MESSAGE
 
+    /** 폐쇄된 갤러리라 못 지운 것이 있으면 그 안내. */
+    val closedGalleryNotice: String?
+        get() = PROXY_CLOSED_GALLERY_MESSAGE.takeIf { status == "completed" && statusMessage.trim() == it }
+
     val returnedCount: Long?
         get() = consumedCount?.let { (reservedCount - it).coerceAtLeast(0L) }
+
+    /** 화면에 보일 오류. 로그인 실패가 비밀번호 탓이 아니면 서버가 상태 문구로 알린 이유를 보인다. */
+    val shownError: String?
+        get() = if (error == PROXY_LOGIN_FAILED_MESSAGE && statusMessage.trim() == PROXY_LOGIN_VERIFICATION_MESSAGE)
+            PROXY_LOGIN_VERIFICATION_MESSAGE else error
 }
 
 @Immutable
@@ -342,7 +355,7 @@ fun proxyJobMessage(message: String, error: Boolean = false): String = when (val
     "작업 소유권이 변경되어 중단했습니다.", "사용자가 중단했습니다.", "사용자 취소",
     "서버 연결이 불안정해 작업을 잠시 멈췄습니다.", "작업 시간 한도를 초과했습니다.",
     "삭제 조건 또는 암호화된 계정 정보가 올바르지 않습니다.", "서버 오류로 중단되었습니다.",
-    PROXY_LOGIN_FAILED_MESSAGE,
+    PROXY_LOGIN_FAILED_MESSAGE, PROXY_LOGIN_VERIFICATION_MESSAGE, PROXY_CLOSED_GALLERY_MESSAGE,
     "서버 캡챠 설정 오류입니다.", "서버 캡챠 설정 오류입니다. 운영자에게 문의해 주세요.",
     "갤러리 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
     "삭제 응답을 확인하지 못했습니다.", "삭제 작업이 중단되었습니다.", "캡챠 재시도 한도를 초과했습니다.",

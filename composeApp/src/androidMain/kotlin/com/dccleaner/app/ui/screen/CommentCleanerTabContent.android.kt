@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.screen
 
+import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,6 +52,10 @@ actual fun CommentCleanerTabContent(
         pickBackupFile = { callback ->
             onPicked = callback
             launcher.launch(arrayOf("*/*"))
+        },
+        openDcApp = {
+            context.packageManager.getLaunchIntentForPackage("com.dcinside.app.android")
+                ?.let { runCatching { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess } == true
         }
     )
 }

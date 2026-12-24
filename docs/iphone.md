@@ -1,7 +1,7 @@
 ---
 layout: default
 title: "아이폰에서 디시클리너 쓰기 – 사파리 설치 방법"
-description: "디시클리너를 아이폰 사파리에서 무료로 써요. 무료 앱 Userscripts에 디시클리너를 설치하면 내 갤로그에서 디시 글·댓글 일괄삭제, 내 디시 리캡, 갤창랭킹, 방명록, 반고닉 글 찾기를 PC·Android 앱처럼 쓸 수 있어요."
+description: "디시클리너를 아이폰 사파리에서 무료로 써요. 무료 앱 Userscripts에 디시클리너를 설치하면 내 갤로그에서 디시 글·댓글 일괄삭제, 갤창랭킹, 방명록, 반고닉 글 찾기를 PC·Android 앱처럼 쓸 수 있어요."
 permalink: /iphone.html
 faq:
   - q: "아이폰에서도 무료인가요?"
@@ -9,14 +9,17 @@ faq:
   - q: "아이디·비밀번호를 넣어야 하나요?"
     a: "아니요. 디시 로그인은 사파리의 디시 페이지에서 직접 해요. 디시클리너는 아이디·비밀번호를 받지 않아요. 초고속 삭제를 시작할 때만 따로 받아, 앱과 똑같이 암호화해 서버로 보내고 작업이 끝나면 바로 폐기해요."
   - q: "설치가 어려워요. 다른 방법은 없나요?"
-    a: "카카오톡 오픈채팅으로 신청하면 서버가 대신 지워 드려요(유료). [앱 없이 신청하는 방법](./help.html#ultra-iphone)을 확인하세요."
+    a: "[카카오톡 오픈채팅](https://open.kakao.com/o/syhr2J2i)으로 어디서 막혔는지 알려 주세요."
 ---
 
 # 아이폰에서 디시클리너 쓰기
 
 **아이폰은 사파리에서 무료로 써요.** 무료 앱 Userscripts에 디시클리너를 넣으면 내 갤로그 위에 떠요. 기능은 앱과 같고(댓글 자동 정리 빼고) iOS 18.2 이상이 필요해요.
 
-<div class="demo-frame" style="max-width: 300px"><video src="./assets/ios/install-guide.mp4" poster="./assets/ios/install-guide-poster.png" width="300" controls muted playsinline preload="metadata" aria-label="아이폰 설치 방법 영상"></video><button type="button" class="demo-play" aria-label="영상 재생"></button></div>
+<div class="guide">
+<div class="demo-frame"><video src="./assets/ios/install-guide.mp4" poster="./assets/ios/install-guide-poster.png" width="300" controls muted playsinline preload="metadata" aria-label="아이폰 설치 방법 영상"></video><button type="button" class="demo-play" aria-label="영상 재생"></button></div>
+<a class="cta guide-next" href="https://apps.apple.com/kr/app/userscripts/id1463298887">Userscripts 앱 받기</a>
+</div>
 
 <p align="center"><small>1분이면 끝나요 · 자세한 단계는 아래 사진으로</small></p>
 
@@ -43,15 +46,16 @@ faq:
   <img src="./assets/ios/settings-2-extensions.png" alt="Safari 설정의 확장 프로그램" width="260">
 </p>
 
-**Userscripts**를 눌러 **확장 프로그램 허용**을 켜고, **모든 웹사이트 → 허용**을 골라요.
+**Userscripts**를 눌러 **확장 프로그램 허용**을 켜고, 맨 아래 **기타 웹사이트 → 허용**을 골라요.
 
 <p align="center">
-  <img src="./assets/ios/settings-3-userscripts.png" alt="Userscripts의 확장 프로그램 허용 스위치와 모든 웹사이트 항목" width="260">
-  <img src="./assets/ios/settings-4-allow.png" alt="모든 웹사이트에서 허용 선택" width="260">
+  <img src="./assets/ios/settings-3-userscripts.png" alt="Userscripts의 확장 프로그램 허용 스위치와 기타 웹사이트 항목" width="260">
+  <img src="./assets/ios/settings-4-allow.png" alt="기타 웹사이트에서 허용 선택" width="260">
 </p>
 
+- **모든 웹사이트**로 보이면 그걸 눌러요. 위에 **greasyfork.org**가 따로 있으면 그대로 두면 돼요.
 - 개인정보 보호 브라우징으로 디시를 보면 **개인정보 보호 브라우징에서 허용**도 켜 주세요.
-- 디시클리너는 갤로그에서만 켜져요. 모든 웹사이트는 갤러리·방명록 페이지를 읽는 데 필요해요.
+- 디시클리너는 갤로그에서만 켜져요. 이 허용은 갤러리·방명록 페이지를 읽는 데 필요해요.
 
 ## 3. 디시클리너 설치 {#install}
 
@@ -94,7 +98,7 @@ faq:
   <img src="./assets/ios/install-2-popup.png" alt="Userscripts 설치 화면의 Install 버튼" width="260">
 </p>
 
-갤로그로 돌아와 **새로고침**해요. 설정·리캡은 남아요.
+갤로그로 돌아와 **새로고침**해요. 설정은 그대로 남아요.
 
 ## 안 될 때 {#trouble}
 
@@ -122,7 +126,7 @@ faq:
 
 ### 그래도 안 되면 {#contact}
 
-[오픈채팅](https://open.kakao.com/o/srjxdlWi)으로 iOS 버전과 화면 캡처를 보내 주세요. 다른 문의 방법은 [문의하기](./help.html#contact)에 있어요.
+[오픈채팅](https://open.kakao.com/o/syhr2J2i)으로 iOS 버전과 화면 캡처를 보내 주세요. 다른 문의 방법은 [문의하기](./help.html#contact)에 있어요.
 
 ## 자주 묻는 질문 {#faq}
 

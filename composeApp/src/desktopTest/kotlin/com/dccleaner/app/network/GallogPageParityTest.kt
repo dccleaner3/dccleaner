@@ -1,6 +1,5 @@
 package com.dccleaner.app.network
 
-import com.dccleaner.app.recap.parseRecapGuestHome
 import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -16,13 +15,9 @@ class GallogPageParityTest {
 
     @Test fun appReadsEveryListFixtureAsExpected() = runBlocking {
         for (f in GALLOG_PAGE_FIXTURES) {
-            val cleaner = Cleaner().also { FakeDc.attach(it, dc, "u"); if (f.guest) it.asGuestOf("u") }
+            val cleaner = Cleaner().also { FakeDc.attach(it, dc, "u") }
             reply = f.html
-            assertEquals(f.expected, cleaner.readRecapList(f.type, 1).summary(), f.name)
+            assertEquals(f.expected, cleaner.readPostList("", f.type, 1).summary(), f.name)
         }
-    }
-
-    @Test fun appReadsEveryHomeFixtureAsExpected() {
-        for ((html, expected) in GALLOG_HOME_FIXTURES) assertEquals(expected, parseRecapGuestHome(html).toString())
     }
 }

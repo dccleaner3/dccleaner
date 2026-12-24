@@ -46,7 +46,6 @@ class DccleanerTaskController(
     val captchaEpisode = engine.captchaEpisode
     val restrictedPending = engine.restrictedPending
     val restrictedSnapshot = engine.restrictedSnapshot
-    val captchaFlag = engine.captchaFlag
 
     fun setCleaner(cleaner: CleanerPort) = engine.setCleaner(cleaner)
     fun restoreRestricted(snapshot: com.dccleaner.app.model.RestrictedSnapshot) = engine.restoreRestricted(snapshot)
@@ -120,7 +119,6 @@ class DccleanerTaskController(
         message: String = APP_CLOSED_PAUSE_MESSAGE,
         notify: Boolean = true
     ) = engine.pauseDeletion(state, message, notify = notify)
-    fun resolveCaptcha() = engine.resolveCaptcha()
     /** 삭제 제한 말머리 글 답. [gallery]가 RESTRICTED_ALL_GALLERIES면 이번 작업의 모든 갤러리. */
     fun answerRestricted(gallery: String, delete: Boolean) = engine.answerRestricted(gallery, delete)
     fun useTwoCaptchaKey(key: String) = engine.useTwoCaptchaKey(key)

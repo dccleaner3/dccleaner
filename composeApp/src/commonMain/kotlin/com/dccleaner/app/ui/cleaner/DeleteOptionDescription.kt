@@ -1,18 +1,12 @@
 package com.dccleaner.app.ui.cleaner
 
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
+import com.dccleaner.app.ui.dialog.keepWords
 
 @Composable
-internal fun DeleteOptionDescription(text: String) {
-    Text(
-        text = text,
-        modifier = Modifier.padding(end = 8.dp),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f)
-    )
+internal fun DeleteOptionDescription(text: String, color: Color) {
+    Text(text.keepWords(), style = MaterialTheme.typography.bodySmall, color = color)
 }

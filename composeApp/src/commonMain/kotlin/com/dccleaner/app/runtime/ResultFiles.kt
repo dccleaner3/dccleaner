@@ -1,7 +1,7 @@
 package com.dccleaner.app.runtime
 
 /**
- * 오래 걸려 얻은 결과(리캡·갤창랭킹·반고닉 글 찾기)와 방명록 초안을 앱이 꺼져도 남게 두는 곳.
+ * 오래 걸려 얻은 결과(갤창랭킹·반고닉 글 찾기)와 방명록 초안을 앱이 꺼져도 남게 두는 곳.
  * 앱은 기기 파일, 아이폰 사파리는 그 사이트의 저장소(localStorage). 서버로 보내지 않는다.
  */
 expect object ResultFiles {
@@ -14,6 +14,10 @@ expect object ResultFiles {
     fun delete(name: String)
     /** [prefix]로 시작하는 것을 모두 지운다. */
     fun deleteAll(prefix: String)
-    /** [prefix]로 시작하는 이름들(쓰다 남은 임시 파일은 빼고). */
-    fun list(prefix: String): List<String>
+}
+
+/** 3.2.0에서 뺀 "내 디시 리캡"이 이 기기에 남긴 결과(여러 계정을 합치려고 남겨 둔 것까지)를 지운다. 앱을 켤 때마다 부른다. */
+fun deleteOldRecapResults() {
+    ResultFiles.deleteAll("recap_")
+    ResultFiles.deleteAll("recapkeep_")
 }

@@ -155,7 +155,8 @@ internal fun resumable(seen: SeenPost?, wallNow: Long, windowMillis: Long): Seen
  * 지켜보던 글은 원래 시작 시각부터(껐다 켜도 감시 시간이 늘지 않게), 그 밖(이미 다 지켜본 글)은 null로 다시 보지 않는다.
  */
 internal fun resumedSince(gallogNo: Long, seen: SeenPost, wallNow: Long): Long? =
-    if (gallogNo > seen.latestNo) wallNow else seen.watched[gallogNo]
+    // 뒤쪽 목록을 못 받아 기준을 못 올렸으면 지켜보던 글도 기준보다 새 글이다.
+    seen.watched[gallogNo] ?: wallNow.takeIf { gallogNo > seen.latestNo }
 
 /** 규칙을 단어·사람·디시콘으로 나눠 무엇에 걸렸는지 알려 준다. 틀린 패턴은 빼고 나머지로 지킨다. */
 internal class SplitRules(rules: List<String>) {
@@ -185,9 +186,7 @@ private class WatchedPost(
     val detectedAt: Long,
     /** 지켜보기 시작한 벽시계 시각(다시 켰을 때 이어 보려고 남긴다). */
     val sinceWall: Long,
-    val deletedCommentIds: MutableSet<String> = mutableSetOf(),
-    /** 한 번 지우지 못한 댓글(기록용). 다시 시도하고, 또 못 지우면 실패로 센다. */
-    val refusedCommentIds: MutableSet<String> = mutableSetOf()
+    val deletedCommentIds: MutableSet<String> = mutableSetOf()
 )
 
 /**
@@ -300,6 +299,8 @@ private suspend fun watchComments(
     var firstCheck = true
     // 기준 글 번호를 정하기 전에 빈 목록을 받은 횟수.
     var emptyFirstChecks = 0
+    // 뒤쪽을 못 받아 기준을 못 올린 동안 이미 넣은 글. 지켜볼 시간이 끝난 글을 다시 넣지 않는다.
+    val addedSinceBaseline = HashSet<Long>()
     // 마지막으로 지운 뒤 삭제를 거절당했는지. 그랬으면(로그인 풀림) 다시 지워질 때까지 알림을 남긴다.
     var deleteRefused = false
     // 지켜볼 시간이 끝난 글을 빼고, 폰을 깨워 둘 글([commentWatchNeedsWake])이 생기거나 없어졌으면 알린다.
@@ -322,61 +323,73 @@ private suspend fun watchComments(
         }
         val expiresAfter = config.monitorMinutes * 60_000L
         val firstPage = config.cleaner.getRecentWrittenPosts()
-        if (firstPage == null) {
-            // 갤로그가 막혀 못 받았으면 실패로 세지 않고 다음 확인까지 기다린다(막힌 동안은 요청도 나가지 않는다).
-            if (!GallogWork.isBlocked) recordCheck(ok = false, proved = false, onFailing, onRecovered)
+        // 막히지 않았는데 못 받았으면(로그인 풀림·연결 오류) 실패로 세고 다음 확인까지 기다린다.
+        if (firstPage == null && !GallogWork.isBlocked) {
+            recordCheck(ok = false, proved = false, onFailing, onRecovered)
             expireAndSignal(expiresAfter)
             awaitInterval(latest) { expireAndSignal(latest().monitorMinutes * 60_000L) }
             continue
         }
-        val account = config.myUserId
-        val newest = firstPage.maxOfOrNull(MonitoredWrittenPost::gallogNo)
-        val now = nowMillis()
-        val wallNow = wallMillis()
-        val resumed = if (latestGallogNo == null && account.isNotEmpty()) resumable(checkpoint?.load(account), wallNow, expiresAfter) else null
-        // 이어 볼 때는 지켜보던 글 중 가장 오래된 글 앞부터 훑는다.
-        val baseline = latestGallogNo ?: resumed?.let { seen -> minOf(seen.latestNo, (seen.watched.keys.minOrNull() ?: Long.MAX_VALUE) - 1) }
-        if (baseline == null) {
-            // 글이 있는(또는 모르는) 계정의 빈 목록은 한 번 기다린다(디시가 잠깐 빈 목록을 주면 켜기 전 글까지 새 글로 본다).
-            // 글이 없는 계정(로그인 때 글 0개)이나 연달아 빈 목록이면 기준 0으로 첫 글부터 지켜본다. 0은 기기에 남기지 않는다.
-            // 넘기는 쪽 수도 아래에서 묶는다.
-            if (newest != null || config.noPosts || ++emptyFirstChecks >= 2) latestGallogNo = newest ?: 0L
+        // 갤로그가 막혔으면 새 글 찾기만 건너뛴다. 댓글은 갤러리에서 읽고 지워 이미 지켜보던 글은 계속 본다.
+        if (firstPage == null) {
+            expireAndSignal(expiresAfter)
         } else {
-            var page = 1
-            var posts: List<MonitoredWrittenPost> = firstPage
-            while (posts.isNotEmpty()) {
-                val reachedKnownPost = posts.any { it.gallogNo <= baseline }
-                posts.filter { it.gallogNo > baseline && it.key !in watchedPosts }.forEach { post ->
-                    val since = if (resumed == null) wallNow else resumedSince(post.gallogNo, resumed, wallNow) ?: return@forEach
-                    watchedPosts[post.key] = WatchedPost(post, now - (wallNow - since).coerceAtLeast(0L), since)
+            val account = config.myUserId
+            val newest = firstPage.maxOfOrNull(MonitoredWrittenPost::gallogNo)
+            val now = nowMillis()
+            val wallNow = wallMillis()
+            val resumed = if (latestGallogNo == null && account.isNotEmpty()) resumable(checkpoint?.load(account), wallNow, expiresAfter) else null
+            // 이어 볼 때는 지켜보던 글 중 가장 오래된 글 앞부터 훑는다.
+            val baseline = latestGallogNo ?: resumed?.let { seen -> minOf(seen.latestNo, (seen.watched.keys.minOrNull() ?: Long.MAX_VALUE) - 1) }
+            if (baseline == null) {
+                // 글이 있는(또는 모르는) 계정의 빈 목록은 한 번 기다린다(디시가 잠깐 빈 목록을 주면 켜기 전 글까지 새 글로 본다).
+                // 글이 없는 계정(로그인 때 글 0개)이나 연달아 빈 목록이면 기준 0으로 첫 글부터 지켜본다. 0은 기기에 남기지 않는다.
+                // 넘기는 쪽 수도 아래에서 묶는다.
+                if (newest != null || config.noPosts || ++emptyFirstChecks >= 2) latestGallogNo = newest ?: 0L
+            } else {
+                var page = 1
+                var posts: List<MonitoredWrittenPost> = firstPage
+                var readAll = true
+                while (posts.isNotEmpty()) {
+                    val reachedKnownPost = posts.any { it.gallogNo <= baseline }
+                    posts.filter { it.gallogNo > baseline && it.key !in watchedPosts && it.gallogNo !in addedSinceBaseline }.forEach { post ->
+                        val since = if (resumed == null) wallNow else resumedSince(post.gallogNo, resumed, wallNow) ?: return@forEach
+                        addedSinceBaseline += post.gallogNo
+                        watchedPosts[post.key] = WatchedPost(post, now - (wallNow - since).coerceAtLeast(0L), since)
+                    }
+                    // ponytail: 꺼진 사이·확인 사이에 쓴 글이 [MAX_NEW_POST_PAGES]쪽을 넘으면 그 뒤는 못 본다(요청이 끝없이 늘지 않게).
+                    if (reachedKnownPost || page >= MAX_NEW_POST_PAGES) break
+                    delay(Cleaner.POST_REQUEST_DELAY)
+                    posts = config.cleaner.getRecentWrittenPosts(++page) ?: run { readAll = false; emptyList() }
                 }
-                // ponytail: 꺼진 사이·확인 사이에 쓴 글이 [MAX_NEW_POST_PAGES]쪽을 넘으면 그 뒤는 못 본다(요청이 끝없이 늘지 않게).
-                if (reachedKnownPost || page >= MAX_NEW_POST_PAGES) break
-                delay(Cleaner.POST_REQUEST_DELAY)
-                posts = config.cleaner.getRecentWrittenPosts(++page) ?: break
+                // 뒤쪽을 못 받았으면 기준을 올리지 않고 다음에 다시 훑는다(올리면 그 쪽의 새 글을 영영 안 지켜본다).
+                if (readAll) {
+                    latestGallogNo = maxOf(resumed?.latestNo ?: baseline, newest ?: baseline)
+                    addedSinceBaseline.clear()
+                }
             }
-            latestGallogNo = maxOf(resumed?.latestNo ?: baseline, newest ?: baseline)
-        }
 
-        expireAndSignal(expiresAfter)
-        // 다시 켰을 때 이어 보려고 남긴다. 바뀐 것이 없으면 1분에 한 번만 쓴다.
-        val seenNo = latestGallogNo
-        if (account.isNotEmpty() && checkpoint != null && seenNo != null && seenNo > 0) {
-            val seen = SeenPost(seenNo, wallNow, watchedPosts.values.associate { it.post.gallogNo to it.sinceWall })
-            val last = lastSaved
-            if (last == null || last.copy(atMillis = 0) != seen.copy(atMillis = 0) || wallNow - last.atMillis >= 60_000L) {
-                runCatching { checkpoint.save(account, seen) }
-                lastSaved = seen
+            expireAndSignal(expiresAfter)
+            // 다시 켰을 때 이어 보려고 남긴다. 바뀐 것이 없으면 1분에 한 번만 쓴다.
+            val seenNo = latestGallogNo
+            if (account.isNotEmpty() && checkpoint != null && seenNo != null && seenNo > 0) {
+                val seen = SeenPost(seenNo, wallNow, watchedPosts.values.associate { it.post.gallogNo to it.sinceWall })
+                val last = lastSaved
+                if (last == null || last.copy(atMillis = 0) != seen.copy(atMillis = 0) || wallNow - last.atMillis >= 60_000L) {
+                    runCatching { checkpoint.save(account, seen) }
+                    lastSaved = seen
+                }
             }
         }
         val tally = CheckTally()
-        val listed = firstPage.mapTo(HashSet()) { it.key }
+        val listed = firstPage.orEmpty().mapTo(HashSet()) { it.key }
         // 글 사이 간격은 댓글 목록 요청이 앱 전체에서 같이 지킨다(CommentListPace).
         var lastDeleteAt: Long? = null
         for (watched in watchedPosts.values.toList()) {
+            // 디시가 댓글 목록을 막았으면(앱 전체가 쉬는 중) 이번 회차는 여기서 멈춘다: 풀릴 때까지 기다리지 않고, 실패로도 세지 않는다.
+            if (CommentListPace.shared.paused()) break
             val comments = config.cleaner.getMonitoredPostComments(watched.post)
             if (comments == null) {
-                // 디시가 댓글 목록을 막았으면(앱 전체가 쉬는 중) 이번 회차는 여기서 멈춘다: 글마다 1분씩 기다리지 않고, 실패로도 세지 않는다.
                 if (CommentListPace.shared.paused()) break
                 if (watched.post.key in listed) tally.fetches++
                 continue
@@ -385,24 +398,31 @@ private suspend fun watchComments(
             tally.fetchesOk++
             comments.filter { it.id !in watched.deletedCommentIds }
                 .mapNotNull { comment -> rules.match(comment, config.myUserId)?.let { comment to it } }
-                .forEach { (comment, match) ->
+                .forEach { (comment, _) ->
                     // 삭제 요청 사이는 다른 글끼리도 1초 띄운다(사용자 2026-11-12: 1초).
                     lastDeleteAt?.let { (it + 1_000L - System.nanoTime() / 1_000_000).takeIf { w -> w > 0 }?.let { w -> delay(w) } }
+                    // 지우는 사이 사용자가 규칙을 빼거나 바꿨을 수 있다. 지우기 직전 규칙으로 다시 보고, 이제 안 맞으면 남긴다.
+                    val current = latest()
+                    if (current.keywords != rulesFor) {
+                        rulesFor = current.keywords
+                        rules = SplitRules(current.keywords)
+                    }
+                    val match = rules.match(comment, current.myUserId) ?: return@forEach
                     lastDeleteAt = System.nanoTime() / 1_000_000
+                    tally.deletes++
                     if (config.cleaner.deleteMonitoredPostComment(watched.post, comment.id)) {
                         watched.deletedCommentIds += comment.id
-                        tally.deletes++
                         tally.deletesOk++
                         CommentCleanerLog.state.update { it.deleted(comment.content, match, System.currentTimeMillis()) }
-                    } else {
-                        watched.refusedCommentIds += comment.id
-                        tally.deletes++
                     }
                 }
         }
         if (tally.deletesOk > 0) deleteRefused = false else if (tally.deletes > 0) deleteRefused = true
-        recordCheck(!tally.failed, proved = tally.deletesOk > 0 || firstCheck || !deleteRefused, onFailing, onRecovered)
-        firstCheck = false
+        // 갤로그가 막힌 확인은 지우기를 해 봤을 때만 센다(안 했으면 로그인이 살아 있는지 모른다).
+        if (firstPage != null || tally.deletes > 0) {
+            recordCheck(!tally.failed, proved = tally.deletesOk > 0 || firstCheck || !deleteRefused, onFailing, onRecovered)
+            firstCheck = false
+        }
         // 확인 간격이 길어도 깨우기는 글마다 10분에서 끝나게 기다리는 동안에도 다시 본다.
         awaitInterval(latest) { expireAndSignal(latest().monitorMinutes * 60_000L) }
     }

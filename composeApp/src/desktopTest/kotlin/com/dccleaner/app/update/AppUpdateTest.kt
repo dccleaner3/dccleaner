@@ -195,9 +195,9 @@ class AppUpdateTest {
         started.dismiss()
         assertIs<AppUpdateState.Installing>(started.state) // 설치 중엔 닫히지 않는다.
 
-        val waiting = controller(install = { InstallOutcome.NeedsUser("허용", "허용해 주세요", canRetry = true) })
+        val waiting = controller(install = { InstallOutcome.NeedsUser("허용", "허용해 주세요") })
         waiting.update()
-        assertEquals(AppUpdateState.Waiting("허용", "허용해 주세요", canRetry = true), waiting.state)
+        assertEquals(AppUpdateState.Waiting("허용", "허용해 주세요"), waiting.state)
         waiting.dismiss()
         assertEquals(AppUpdateState.Idle, waiting.state)
 

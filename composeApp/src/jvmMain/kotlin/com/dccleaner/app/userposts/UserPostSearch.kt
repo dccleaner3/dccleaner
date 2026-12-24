@@ -5,6 +5,7 @@ import com.dccleaner.app.ranking.GalleryRankingException
 import com.dccleaner.app.ranking.GalleryRankingCrawler
 import com.dccleaner.app.runtime.GallogBlockedException
 import com.dccleaner.app.runtime.GallogWork
+import com.dccleaner.app.network.CommentListPace
 import com.dccleaner.app.runtime.gallogBlockedRetryMessage
 import com.dccleaner.app.ranking.RankingGallery
 import kotlinx.coroutines.delay
@@ -73,15 +74,17 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
             // 마지막 시도 뒤에는 기다리지 않고 바로 알린다.
             if (attempt < RETRIES - 1) delay(1_500L * (attempt + 1))
         }
-        throw UserPostSearchException("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요")
+        throw UserPostSearchException(NO_ANSWER_MESSAGE)
     }
 
     private class Fetched(val code: Int, val body: String?, val redirected: Boolean = false)
 
-    /** 갤로그 주소면 앱의 다른 갤로그 요청과 한 줄로 서고, 막혔으면 보내지 않고 그렇게 알린다([GallogWork.send]). */
+    /** 갤러리 쪽이 막혔으면 풀릴 때까지 기다렸다 다시 받는다([CommentListPace.boardPages]). 갤로그 주소면 앱의 다른 갤로그 요청과 한 줄로 서고, 막혔으면 보내지 않고 그렇게 알린다([GallogWork.send]). */
     private suspend fun fetch(url: String): Fetched {
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        if (!GallogWork.isGallog(request.url.host)) return send(request)
+        if (!GallogWork.isGallog(request.url.host))
+            return CommentListPace.boardPages.whenOpen(blank = { CommentListPace.blankPage(it.code, it.body) }) { send(request) }
+                ?: throw UserPostSearchException(NO_ANSWER_MESSAGE)
         return try {
             GallogWork.send<Fetched>(get = true, blank = { if (it.code == 200) it.body.isNullOrBlank() else null },
                 confirm = {
@@ -123,6 +126,7 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
 
     companion object {
         private const val RETRIES = 3
+        private const val NO_ANSWER_MESSAGE = "디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요"
         private const val USER_AGENT =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
         private val defaultClient = OkHttpClient.Builder()
@@ -179,14 +183,8 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
             URI("https://gall.dcinside.com").resolve(href.replace(" ", "%20")).rawQuery
         }.getOrNull()?.split('&')?.firstNotNullOfOrNull { part ->
             part.split('=', limit = 2).takeIf { it.size == 2 && it[0] == name }?.get(1)
-                ?.let { runCatching { URLDecoder.decode(it, Charsets.UTF_8) }.getOrDefault(it) }
+                ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
         }
-
-        /** 식별코드(영문·숫자·밑줄). */
-        // 디시 식별코드는 소문자다(대문자로 넣으면 갤로그가 소문자 주소로 보내고 data-uid도 소문자). 휴대폰 키보드의 첫 글자 대문자를 맞춘다.
-        // PC(gallog.dcinside.com/식별코드)·모바일(m.dcinside.com/gallog/식별코드) 갤로그 주소를 붙여 넣어도 식별코드만 꺼낸다.
-        internal fun normalizeUid(input: String): String? = UserPostInput.normalizeUid(input)
-
 
         /**
          * 디시 검색어 인코딩. 디시는 받은 검색어의 '.'을 '%'로 바꿔 한 번 더 풀어서, 일반 URL 인코딩이면 '.'·'+'가 든 닉네임을
@@ -194,7 +192,5 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
          */
         internal fun dcKeyword(text: String): String =
             text.toByteArray(Charsets.UTF_8).joinToString("") { ".%02X".format(it.toInt() and 0xFF) }
-
-        internal fun normalizeIp(input: String): String? = UserPostInput.normalizeIp(input)
     }
 }

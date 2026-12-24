@@ -55,6 +55,7 @@ class CommentMonitorResumeTest {
     @Test fun resumedPostsKeepTheirOriginalWatchStart() {
         val seen = SeenPost(latestNo = 5, atMillis = 100, watched = mapOf(4L to 30L))
         assertEquals(500L, resumedSince(6, seen, wallNow = 500))  // 꺼진 사이에 쓴 글은 지금부터
+        assertEquals(40L, resumedSince(7, seen.copy(watched = mapOf(7L to 40L)), wallNow = 500)) // 기준을 못 올린 채 지켜보던 글
         assertEquals(30L, resumedSince(4, seen, wallNow = 500))   // 지켜보던 글은 원래 시작 시각
         assertNull(resumedSince(3, seen, wallNow = 500))          // 이미 다 지켜본 글은 다시 안 봄
     }
@@ -168,6 +169,36 @@ class CommentMonitorResumeTest {
         }
         runBlocking { runCatching { runCommentMonitor({ CommentMonitorConfig(dc, listOf("광고"), 0, 10, myUserId = "me1") }, { 0L }) } }
         assertEquals(emptyList(), deleted)
+    }
+
+    /** 글 0개로 켠 뒤 쓴 글 둘(1쪽 g2, 2쪽 g1). 2쪽을 [failing]번 못 받는다. 확인은 1분마다, 지켜보기는 3분. 회차마다 지켜본 글. */
+    private fun watchedPerRound(failing: Int, rounds: Int, secondPage: List<MonitoredWrittenPost>): List<Set<Long>> {
+        var round = 0; var failed = 0; var clock = 0L
+        val newer = MonitoredWrittenPost(2, "g", "2", "G", "https://example.invalid/2")
+        val seen = mutableListOf<MutableSet<Long>>()
+        val dc = object : CommentMonitorPort {
+            override suspend fun getRecentWrittenPosts(page: Int): List<MonitoredWrittenPost>? {
+                if (page == 1) { if (++round > rounds + 1) throw Stop(); clock = round * 60_000L; seen += mutableSetOf<Long>() }
+                return when { round == 1 -> emptyList(); page == 1 -> listOf(newer)
+                    page == 2 && failed++ < failing -> null; page == 2 -> secondPage; else -> emptyList() }
+            }
+            override suspend fun getMonitoredPostComments(post: MonitoredWrittenPost) = emptyList<MonitoredPostComment>().also { seen.last() += post.gallogNo }
+            override suspend fun deleteMonitoredPostComment(post: MonitoredWrittenPost, commentId: String) = false
+        }
+        runBlocking { runCatching { runCommentMonitor({ CommentMonitorConfig(dc, listOf("광고"), 0, 3, myUserId = "me1", noPosts = true) }, { clock }) } }
+        return seen.drop(1)
+    }
+
+    @Test fun aPostWhoseWatchEndedIsNotWatchedAgain() {
+        val once = listOf(setOf(2L), setOf(2L), setOf(2L), emptySet(), emptySet(), emptySet())
+        // 옛 글이 하나도 없어 끝을 넘은 쪽까지 읽어도, 2쪽을 계속 못 받아도 끝난 글은 되살아나지 않는다.
+        assertEquals(once, watchedPerRound(failing = 0, rounds = 6, secondPage = emptyList()))
+        assertEquals(once, watchedPerRound(failing = 99, rounds = 6, secondPage = emptyList()))
+    }
+
+    @Test fun postsOnAPageThatFailedAreFoundNextTime() {
+        val older = MonitoredWrittenPost(1, "g", "1", "G", "https://example.invalid/1")
+        assertEquals(listOf(setOf(2L), setOf(1L, 2L)), watchedPerRound(failing = 1, rounds = 2, secondPage = listOf(older)))
     }
 
     @Test fun unexpectedErrorStopsOnlyTheMonitorAndCancellationStillPropagates() {

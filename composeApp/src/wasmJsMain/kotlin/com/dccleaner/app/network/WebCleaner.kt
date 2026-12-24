@@ -1,15 +1,14 @@
 package com.dccleaner.app.network
 
+import com.dccleaner.app.web.parseHtml
 import com.dccleaner.app.model.CollectedPost
 import com.dccleaner.app.model.DeleteResult
 import com.dccleaner.app.model.GallListResult
 import com.dccleaner.app.model.PostDetails
 import com.dccleaner.app.model.PostListResult
 import com.dccleaner.app.model.UserInfo
-import com.dccleaner.app.recap.RecapHost
 import com.dccleaner.app.runtime.CONFIRM_RESEND_DELAY_MILLIS
-import com.dccleaner.app.recap.WebGallogGate
-import com.dccleaner.app.recap.loggedInUidFrom
+import com.dccleaner.app.userposts.todayInKorea
 import com.dccleaner.app.web.WebReply
 import com.dccleaner.app.web.webCookie
 import com.dccleaner.app.web.webCrossRequest
@@ -64,14 +63,14 @@ internal class WebCleaner(
     // 앱과 같은 PC 글 보기를 받게 PC 브라우저 이름을 싣는다(갤창랭킹과 같음). 그래도 모바일로 옮겨 가면 모바일 칸을 읽되 403은 못 읽음.
     private val boardGet: suspend (String) -> WebReply = { webCrossRequest("GET", it, mapOf("User-Agent" to com.dccleaner.app.ranking.GalleryRankingCrawler.USER_AGENT)) },
     private val cookie: (String) -> String? = ::webCookie,
-    private val today: () -> LocalDate = { RecapHost.today() },
+    private val today: () -> LocalDate = ::todayInKorea,
     private val retryDelayMillis: Long = 10_000L,
     private val twoCaptchaPollMillis: Long = 10_000L,
     private val twoCaptchaTimeoutSeconds: Long = 180L,
     private val nowSeconds: () -> Long = { (webNow() / 1000).toLong() },
     /** 방명록 쓰기·지우기(갤로그 문, [referrer]는 앱이 보내는 Referer와 같은 그 사람 방명록 주소). */
     private val postFrom: suspend (url: String, form: String, referrer: String) -> WebReply =
-        { url, form, referrer -> WebGallogGate.post(url, form, referrer) },
+        { url, form, referrer -> WebGallogGate.post(url, form, referrer, unspaced = url.endsWith("/guestbook_ajax/write")) },
     /** 가동 기록 확인을 다시 읽기 전 쉬는 시간(앱과 같음). */
     private val runLogRecheckMillis: Long = 1_500L,
     /** 이번 달(한국 시간) 연·월. */
@@ -87,8 +86,14 @@ internal class WebCleaner(
     /** 마지막 2Captcha 풀기 실패 때 받은 답(잔액·키 문제를 가린다). */
     private var lastTwoCaptchaReply: String? = null
 
+    /** 디시 시계 − 기기 시계(앱 Cleaner와 같음). 갤로그 응답마다 다시 재고, Date 머리가 없으면 그대로 둔다. */
+    private var clockOffset = 0L
+    private fun noteClock(reply: WebReply) { reply.clockOffset?.let { clockOffset = it } }
+    /** 오늘(한국 시간, UTC+9). 기기 시계가 틀리면 디시 시계로 맞춘다. */
+    private fun dcToday(): LocalDate = if (clockOffset == 0L) today() else
+        LocalDate.fromEpochDays((nowSeconds() + clockOffset / 1000 + 9 * 3600).floorDiv(86_400L).toInt())
+
     override fun getPostListSize(): Int = postList.size
-    override fun getPostList(): List<String> = postList.toList()
     override fun getFirstPost(): String? = postList.firstOrNull()
     override fun removeFirstPost() {
         if (postList.isEmpty()) return
@@ -119,11 +124,10 @@ internal class WebCleaner(
     override fun getPostText(postNo: String): String = postTextMap[postNo] ?: ""
     override fun getPostGalleryName(postNo: String): String? = postGalleryNameMap[postNo]
     override fun getUserId(): String = userId
-    override fun getPostAgeDays(postNo: String): Long? = postDateMap[postNo]?.daysUntil(today())?.toLong()
+    override fun getPostAgeDays(postNo: String): Long? = postDateMap[postNo]?.daysUntil(dcToday())?.toLong()
 
     override fun has2CaptchaKey(): Boolean = twocaptchaKey.isNotBlank()
     override fun restore2CaptchaKey(key: String) { twocaptchaKey = key }
-    override fun resetCaptchaState() = Unit
 
     override suspend fun deletePost(postNo: String, postType: String, solveCaptcha: Boolean, deleteQuestionPosts: Boolean): DeleteResult =
         deletePost(postNo, postType, solveCaptcha, deleteQuestionPosts, retryOnFailure = true)
@@ -146,7 +150,7 @@ internal class WebCleaner(
             var needsConfirmationFallback = confirmUpfront
             for (attempt in 0 until MAX_ATTEMPT) {
                 try {
-                    val reply = post("$GALLOG_URL/$userId/ajax/log_list_ajax/delete", formBody(formData))
+                    val reply = post("$GALLOG_URL/$userId/ajax/log_list_ajax/delete", formBody(formData)).also(::noteClock)
                     if (reply.status == 0) throw Exception(reply.text)
                     val responseText = reply.text
                     if (reply.status == 200 && responseText.isBlank()) return DeleteResult.Excluded("삭제 응답이 비어 있음")
@@ -266,11 +270,11 @@ internal class WebCleaner(
     override suspend fun readPostList(gno: String, postType: String, page: Int): GallogListRead = readList(gno, postType, page, true)
 
     private suspend fun readList(gno: String, postType: String, page: Int, cachePostData: Boolean): GallogListRead = try {
-        val reply = get("/$userId/$postType/index?" + (if (gno.isNotEmpty()) "cno=$gno&" else "") + "p=$page")
+        val reply = get("/$userId/$postType/index?" + (if (gno.isNotEmpty()) "cno=$gno&" else "") + "p=$page").also(::noteClock)
         when {
             reply.status == 403 -> GallogListRead(PostListResult.Blocked, "403")
             reply.status !in 200..299 -> GallogListRead(PostListResult.Failed, "HTTP ${reply.status}")
-            else -> parseGallogListPage(reply.text, postType, guest = false, today = today(), gno = gno).also { read ->
+            else -> parseGallogListPage(reply.text, postType, today = dcToday(), gno = gno).also { read ->
                 val result = read.result
                 if (cachePostData && result is PostListResult.Success) result.collectedPosts.forEach { post ->
                     post.postUrl?.takeIf(String::isNotEmpty)?.let { postUrlMap[post.postNo] = it }
@@ -290,26 +294,36 @@ internal class WebCleaner(
     }
 
     // 글 보기(앱 Cleaner와 같은 주소·판정). 요청 간격은 엔진이 앱과 같이 둔다. 연결이 안 되면(status 0) 못 읽음.
+    private suspend fun boardPage(url: String): WebReply =
+        CommentListPace.boardPages.whenOpen(blank = { CommentListPace.blankPage(it.status, it.text) }) { boardGet(url) }
+            ?: throw BoardBlockedException()
+
     override suspend fun getPostDetails(postUrl: String): PostDetails? = try {
-        boardGet(postUrl).let { parsePostDetailsPage(it.status, it.text) }
+        boardPage(postUrl).let { parsePostDetailsPage(it.status, it.text) }
     } catch (e: CancellationException) {
+        throw e
+    } catch (e: BoardBlockedException) {
         throw e
     } catch (_: Exception) {
         null
     }
 
     override suspend fun getPostWriterUid(postUrl: String): String? = try {
-        boardGet(postUrl).let { parsePostWriterUid(it.status, it.text, userId) }
+        boardPage(postUrl).let { parsePostWriterUid(it.status, it.text, userId) }
     } catch (e: CancellationException) {
+        throw e
+    } catch (e: BoardBlockedException) {
         throw e
     } catch (_: Exception) {
         null
     }
 
     /** 방명록 쓰기(앱 Cleaner.writeGuestbook과 같은 주소·폼·판정). 연결 오류는 확인 못 함. */
-    suspend fun writeGuestbook(targetUserId: String, content: String): GuestbookSendResult = try {
+    suspend fun writeGuestbook(targetUserId: String, content: String, secret: Boolean = false): GuestbookSendResult = try {
         val reply = postFrom("$GALLOG_URL/$targetUserId/ajax/guestbook_ajax/write",
-            formBody(guestbookWriteForm(cookie("ci_c").orEmpty(), content)), "$GALLOG_URL/$targetUserId/guestbook")
+            formBody(guestbookWriteForm(cookie("ci_c").orEmpty(), content, secret)), "$GALLOG_URL/$targetUserId/guestbook")
+        // 앱과 같다: 막혔는지 갤로그 첫 화면으로 보고, 막혔으면 갤로그 문이 닫혀 보내기가 기다린다.
+        if (reply.status == 200 && reply.text.isBlank()) try { get("$GALLOG_URL/") } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         if (reply.status == 0) GuestbookSendResult.Unknown() else judgeGuestbookWriteResponse(reply.status, reply.text)
     } catch (e: CancellationException) {
         throw e
@@ -330,7 +344,7 @@ internal class WebCleaner(
         }
         onProgress("📌 기존 가동 기록 ${existingEntries.size}개 파악")
         val (year, month) = thisMonth()
-        val newLogText = nextRunLogText(existingEntries.firstOrNull()?.memo, year, month, deletedPosts, deletedComments)
+        val newLogText = nextRunLogText(existingEntries.joinToString("\n") { it.memo }, year, month, deletedPosts, deletedComments)
         onProgress("📤 방명록 가동 기록 작성 요청 전송 중")
         if (writeGuestbook(targetUserId, newLogText) != GuestbookSendResult.Sent) {
             onProgress("⚠️ 방명록 가동 기록 작성 요청 실패")
@@ -368,7 +382,7 @@ internal class WebCleaner(
         return true
     }
 
-    /** 방명록 1~5쪽의 내 가동 기록(앱 loadCleanerRunLogEntries와 같음). 첫 쪽을 못 읽으면 null. */
+    /** 방명록 1~5쪽의 내 가동 기록(앱 loadCleanerRunLogEntries와 같음). 한 쪽이라도 못 읽으면 null. */
     private suspend fun loadRunLogEntries(targetUserId: String): List<RunLogEntry>? {
         val entries = mutableListOf<RunLogEntry>()
         for (page in 1..5) {
@@ -380,8 +394,10 @@ internal class WebCleaner(
             } catch (_: Exception) {
                 null
             }
-            if (html.isNullOrBlank()) { if (page == 1) return null else break }
+            if (html.isNullOrBlank()) return null
             if (page > 1 && GUESTBOOK_PAST_END_SCRIPT.containsMatchIn(html)) break
+            if (page > 1 && "data-headnum" !in html) return null
+            if (page == 1 && parseHtml(html).querySelector("#gb_comments, .gallog_empty, .cmt_write_box") == null) return null
             val read = parseRunLogPage(html, page, targetUserId)
             entries += read.entries
             if (!read.hasNextPage) break

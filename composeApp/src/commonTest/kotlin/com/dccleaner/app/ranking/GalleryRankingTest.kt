@@ -268,6 +268,8 @@ class GalleryRankingTest {
         assertEquals("tt" to GalleryKind.MINI, parse("https://m.dcinside.com/mini/tt"))
         assertEquals("baseball_new13" to null, parse(" baseball_new13 "))
         assertNull(parse("https://example.com/board/lists/?id=github"))
+        // 같은 ID의 미니 갤러리가 따로 있다(실제 0due). ID만 떼어 다른 갤러리를 보여 주지 않는다.
+        assertNull(parse("https://gall.dcinside.com/person/board/lists/?id=0due"))
         assertNull(parse("갤러리"))
     }
 

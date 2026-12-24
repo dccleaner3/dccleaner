@@ -123,6 +123,10 @@ class ProxyCleanerTest {
         )
         assertTrue(job.stoppedByBalance)
         assertTrue(!job.copy(status = "cancelled").stoppedByBalance)
+        val closed = job.copy(statusMessage = proxyJobMessage(PROXY_CLOSED_GALLERY_MESSAGE))
+        assertEquals(PROXY_CLOSED_GALLERY_MESSAGE, closed.closedGalleryNotice)
+        assertEquals(null, job.closedGalleryNotice)
+        assertEquals(null, closed.copy(status = "cancelled").closedGalleryNotice)
         assertTrue(!job.copy(statusMessage = "완료").stoppedByBalance)
     }
 
@@ -255,6 +259,22 @@ class ProxyCleanerTest {
         assertEquals(null, job.copy(consumedCount = null).returnedCount)
         assertEquals(false, job.isActive)
         assertEquals(true, job.copy(status = "queued").isActive)
+    }
+
+    @Test
+    fun loginFailureShowsVerificationReasonOnlyWhenServerSaysSo() {
+        val failed = ProxyJob(
+            id = "j", status = "failed", deleteType = "comment", reservedCount = 1_000L, consumedCount = 0L, deletedCount = 0,
+            skippedCount = 0, progress = 0f, galleriesDone = 0, galleriesTotal = 0, currentGallery = "",
+            speedPerHour = 0, recentSpeedPerHour = 0, etaSeconds = 0, statusMessage = PROXY_LOGIN_FAILED_MESSAGE, logTail = emptyList(),
+            cancelRequested = false, error = PROXY_LOGIN_FAILED_MESSAGE
+        )
+        assertEquals(PROXY_LOGIN_FAILED_MESSAGE, failed.shownError)
+        assertEquals(PROXY_LOGIN_VERIFICATION_MESSAGE, failed.copy(statusMessage = PROXY_LOGIN_VERIFICATION_MESSAGE).shownError)
+        // 다른 오류에는 상태 문구를 섞지 않는다.
+        assertEquals("서버 오류로 중단되었습니다.",
+            failed.copy(error = "서버 오류로 중단되었습니다.", statusMessage = PROXY_LOGIN_VERIFICATION_MESSAGE).shownError)
+        assertEquals(PROXY_LOGIN_VERIFICATION_MESSAGE, proxyJobMessage(PROXY_LOGIN_VERIFICATION_MESSAGE))
     }
 }
 

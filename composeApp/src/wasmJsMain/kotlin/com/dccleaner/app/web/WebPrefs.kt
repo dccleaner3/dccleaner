@@ -5,6 +5,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dccleaner.app.model.DeleteConditions
 import com.dccleaner.app.model.DeleteTaskStartValidator
+import com.dccleaner.app.model.GallListResult
+import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
+import com.dccleaner.app.model.RestrictedGallery
+import com.dccleaner.app.runtime.DccleanerTaskController
 import com.dccleaner.app.runtime.StopTrace
 import com.dccleaner.app.runtime.StopTraceSink
 import com.dccleaner.app.storage.DeleteConditionsCodec
@@ -15,6 +19,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.await
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.dccleaner.app.platform.currentTimeMillis
@@ -24,7 +29,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.js.Promise
 
-// 아이폰 사파리: 앱이 기기에 남기는 화면 설정(다크 모드·"끝나면 방명록에 기록 남기기"). 비밀이 아니라 이 사이트 저장소에 둔다.
+// 아이폰 사파리: 앱이 기기에 남기는 화면 설정(다크 모드·"내 방명록에 기록 남기기"). 비밀이 아니라 이 사이트 저장소에 둔다.
 // 못 읽거나 못 쓰면(개인 정보 보호 모드 등) 기본값으로 이번 실행만 쓴다.
 
 private const val DARK_KEY = "dcc-pref:dark"
@@ -175,6 +180,75 @@ internal fun editedTypeOf(targets: Set<String>): String = if (targets == setOf("
  */
 internal fun restoredOtherSelection(saved: List<String>?, listWasEmpty: Boolean, gallList: Map<String, String>): List<String>? =
     saved?.takeIf { listWasEmpty && gallList.isNotEmpty() }?.let { DeleteTaskStartValidator.initialSelection(it, gallList) }
+
+/** [refreshedSelections]의 결과. [other]가 null이면 설정 중이 아닌 종류는 전체 그대로. */
+internal class RefreshedSelections(val selected: List<String>, val other: List<String>?, val remembered: Map<String, List<String>>)
+
+/**
+ * 갤러리 목록을 [before]에서 [after]로 다시 받은 뒤의 선택. [editedType]은 다 받은 지금 설정 중인 종류이고 [selected]·[other]도 지금 값이다
+ * (받는 사이 종류를 바꿔도 글 선택을 댓글 목록으로 거르지 않게 다른 종류를 여기서 정한다). [other]가 null이면 그 종류 전체.
+ */
+internal fun refreshedSelections(
+    editedType: String, selected: List<String>, other: List<String>?, beforeEmpty: Map<String, List<String>>,
+    before: Map<String, Map<String, String>>, after: Map<String, Map<String, String>>, saved: Map<String, List<String>?>
+): RefreshedSelections {
+    val remembered = mutableMapOf<String, List<String>>()
+    fun refreshed(type: String, selection: List<String>) = DeleteTaskStartValidator.refreshSelection(
+        selection, beforeEmpty[type], before.getValue(type).isEmpty(), after.getValue(type), saved.getValue(type), previous = before.getValue(type).keys
+    ).also { it.remembered?.let { r -> remembered[type] = r } }.selection
+    val otherType = if (editedType == "posting") "comment" else "posting"
+    return RefreshedSelections(
+        refreshed(editedType, selected),
+        if (other != null) refreshed(otherType, other)
+            else restoredOtherSelection(saved.getValue(otherType), before.getValue(otherType).isEmpty(), after.getValue(otherType)),
+        remembered
+    )
+}
+
+/**
+ * 글·댓글 갤러리 목록을 둘 다 다시 읽어 함께 돌려준다(못 받은 종류는 [before] 그대로, 로그인이 풀렸으면 null).
+ * 하나씩 화면에 넣으면 그 사이 끊겼다 다시 시작할 때 받은 종류를 "처음"으로 보지 않아 저장한 선택을 되살리지 못한다.
+ */
+internal suspend fun readGalleryLists(before: Map<String, Map<String, String>>, read: suspend (String) -> GallListResult): Map<String, Map<String, String>>? {
+    val after = before.toMutableMap()
+    for (type in listOf("posting", "comment")) {
+        // 로그인 직후 목록을 잠깐 못 받으면(500 등) 빈 목록으로 두지 않고 한 번 더 받는다(앱 로그인과 같음).
+        val result = read(type).let { if (it is GallListResult.Blocked && before.getValue(type).isEmpty()) { delay(2_000); read(type) } else it }
+        when (result) {
+            GallListResult.SessionExpired -> return null
+            is GallListResult.Success -> after[type] = result.galleries
+            GallListResult.Blocked -> Unit
+        }
+    }
+    return after
+}
+
+/** 삭제 제한 말머리 질문의 답. 멈춘 뒤의 "삭제"는 다른 탭 확인을 기다렸다가 저장분 작업을 시작하고, 그동안 다시 누른 "삭제"는 무시한다. */
+internal class RestrictedAnswer(private val controller: DccleanerTaskController) {
+    private var waiting = false
+
+    fun press(scope: CoroutineScope, gallery: String, delete: Boolean, blocked: suspend () -> Boolean, start: (List<RestrictedGallery>) -> Unit) {
+        fun targets() = controller.restrictedPending.value.filter { gallery == RESTRICTED_ALL_GALLERIES || it.key == gallery }
+        if (!delete || controller.isDeleting.value || targets().isEmpty()) {
+            controller.answerRestricted(gallery, delete)
+            return
+        }
+        if (waiting) return
+        waiting = true
+        scope.launch {
+            try {
+                // 다른 탭이 지우는 중이거나 그사이 이 탭에서 삭제가 시작됐으면 답하지 않고 질문을 남긴다(나중에 다시 답할 수 있게).
+                if (blocked() || controller.isDeleting.value) return@launch
+                // 기다리는 동안 "건너뛰기"로 답한 갤러리는 질문에서 빠져 여기 없다.
+                val targets = targets()
+                // 다른 계정의 질문이었으면 버려지고 false: 저장분 작업을 시작하지 않는다.
+                if (targets.isNotEmpty() && controller.answerRestricted(gallery, true)) start(targets)
+            } finally {
+                waiting = false
+            }
+        }
+    }
+}
 
 /** 실패만 담고 취소는 다시 던진다(runCatching은 취소까지 실패로 삼켜 코루틴이 멈추지 않는다). */
 internal suspend inline fun <T> catchingFailure(block: () -> T): Result<T> =

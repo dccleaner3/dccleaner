@@ -61,13 +61,14 @@ object ProxyJobWatcher {
      * 감시하던 작업이 끝났으면 결과 알림(초고속 삭제 화면을 보고 있지 않을 때만)과 남은 말머리 질문 알림을 보내고 감시를 멈춘다.
      * 지켜보지 않는 작업이면 무시한다.
      */
-    fun finished(context: Context, job: ProxyJob, notify: Boolean) {
+    fun finished(context: Context, job: ProxyJob, notify: Boolean, askRestricted: Boolean = !job.stoppedByBalance) {
         if (!prefs(context).contains(WATCH + job.id)) return
         if (notify) {
             if (!ScreenInView.showing(NoticeScreen.FAST_DELETE)) {
                 DcCleanerNotifier(context).showProxyFinishedNotification(job.id, proxyJobFinishedTitle(job), proxyJobFinishedBody(job))
             }
-            notifyRestricted(context, job)
+            // 남은 개수를 다 써 끝났으면 앱도 충전한 뒤에야 묻는다.
+            if (askRestricted) notifyRestricted(context, job)
         }
         forget(context, job.id)
     }
@@ -160,7 +161,8 @@ class ProxyJobCheckService : JobService() {
                                 job == null -> Unit
                                 // 그 계정에 새 작업이 생겼다(화면이 새 작업을 따로 건다).
                                 job.id != jobId -> ProxyJobWatcher.forget(applicationContext, jobId)
-                                !job.isActive && !job.needsSettlement -> ProxyJobWatcher.finished(applicationContext, job, notify = true)
+                                !job.isActive && !job.needsSettlement -> ProxyJobWatcher.finished(applicationContext, job, notify = true,
+                                    askRestricted = job.restrictedPending.isNotEmpty() && backend.balance() >= 1L)
                                 else -> ProxyJobWatcher.notifyRestricted(applicationContext, job)
                             }
                         } catch (e: CancellationException) {

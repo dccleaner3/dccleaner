@@ -28,7 +28,6 @@ import com.dccleaner.app.service.DcCleanerNotifier
 import com.dccleaner.app.storage.getSavedDarkTheme
 import com.dccleaner.app.storage.saveDarkTheme
 import com.dccleaner.app.ranking.EXTRA_OPEN_GALLERY_RANKING
-import com.dccleaner.app.recap.EXTRA_OPEN_MY_RECAP
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -56,8 +55,6 @@ class MainActivity : ComponentActivity() {
     /** 갤창랭킹 알림으로 들어왔으면 갤창랭킹 화면을 연다. */
     private var openGalleryRanking by mutableStateOf(false)
     private var openUserPosts by mutableStateOf(false)
-    /** 내 디시 리캡 알림으로 들어왔으면 리캡 화면을 연다. */
-    private var openMyRecap by mutableStateOf(false)
     private var resumeLatest by mutableStateOf(false)
     
     /** 앱 화면이 다크인지(앱 설정 값). 화면이 정하기 전엔 null이라 폰 설정을 따른다. */
@@ -100,7 +97,6 @@ class MainActivity : ComponentActivity() {
             openGuestbook = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_GUESTBOOK, false)
             openFastResult = intent.getStringExtra(DcCleanerNotifier.EXTRA_OPEN_FAST_RESULT)
             openUserPosts = intent.getBooleanExtra(EXTRA_OPEN_USER_POSTS, false)
-            openMyRecap = intent.getBooleanExtra(EXTRA_OPEN_MY_RECAP, false)
             resumeLatest = intent.getBooleanExtra(EXTRA_SHORTCUT_RESUME_DELETE, false)
         }
         applySystemBars()
@@ -177,11 +173,6 @@ class MainActivity : ComponentActivity() {
                             openUserPosts = false
                             intent.removeExtra(EXTRA_OPEN_USER_POSTS)
                         },
-                        openMyRecap = openMyRecap,
-                        onOpenMyRecapConsumed = {
-                            openMyRecap = false
-                            intent.removeExtra(EXTRA_OPEN_MY_RECAP)
-                        },
                         onWorkStarted = ::askPermissionsOnce,
                         isDarkTheme = darkTheme,
                         onDarkThemeChange = { enabled ->
@@ -206,7 +197,6 @@ class MainActivity : ComponentActivity() {
         openGuestbook = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_GUESTBOOK, false)
         openFastResult = intent.getStringExtra(DcCleanerNotifier.EXTRA_OPEN_FAST_RESULT)
         openUserPosts = intent.getBooleanExtra(EXTRA_OPEN_USER_POSTS, false)
-        openMyRecap = intent.getBooleanExtra(EXTRA_OPEN_MY_RECAP, false)
         resumeLatest = intent.getBooleanExtra(EXTRA_SHORTCUT_RESUME_DELETE, false)
     }
 
@@ -239,20 +229,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestBatteryOptimizationExemption() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-            val packageName = packageName
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val packageName = packageName
 
-            if (!powerManager.isIgnoringBatteryOptimizations(packageName)) {
-                try {
-                    val intent = Intent().apply {
-                        action = Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(intent)
-                } catch (e: Exception) {
-                    e.printStackTrace()
+        if (!powerManager.isIgnoringBatteryOptimizations(packageName)) {
+            try {
+                val intent = Intent().apply {
+                    action = Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+                    data = Uri.parse("package:$packageName")
                 }
+                startActivity(intent)
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
         }
     }

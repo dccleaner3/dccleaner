@@ -1,6 +1,5 @@
 package com.dccleaner.app.ui.dialog
 
-import com.dccleaner.app.model.formatWon
 import kotlin.math.roundToInt
 
 /** 일반 삭제(캡챠를 바로 푸는 경우) 시간당 개수. 2Captcha도 같은 속도로 본다. */

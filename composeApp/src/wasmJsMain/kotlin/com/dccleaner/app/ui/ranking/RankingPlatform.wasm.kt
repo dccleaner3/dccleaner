@@ -11,7 +11,6 @@ import androidx.compose.ui.text.platform.Font
 import com.dccleaner.app.ranking.RankingGallery
 import com.dccleaner.app.ranking.RankingImage
 import com.dccleaner.app.ranking.clearEdgeBackground
-import com.dccleaner.app.ui.recap.webRankingFontBytes
 import com.dccleaner.app.ui.screen.KeyValueStore
 import com.dccleaner.app.userposts.mobileWriteUrl
 import com.dccleaner.app.web.webAwakeOk
@@ -34,8 +33,11 @@ internal actual fun rememberRankingScreenPlatform(): RankingPlatform = remember 
 internal actual fun rememberRankingWriteOpener(): (RankingGallery) -> Unit =
     { gallery -> runCatching { window.open(gallery.mobileWriteUrl(), "_blank") } }
 
+/** 갤창랭킹 이미지 글꼴. 화면을 띄우기 전에 받아 둔다(WebMain). */
+internal var webRankingFontBytes = ByteArray(0)
+
 private object WebRankingPlatform : RankingPlatform {
-    // 사파리는 탭을 내리거나 다른 앱에 가면 멈춘다. 화면 켜 두기를 못 잡으면 화면도 켜 두라고 한다(리캡과 같은 말).
+    // 사파리는 탭을 내리거나 다른 앱에 가면 멈춘다. 화면 켜 두기를 못 잡으면 화면도 켜 두라고 한다.
     override val keepsRunningInBackground get() = if (webAwakeOk()) "사파리를 나가거나 화면을 끄면 멈춰요"
         else "화면이 꺼지거나 사파리를 나가면 멈춰요"
 

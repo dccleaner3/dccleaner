@@ -29,6 +29,10 @@ private val DarkColorScheme = darkColorScheme(
     surfaceContainer = DarkUiColors.card,
     surfaceContainerHigh = DarkUiColors.card,
     surfaceContainerHighest = DarkUiColors.surfaceVariant,
+    // 아래 알림 띠. 안 정하면 머티리얼 기본 보랏빛이 나온다.
+    inverseSurface = LightUiColors.outline,
+    inverseOnSurface = DarkUiColors.card,
+    inversePrimary = LightUiColors.primary,
     surfaceTint = DarkUiColors.primary,
     background = DarkUiColors.background,
     surface = DarkUiColors.card,
@@ -37,8 +41,8 @@ private val DarkColorScheme = darkColorScheme(
     onPrimary = Color(0xFF0B1118),
     onSecondary = Color(0xFF0B1118),
     onTertiary = Color(0xFF0B1118),
-    onBackground = Color(0xFFE8EAED),
-    onSurface = Color(0xFFE8EAED),
+    onBackground = Color(0xFFECEEF2),
+    onSurface = Color(0xFFECEEF2),
     onSurfaceVariant = DarkUiColors.textSecondary,
     error = DarkUiColors.danger,
     onError = DarkUiColors.onDanger,
@@ -61,6 +65,9 @@ private val LightColorScheme = lightColorScheme(
     surfaceContainer = LightUiColors.card,
     surfaceContainerHigh = LightUiColors.card,
     surfaceContainerHighest = LightUiColors.surfaceVariant,
+    inverseSurface = DarkUiColors.outline,
+    inverseOnSurface = Color.White,
+    inversePrimary = DarkUiColors.primary,
     surfaceTint = LightUiColors.primary,
     background = LightUiColors.background,
     surface = LightUiColors.card,
@@ -69,8 +76,8 @@ private val LightColorScheme = lightColorScheme(
     onPrimary = Color.White,
     onSecondary = Color.White,
     onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
+    onBackground = Color(0xFF191D24),
+    onSurface = Color(0xFF191D24),
     onSurfaceVariant = LightUiColors.textSecondary,
     error = LightUiColors.danger,
     onError = LightUiColors.onDanger
@@ -89,7 +96,8 @@ fun DccleanerTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
-        shapes = Shapes(small = RoundedCornerShape(10.dp), medium = RoundedCornerShape(14.dp), large = RoundedCornerShape(18.dp)),
+        // small: 작은 버튼, medium: 큰 버튼·카드 안 상자, large: 카드. 화면은 숫자 대신 MaterialTheme.shapes를 쓴다.
+        shapes = Shapes(small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(20.dp)),
         content = content
     )
 }

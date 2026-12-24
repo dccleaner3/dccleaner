@@ -3,56 +3,59 @@ package com.dccleaner.app.ui.cleaner
 import com.dccleaner.app.model.*
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import com.dccleaner.app.ui.dialog.keepWords
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
+import com.dccleaner.app.ui.dialog.keepWords
+import com.dccleaner.app.ui.screen.SheetHeader
+import com.dccleaner.app.ui.screen.SheetTopSpacer
+import com.dccleaner.app.ui.theme.BusyIndicator
+import com.dccleaner.app.ui.theme.PrimaryButton
+import com.dccleaner.app.ui.theme.SoftButton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import com.dccleaner.app.ui.theme.BusyIndicator
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TwoCaptchaSetupDialog(
     uiColors: UiColors,
@@ -68,204 +71,137 @@ fun TwoCaptchaSetupDialog(
     onOpenAutoCaptchaGuide: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = uiColors.background) {
-            Column {
-                // 다른 전체 화면(진행·캡챠)처럼 제목 왼쪽, 닫기 X 오른쪽.
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("2Captcha 설정", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "닫기") }
-                }
-                HorizontalDivider(color = uiColors.outline)
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    // 키를 넣은 뒤엔 키 확인이 주 버튼이라 키 얻기는 테두리 버튼으로 낮춘다.
-                    val getKeyModifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                    if (twocaptchaKey.isBlank()) Button(onClick = onOpenAutoCaptchaGuide, modifier = getKeyModifier, shape = RoundedCornerShape(12.dp)) {
-                        Text("2Captcha 키 얻기")
-                    } else OutlinedButton(onClick = onOpenAutoCaptchaGuide, modifier = getKeyModifier, shape = RoundedCornerShape(12.dp)) {
-                        Text("2Captcha 키 얻기", color = MaterialTheme.colorScheme.onSurface)
+    // 연결 문제 등으로 마지막 확인을 못 했다. 스낵바는 시트에 가려지므로 시트 안에서 알린다.
+    var checkFailed by remember { mutableStateOf(false) }
+    val check = {
+        coroutine.launch {
+            checkFailed = false
+            onIsCheckingTwocaptchaChange(true)
+            // 예전에 공백째 저장된 키도 고쳐 저장한다.
+            val key = twocaptchaKey.trim()
+            if (key != twocaptchaKey) onTwocaptchaKeyChange(key)
+            val success = onValidateTwocaptchaKey(key)
+            onTwocaptchaValidChange(success)
+            checkFailed = success == null
+            onIsCheckingTwocaptchaChange(false)
+
+            // 확인하지 못했으면(null) 틀린 키로 표시하지 않고 시트 안에서만 알린다.
+            when (success) {
+                true -> snackbarHostState.showSnackbar("2Captcha가 연결됐어요")
+                false -> snackbarHostState.showSnackbar("키가 맞지 않아요")
+                null -> {}
+            }
+        }
+        Unit
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden }),
+        sheetGesturesEnabled = false, dragHandle = SheetTopSpacer, containerColor = uiColors.background
+    ) {
+        TwoCaptchaSetupContent(
+            uiColors, twocaptchaKey, isTwocaptchaValid, isCheckingTwocaptcha, checkFailed,
+            onKeyChange = {
+                // 붙여 넣을 때 딸려 온 앞뒤 공백·줄바꿈은 키가 아니다.
+                onTwocaptchaKeyChange(it.trim())
+                onTwocaptchaValidChange(null)
+                checkFailed = false
+            },
+            onCheck = check, onOpenGuide = onOpenAutoCaptchaGuide, onDismiss = onDismiss
+        )
+    }
+}
+
+/** 2Captcha 설정 시트 안쪽. 키 하나만 받으므로 조건 시트처럼 내용만큼만 올라온다. */
+@Composable
+internal fun TwoCaptchaSetupContent(
+    uiColors: UiColors,
+    key: String,
+    valid: Boolean?,
+    checking: Boolean,
+    checkFailed: Boolean,
+    onKeyChange: (String) -> Unit,
+    onCheck: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onDismiss: () -> Unit,
+    /** 키보드가 떠 있는지. */
+    typing: Boolean = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+) {
+    val failed = checkFailed && valid == null
+    Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding()) {
+        Box(Modifier.padding(horizontal = 20.dp)) { SheetHeader("2Captcha 설정", subtitle = null, onClose = onDismiss) }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp)) {
+            // 지금 상태 한 줄. 결과가 바뀌면 화면 읽기도 다시 읽는다.
+            val (text, icon, color) = when {
+                checking -> Triple("API 키 확인 중…", null, Color.Unspecified)
+                valid == true -> Triple("연결됨 · 캡챠를 자동으로 풀어요", Icons.Filled.CheckCircle, uiColors.success)
+                valid == false -> Triple("키가 맞지 않아요. 다시 확인해 주세요", Icons.Rounded.ErrorOutline, uiColors.danger)
+                failed -> Triple("연결이 안 돼 확인하지 못했어요", Icons.Rounded.ErrorOutline, uiColors.warningText)
+                key.isNotBlank() -> Triple("API 키를 확인해 주세요", null, Color.Unspecified)
+                else -> Triple("2Captcha 충전 후 API 키를 넣으면 캡챠를 자동으로 풀어요", null, Color.Unspecified)
+            }
+            val status: @Composable () -> Unit = {
+                Row(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+                    if (icon != null) {
+                        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.padding(top = 2.dp).size(20.dp))
+                        Spacer(Modifier.width(8.dp))
                     }
-                    CaptchaKeyCard(uiColors, twocaptchaKey, onTwocaptchaKeyChange, isTwocaptchaValid,
-                        onTwocaptchaValidChange, isCheckingTwocaptcha, onIsCheckingTwocaptchaChange,
-                        coroutine, snackbarHostState, onValidateTwocaptchaKey)
+                    Text(text.keepWords(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        color = if (valid == true) Color.Unspecified else color)
                 }
             }
+            // 오류는 칸 바로 아래에 둔다. 낮은 창에서 확인 버튼까지 내려도 같이 보인다.
+            val error = !checking && (valid == false || failed)
+            if (!error) {
+                status()
+                Spacer(Modifier.height(16.dp))
+            }
+            TextField(
+                value = key,
+                onValueChange = onKeyChange,
+                label = { Text("2Captcha API 키") },
+                placeholder = { Text("API 키를 붙여 넣어 주세요") },
+                isError = valid == false && !checking,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small,
+                colors = filledFieldColors(uiColors, uiColors.card),
+                singleLine = true,
+                enabled = !checking
+            )
+            if (error) {
+                Spacer(Modifier.height(8.dp))
+                status()
+            }
+            // 키를 넣은 뒤엔 키 확인이 주 버튼이라 키 얻기는 칸 아래로 낮춘다. 키보드가 뜨면 확인 버튼이 가리지 않게 그 아래로 내린다.
+            val getKey: @Composable () -> Unit = { if (key.isNotBlank()) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SoftButton("2Captcha 키 얻기", onOpenGuide, compact = true)
+                if (valid == true && !checking) SoftButton("다시 확인", onCheck, compact = true)
+            } }
+            if (!typing) getKey()
+            Spacer(Modifier.height(if (typing) 12.dp else 24.dp))
+            when {
+                key.isBlank() -> PrimaryButton("2Captcha 키 얻기", onOpenGuide, Modifier.fillMaxWidth())
+                // 연결되면 할 일이 끝났으니 닫는다.
+                valid == true && !checking -> PrimaryButton("완료", onDismiss, Modifier.fillMaxWidth())
+                else -> BusyPrimaryButton(
+                    when { checking -> "확인 중…"; valid == false || failed -> "다시 확인"; else -> "키 확인" }, busy = checking, onClick = onCheck
+                )
+            }
+            if (typing) getKey()
         }
     }
 }
 
+/** 누른 뒤 기다리는 동안 도는 표시를 보이는 주 버튼. 기다리는 동안은 색을 그대로 두고 누르기만 막는다. */
 @Composable
-fun CaptchaKeyCard(
-    uiColors: UiColors,
-    twocaptchaKey: String,
-    onTwocaptchaKeyChange: (String) -> Unit,
-    isTwocaptchaValid: Boolean?,
-    onTwocaptchaValidChange: (Boolean?) -> Unit,
-    isCheckingTwocaptcha: Boolean,
-    onIsCheckingTwocaptchaChange: (Boolean) -> Unit,
-    coroutine: CoroutineScope,
-    snackbarHostState: SnackbarHostState,
-    onValidateTwocaptchaKey: suspend (String) -> Boolean?
-) {
-    val primaryColor = uiColors.primary
-    val cardColor = uiColors.card
-    // 연결 문제 등으로 마지막 확인을 못 했다. 이 카드는 전체 화면 창 안에 있어 스낵바가 가려지므로 칸 아래에 알린다.
-    var checkFailed by remember { mutableStateOf(false) }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = cardColor),
-
-        shape = RoundedCornerShape(16.dp)
+internal fun BusyPrimaryButton(text: String, busy: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    if (!busy) PrimaryButton(text, onClick, Modifier.fillMaxWidth(), enabled = enabled)
+    else Button(
+        onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = MaterialTheme.shapes.medium,
+        colors = ButtonDefaults.buttonColors(disabledContainerColor = MaterialTheme.colorScheme.primary, disabledContentColor = MaterialTheme.colorScheme.onPrimary)
     ) {
-        Column(
-            modifier = Modifier.padding(20.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        Icons.Default.Key,
-                        contentDescription = null,
-                        tint = primaryColor,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "2Captcha 연동",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    isTwocaptchaValid?.let { isValid ->
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            if (isValid) Icons.Default.CheckCircle else Icons.Default.Warning,
-                            contentDescription = null,
-                            tint = if (isValid) uiColors.success else uiColors.danger,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-            Text(
-                when { isTwocaptchaValid == true -> "연결됨 · 캡챠를 자동으로 풀어요"; twocaptchaKey.isNotBlank() -> "API 키를 확인해 주세요"; else -> "2Captcha 충전 후 API 키를 넣으면 캡챠를 자동으로 풀어요" },
-                style = MaterialTheme.typography.bodySmall,
-                color = uiColors.textSecondary
-            )
-
-            Spacer(Modifier.height(16.dp))
-
-            OutlinedTextField(
-                value = twocaptchaKey,
-                onValueChange = {
-                    // 붙여 넣을 때 딸려 온 앞뒤 공백·줄바꿈은 키가 아니다.
-                    onTwocaptchaKeyChange(it.trim())
-                    onTwocaptchaValidChange(null)
-                    checkFailed = false
-                },
-                label = { Text("2Captcha API 키") },
-                placeholder = { Text("API 키를 붙여 넣어 주세요") },
-                isError = isTwocaptchaValid == false,
-                supportingText = if (isTwocaptchaValid == false) {
-                    { Text("키가 맞지 않아요. 다시 확인해 주세요") }
-                } else if (checkFailed && isTwocaptchaValid == null) {
-                    { Text("연결이 안 돼 확인하지 못했어요".keepWords()) }
-                } else null,
-                leadingIcon = {
-                    Icon(Icons.Default.Key, contentDescription = null)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = dccleanerOutlinedTextFieldColors(uiColors),
-                singleLine = true,
-                enabled = !isCheckingTwocaptcha
-            )
-
-            Spacer(Modifier.height(16.dp))
-
-            Button(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                onClick = {
-                    if (twocaptchaKey.isNotBlank()) {
-                        coroutine.launch {
-                            checkFailed = false
-                            onIsCheckingTwocaptchaChange(true)
-                            // 예전에 공백째 저장된 키도 고쳐 저장한다.
-                            val key = twocaptchaKey.trim()
-                            if (key != twocaptchaKey) onTwocaptchaKeyChange(key)
-                            val success = onValidateTwocaptchaKey(key)
-                            onTwocaptchaValidChange(success)
-                            checkFailed = success == null
-                            onIsCheckingTwocaptchaChange(false)
-
-                            // 확인하지 못했으면(null) 틀린 키로 표시하지 않고 칸 아래에만 알린다.
-                            when (success) {
-                                true -> snackbarHostState.showSnackbar("2Captcha가 연결됐어요")
-                                false -> snackbarHostState.showSnackbar("키가 맞지 않아요")
-                                null -> {}
-                            }
-                        }
-                    }
-                },
-                enabled = twocaptchaKey.isNotBlank() && !isCheckingTwocaptcha,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = primaryColor
-                )
-            ) {
-                if (isCheckingTwocaptcha) {
-                    BusyIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("확인 중…")
-                } else {
-                    when (isTwocaptchaValid) {
-                        true -> {
-                            Icon(
-                                Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("연결됨")
-                        }
-
-                        false -> {
-                            Icon(
-                                Icons.Default.Warning,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("다시 확인")
-                        }
-
-                        null -> {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("키 확인")
-                        }
-                    }
-                }
-            }
-
-        }
+        BusyIndicator(Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     }
 }

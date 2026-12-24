@@ -18,16 +18,27 @@ import java.util.Base64
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.ui.dialog.keepWords
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import com.dccleaner.app.ui.theme.IconChip
+import com.dccleaner.app.ui.theme.DialogButtons
+import com.dccleaner.app.ui.theme.tabularNums
 
 /**
  * 디시 앱 "전체 설정 백업" 파일(`dcbackup_all_*.txt`, base64로 감싼 JSON)에서 댓글 자동 정리로 옮길 차단 목록.
@@ -102,47 +113,53 @@ internal const val EMPTY_BACKUP_TEXT = "디시 앱의 전체 갤러리 차단 �
 @Composable
 internal fun DcAppBackupDialog(backup: DcAppBackup?, uiColors: UiColors, onImport: () -> Unit, onDismiss: () -> Unit) {
     if (backup == null || backup.isEmpty) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text((if (backup == null) NOT_BACKUP_TITLE else EMPTY_BACKUP_TITLE).keepWords()) },
-            text = { Text((if (backup == null) NOT_BACKUP_TEXT else EMPTY_BACKUP_TEXT).keepWords(), style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = { TextButton(onClick = onDismiss) { Text("확인") } }
-        )
+        BackupAlert(if (backup == null) NOT_BACKUP_TITLE else EMPTY_BACKUP_TITLE, uiColors, "확인", onDismiss, null, onDismiss) {
+            Text((if (backup == null) NOT_BACKUP_TEXT else EMPTY_BACKUP_TEXT).keepWords(), style = MaterialTheme.typography.bodyMedium)
+        }
         return
     }
+    BackupAlert("디시 앱 차단 목록 넣기", uiColors, "넣기", onImport, "취소", onDismiss) { DcAppBackupBody(backup, uiColors) }
+}
+
+/** 이 파일의 창들이 같이 쓰는 틀. 본문은 큰 글씨에서 버튼을 밀어내지 않게 스크롤한다. */
+@Composable
+private fun BackupAlert(title: String, uiColors: UiColors, confirm: String, onConfirm: () -> Unit, dismiss: String?, onDismiss: () -> Unit,
+                        content: @Composable () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("디시 앱 차단 목록 넣기".keepWords()) },
-        text = { DcAppBackupBody(backup, uiColors) },
-        confirmButton = { TextButton(onClick = onImport) { Text("넣기") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } }
+        containerColor = uiColors.card,
+        title = { Text(title.keepWords(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { content() } },
+        confirmButton = { DialogButtons(confirm, onConfirm, dismiss, onDismiss) }
     )
 }
 
-/** 넣기 창의 본문(화면 점검 캡처에서도 쓴다). */
+/** 넣기 창의 본문(화면 점검 캡처에서도 쓴다). 개수가 이 창의 핵심이라 크게 보인다. */
 @Composable
 internal fun DcAppBackupBody(backup: DcAppBackup, uiColors: UiColors) {
-    val body = MaterialTheme.typography.bodyMedium
     val small = MaterialTheme.typography.bodySmall
-    // 개수가 이 창의 핵심이라 아래 안내(회색)와 달리 본문색으로.
-    val strong = MaterialTheme.colorScheme.onSurface
     val people = backup.ids.size + backup.ips.size + backup.nicks.size
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (backup.words.isNotEmpty()) Text("단어 ${backup.words.size}개", style = body, color = strong)
-            if (people > 0) {
-                Text("사람 ${people}명", style = body, color = strong)
-                Text(listOfNotNull(
-                    "식별코드 ${backup.ids.size}".takeIf { backup.ids.isNotEmpty() },
-                    "IP ${backup.ips.size}".takeIf { backup.ips.isNotEmpty() },
-                    "닉네임 ${backup.nicks.size}".takeIf { backup.nicks.isNotEmpty() }).joinToString(" · "),
-                    style = small, color = uiColors.textSecondary)
+        listOf(backup.words.size to "개", people to "명", backup.dccons.size to "개").forEachIndexed { i, (count, unit) ->
+            if (count == 0) return@forEachIndexed
+            val (name, icon) = BLOCK_KINDS[i]
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconChip(icon, size = 36.dp)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                    if (i == 1) Text(listOfNotNull(
+                        "식별코드 ${backup.ids.size}".takeIf { backup.ids.isNotEmpty() },
+                        "IP ${backup.ips.size}".takeIf { backup.ips.isNotEmpty() },
+                        "닉네임 ${backup.nicks.size}".takeIf { backup.nicks.isNotEmpty() }).joinToString(" · ").keepWords(),
+                        style = small, color = uiColors.textSecondary)
+                }
+                Text("$count$unit", style = MaterialTheme.typography.titleLarge.tabularNums, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface)
             }
-            if (backup.dccons.isNotEmpty()) Text("디시콘 ${backup.dccons.size}개", style = body, color = strong)
         }
         if (backup.skipped > 0) Text("알아볼 수 없는 항목 ${backup.skipped}개는 뺐어요".keepWords(), style = small, color = uiColors.textSecondary)
         Text("전체 갤러리 차단만 가져와 지금 목록에 더해요. 넣는 즉시 맞는 댓글을 지우기 시작하고, 지운 댓글은 되돌릴 수 없어요.".keepWords(),
-            style = small, color = uiColors.warningText)
+            style = MaterialTheme.typography.bodyMedium, color = uiColors.warningText)
     }
 }
 
@@ -169,13 +186,7 @@ internal fun readBackupText(size: Long, open: () -> java.io.InputStream): String
 /** 가져오기 버튼을 누르면 먼저 뜨는 안내: 백업 파일 만드는 법·찾는 법(사용자 2026-11-22). PC는 폰에서 옮기는 단계가 더 있다. */
 @Composable
 internal fun DcAppBackupGuideDialog(onPc: Boolean, uiColors: UiColors, onPick: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("디시 앱 차단 목록 가져오기".keepWords()) },
-        text = { DcAppBackupGuideBody(onPc, uiColors) },
-        confirmButton = { TextButton(onClick = onPick) { Text("파일 고르기") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } }
-    )
+    BackupAlert("디시 앱 차단 목록 가져오기", uiColors, "파일 고르기", onPick, "취소", onDismiss) { DcAppBackupGuideBody(onPc, uiColors) }
 }
 
 /** 안내 창 본문(화면 점검 캡처에서도 쓴다). */
@@ -189,14 +200,14 @@ internal fun DcAppBackupGuideBody(onPc: Boolean, uiColors: UiColors) {
         "그 파일을 PC로 옮기기(카톡 ‘나에게\u00A0보내기’ 등)".takeIf { onPc },
         "‘dcbackup_all’로 시작하는 파일 고르기"
     )
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (LocalDensity.current.fontScale >= BIG_FONT_SCALE) 8.dp else 12.dp)) {
         Text("먼저 디시 앱에서 백업 파일을 만들어 주세요.".keepWords(), style = body)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            steps.forEachIndexed { i, step ->
-                Row {
-                    Text("${i + 1}.", style = body, color = strong, modifier = Modifier.width(20.dp))
-                    Text(step.keepWords(), style = body, color = strong)
+        steps.forEachIndexed { i, step ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(28.dp).background(uiColors.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
+                    Text("${i + 1}", style = MaterialTheme.typography.labelLarge.tabularNums, fontWeight = FontWeight.Bold, color = strong)
                 }
+                Text(step.keepWords(), style = body, color = strong, modifier = Modifier.padding(start = 12.dp))
             }
         }
         if (!onPc) Text("파일 고르기 창에서 ‘dcbackup’으로 검색하면 바로 찾을 수 있어요.".keepWords(),

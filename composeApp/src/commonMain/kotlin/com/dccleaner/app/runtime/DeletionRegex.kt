@@ -6,6 +6,12 @@ package com.dccleaner.app.runtime
  */
 expect fun deletionRegexProblemCode(text: String): String?
 
+/** 줄바꿈·줄 구분 글자(워드·웹에서 복사한 여러 줄에 섞임). 갤로그 글자를 읽을 때 빈칸이 되거나 거의 안 나와 식에 들면 사실상 안 맞는다. */
+fun String.hasRegexLineBreak(): Boolean = any { it in "\n\r\u000B\u000C\u0085\u2028\u2029" }
+
+/** 탭·줄 바꿈 없는 빈칸·폭 없는 빈칸·소프트 하이픈. 갤로그 글자를 읽을 때 보통 빈칸으로 바뀌거나 빠져서 식에 들면 아무 데도 안 맞는다. */
+fun String.hasRegexInvisibleChar(): Boolean = any { it in "\t\u00A0\u200B\u00AD\uFEFF" }
+
 /** 정규식 조건 길이 한도. 초고속 삭제 서버와 같은 값이라 일반 삭제도 같이 묶는다. */
 const val MAX_DELETION_REGEX_LENGTH = 200
 
@@ -35,6 +41,9 @@ fun String.validateDeletionRegex(enabled: Boolean, label: String) {
     // 갤로그 글자는 앞뒤 공백이 없어서 `공지 `는 "…공지"로 끝나는 글에 안 맞는다("맞지 않는 것만"이면 남길 글을 지운다).
     // 자동완성이 붙인 빈칸이 흔하다. 예전에 저장한 식도 고칠 때까지 막는다(일부러 쓴 빈칸은 [ ]로 쓸 수 있다).
     if (this != trim()) throw IllegalArgumentException("$label 정규식 앞뒤에 빈칸이나 줄바꿈이 있어요. 지워 주세요(빈칸을 찾으려면 [ ]로 써요).")
+    // 한 줄 칸에 여러 줄을 붙여 넣으면 첫 줄만 보이고, 줄바꿈이 든 식은 어떤 제목·댓글에도 안 맞아 "맞지 않는 것만"이면 전부 지운다.
+    if (hasRegexLineBreak()) throw IllegalArgumentException("$label 정규식에 줄바꿈이 있어요. 한 줄로 써 주세요(여러 개는 광고|홍보처럼 |로 이어요).")
+    if (hasRegexInvisibleChar()) throw IllegalArgumentException("$label 정규식에 탭이나 눈에 안 보이는 글자가 있어요. 지우고 다시 써 주세요(빈칸이 필요하면 보통 빈칸으로).")
     when (deletionRegexProblemCode(this)) {
         null -> Unit
         "too_large" -> throw IllegalArgumentException("$label 정규식의 반복이 너무 많아요. 더 짧게 바꿔 주세요.")

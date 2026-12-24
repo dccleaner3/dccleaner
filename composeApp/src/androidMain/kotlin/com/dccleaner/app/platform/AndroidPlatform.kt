@@ -8,8 +8,7 @@ import java.util.UUID
 
 actual val currentPlatform: RuntimePlatform = RuntimePlatform(
     family = PlatformFamily.Android,
-    name = "Android ${android.os.Build.VERSION.RELEASE}",
-    appDataDescription = "Android app-private storage and encrypted SharedPreferences"
+    name = "Android ${android.os.Build.VERSION.RELEASE}"
 )
 
 actual fun generateDeleteTaskId(): String = UUID.randomUUID().toString()

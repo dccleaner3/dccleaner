@@ -37,4 +37,40 @@ class GallogGateCleanerTest {
         assertEquals(3, times.size, "갤로그 요청 수: ${dc.requests}")
         times.sorted().zipWithNext().forEach { (a, b) -> assertTrue(b - a >= 95, "갤로그 요청 간격: ${b - a}ms") }
     }
+
+    /** 방명록 보내기는 앞 답이 오면 바로 다음 사람에게 간다. 막힌 적 있는 기기에서만 간격을 둔다. 그 뒤 다른 갤로그 읽기는 간격을 지킨다. */
+    @Test
+    fun guestbookWritesAreNotSpacedUnlessTheDeviceWasBlocked() = runBlocking {
+        val times = CopyOnWriteArrayList<Long>()
+        val dc = FakeDc { request ->
+            times += System.nanoTime() / 1_000_000
+            FakeDc.ok(if (request.method == "POST") """{"result":"success"}""" else "<html></html>")
+        }
+        val cleaner = Cleaner()
+        FakeDc.attach(cleaner, dc, "tester")
+        val saved = java.io.File.createTempFile("gallog", ".txt")
+        GallogWork.gapMillis = 700
+        GallogWork.startGapMillis = 700
+        GallogWork.guestbookGapMillis = 700
+        try {
+            repeat(3) { assertEquals(GuestbookSendResult.Sent, cleaner.writeGuestbook("you$it", "안녕")) }
+            runCatching { cleaner.getGallList("posting") }
+            val gaps = times.zipWithNext { a, b -> b - a }
+            assertTrue(gaps[0] < 600 && gaps[1] < 600, "$gaps")
+            assertTrue(gaps[2] >= 650, "$gaps")
+            times.clear()
+            saved.writeText("slow\n\n")
+            GallogWork.storeFile = saved
+            repeat(2) { cleaner.writeGuestbook("you$it", "안녕") }
+            assertTrue(times[1] - times[0] >= 650, "$times")
+        } finally {
+            GallogWork.storeFile = null
+            GallogWork.resetForTest()
+            GallogWork.gapMillis = 0
+            GallogWork.startGapMillis = 0
+            GallogWork.guestbookGapMillis = 0
+            saved.delete()
+            FakeDc.close(dc)
+        }
+    }
 }

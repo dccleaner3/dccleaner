@@ -18,14 +18,10 @@ import java.io.OutputStream
 import java.net.URI
 import java.net.URLDecoder
 import java.time.LocalDateTime
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
 // 갤창랭킹의 앱(JVM) 쪽: OkHttp 요청, Jsoup 풀기, PNG 쓰기, 글꼴 파일. 집계·수집 흐름은 commonMain에 있다.
-
-/** 디시 시각은 한국 시간이라 기기 시간대와 상관없이 KST로 계산한다(반고닉 글 찾기 화면이 쓴다). */
-internal val KST: ZoneId = ZoneId.of("Asia/Seoul")
 
 private val defaultClient = OkHttpClient.Builder()
     .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
@@ -37,10 +33,9 @@ internal fun GalleryRankingCrawler(
     client: OkHttpClient = defaultClient,
     ownPace: CommentListPace? = null,
     listGiveUpMillis: Long = 3 * 60_000L,
-    listBlockGiveUpMillis: Long = 12 * 60_000L,
-    listBlockRetryMillis: Long = CommentListPace.BLOCK_PAUSE_MILLIS,
+    ownPages: CommentListPace? = null,
     commentOutageGiveUpMillis: Long = GalleryRankingCrawler.MAX_BLOCK_MILLIS
-) = GalleryRankingCrawler(OkHttpRankingHttp(client), ownPace, listGiveUpMillis, listBlockGiveUpMillis, listBlockRetryMillis,
+) = GalleryRankingCrawler(OkHttpRankingHttp(client), ownPace, listGiveUpMillis, ownPages,
     commentOutageGiveUpMillis)
 
 internal class OkHttpRankingHttp(private val client: OkHttpClient) : RankingHttp {
@@ -139,7 +134,8 @@ internal actual object RankingHtml {
         return Triple(host, uri.path.orEmpty(), uri.rawQuery)
     }
 
-    actual fun decodeQueryValue(text: String): String = URLDecoder.decode(text, Charsets.UTF_8)
+    // 문자열 판: Charset을 받는 판은 안드로이드 13부터라 8~12에서 앱이 꺼진다.
+    actual fun decodeQueryValue(text: String): String = URLDecoder.decode(text, "UTF-8")
 }
 
 /**

@@ -108,15 +108,7 @@ class GalleryRankingTextTest {
     }
 
     @Test
-    fun recapEtaWaitsForStableProgressAndRestartsPerKey() {
-        var now = 0L
-        val clock = EtaClock { now }
-        // 오늘이 낀 기간: 첫 장부터 50%에서 시작한다. 그 앞선 만큼은 속도로 치지 않는다.
-        assertEquals(null, clock.estimate("posts", 0.5f))
-        now = 10_000_000_000L
-        assertEquals(40L, clock.estimate("posts", 0.6f)) // 10초에 10% → 40% 남음 40초
-        now = 20_000_000_000L
-        assertEquals(null, clock.estimate("comments", 0.5f)) // 열쇠가 바뀌면 처음부터
+    fun etaTextUsesMinutesAndHours() {
         assertEquals("곧 끝나요", formatEta(10))
         assertEquals("약 2분 남았어요", formatEta(61))
         assertEquals("약 1시간 남았어요", formatEta(3600))
@@ -165,6 +157,20 @@ class GalleryRankingTextTest {
         now = 30_000_000_000L
         assertEquals(10L, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 700, commentRequestsTotal = 1000)))
         assertEquals(0L, clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = 1000, commentRequestsTotal = 1000)))
+    }
+
+    @Test
+    fun totalEtaForgetsTheSpeedBeforeABlock() {
+        var now = 0L
+        val clock = TotalEtaClock { now }
+        fun at(seconds: Long, done: Int): Long? {
+            now = seconds * 1_000_000_000
+            return clock.estimate(CrawlProgress(CrawlProgress.Stage.COMMENTS, commentRequestsDone = done, commentRequestsTotal = 10_000))
+        }
+        at(0, 0)
+        assertEquals(175L, at(25, 1_250)) // 초당 50쪽
+        assertEquals(null, at(70, 1_251)) // 막혀 쉬었다 이어짐: 새로 잰다
+        assertEquals(340L, at(80, 1_501)) // 초당 25쪽, 남은 8,499쪽
     }
 
     @Test
@@ -253,5 +259,15 @@ class GalleryRankingTextTest {
         assertEquals(result.toText(), result.toText(perDay = true))
         assertEquals(result.toText(metricOnly = true), result.toText(perDay = true, metricOnly = true))
         assertTrue("1. 철수(chulsoo) — 글 1개 · 1분 · 댓글 0개" in result.toText())
+    }
+
+    /** 월요일의 이번 주, 1일의 이번 달·올해는 하루치라도 제목에 날짜가 없어 날짜 줄을 적는다. 평균은 하루짜리라 그대로 안 붙는다. */
+    @Test
+    fun oneDayPeriodsStillShowTheDate() {
+        fun head(period: RankingPeriod, date: LocalDate) = weekResult.copy(period = period, dates = date..date).toText(perDay = true).lines()[1]
+        assertEquals("12월 28일 · 글 11개 · 댓글 70개", head(RankingPeriod.WEEK, LocalDate(kstToday().year, 12, 28)))
+        assertEquals("1월 1일 · 글 11개 · 댓글 70개", head(RankingPeriod.MONTH, LocalDate(kstToday().year, 1, 1)))
+        assertEquals("1월 1일 · 글 11개 · 댓글 70개", head(RankingPeriod.YEAR, LocalDate(kstToday().year, 1, 1)))
+        assertEquals("글 11개 · 댓글 70개", head(RankingPeriod.DAY, LocalDate(kstToday().year, 1, 1)))
     }
 }

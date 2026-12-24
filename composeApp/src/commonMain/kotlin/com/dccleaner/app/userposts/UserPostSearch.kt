@@ -66,7 +66,8 @@ data class FoundPost(
     val recommends: Int
 )
 
-class UserPostSearchException(message: String) : Exception(message)
+/** [blocked]: 디시가 막아 기다리다 포기했다('없는 갤러리'가 아니다). */
+class UserPostSearchException(message: String, val blocked: Boolean = false) : Exception(message)
 
 /** PC 글 주소. 브라우저로 열 때 쓴다. */
 fun RankingGallery.pcPostUrl(no: Long) = "https://gall.dcinside.com/${kind.listPath}/view/?id=$id&no=$no"
@@ -134,18 +135,22 @@ internal expect fun holdAwakeWhileSearching(): AutoCloseable
 /** 결과를 둘 곳이 정해졌는지(앱은 켤 때 폴더를 정한다). */
 internal expect fun resultFilesReady(): Boolean
 
+/** 인물 갤러리 주소인지. 랭킹·글 찾기가 아직 못 읽는다. */
+internal fun isPersonGalleryAddress(input: String): Boolean = "gall.dcinside.com/person/" in input.lowercase()
+internal const val PERSON_GALLERY_MESSAGE = "인물 갤러리는 아직 지원하지 않아요"
+
 /** 갤러리 주소·ID로 읽을 수 있는 글자인지(앱 GalleryRankingCrawler.parseGalleryInput과 같은 판정). */
 internal expect fun isGalleryInput(input: String): Boolean
 
 /** 한국 시간 오늘(찾은 글 날짜 표시). */
-internal fun todayInKorea(): kotlinx.datetime.LocalDate = com.dccleaner.app.recap.RecapHost.today()
+internal expect fun todayInKorea(): kotlinx.datetime.LocalDate
 
 /** 찾을 사람 입력 다듬기(앱·사파리 같이). */
 internal object UserPostInput {
     /** 식별코드(영문·숫자·밑줄). */
     // 디시 식별코드는 소문자다(대문자로 넣으면 갤로그가 소문자 주소로 보내고 data-uid도 소문자). 휴대폰 키보드의 첫 글자 대문자를 맞춘다.
     // PC(gallog.dcinside.com/식별코드)·모바일(m.dcinside.com/gallog/식별코드) 갤로그 주소를 붙여 넣어도 식별코드만 꺼낸다.
-    fun normalizeUid(input: String): String? = com.dccleaner.app.recap.normalizeGallogUid(input)
+    fun normalizeUid(input: String): String? = com.dccleaner.app.network.normalizeGallogUid(input)
 
     /** 디시가 보여 주는 유동 IP는 앞 두 자리다. "(118.235)"나 전체 IP를 넣어도 앞 두 자리로 맞춘다. */
     fun normalizeIp(input: String): String? {

@@ -1,7 +1,8 @@
 package com.dccleaner.app.ranking
 
+import com.dccleaner.app.userposts.isPersonGalleryAddress
 import com.dccleaner.app.network.CommentListPace
-import com.dccleaner.app.recap.JvmSync
+import com.dccleaner.app.util.JvmSync
 import com.dccleaner.app.runtime.deleteEngineDispatcher
 import androidx.collection.MutableIntList
 import androidx.collection.MutableLongList
@@ -209,20 +210,23 @@ internal fun crawlNanos(): Long = CRAWL_CLOCK.elapsedNow().inWholeNanoseconds
  * 갤러리 목록(PC, 100개씩)과 댓글 API로 기간 안의 글·댓글을 모은다. 로그인은 필요 없다.
  * 오래전 기간이면 기간 끝이 있는 페이지를 먼저 찾아 그 사이 글을 건너뛴다.
  * 디시가 막지 않도록 동시 요청은 합쳐 [REQUEST_LIMIT]개까지다: 목록을 읽는 동안 목록 3장 + 댓글 47개, 다 읽으면 댓글 50개.
- * 댓글 요청은 거기에 더해 앱 전체 속도 [CommentListPace]를 지킨다.
+ * 댓글·글 목록 요청은 거기에 더해 앱 전체 속도 [CommentListPace]를 지킨다.
  */
 internal class GalleryRankingCrawler(
     private val http: RankingHttp,
     private val ownPace: CommentListPace? = null,
-    /** 글 목록 한 쪽을 계속 못 받을 때 랭킹 전체를 그만두기까지 기다리는 시간. 디시가 막았으면(200·빈 본문) [listBlockGiveUpMillis]. */
+    /** 글 목록 한 쪽을 계속 못 받을 때 랭킹 전체를 그만두기까지 기다리는 시간. 디시가 막았으면(200·빈 본문) [pages]가 따로 기다린다. */
     private val listGiveUpMillis: Long = 3 * 60_000L,
-    private val listBlockGiveUpMillis: Long = 12 * 60_000L,
-    /** 막혔을 때 다시 받기까지 쉬는 시간: 막힌 동안 자주 보내면 막힘이 길어진다. */
-    private val listBlockRetryMillis: Long = CommentListPace.BLOCK_PAUSE_MILLIS,
+    private val ownPages: CommentListPace? = null,
     /** 댓글 한 쪽이 통신 실패·서버 오류로 이만큼 계속 못 받으면 그 쪽만 빼고 간다. */
-    private val commentOutageGiveUpMillis: Long = MAX_BLOCK_MILLIS
+    private val commentOutageGiveUpMillis: Long = MAX_BLOCK_MILLIS,
+    /** 서버가 재 둔 댓글 목록 속도. 없으면 null. */
+    private val fetchPace: suspend () -> Int? = { null }
 ) {
     private val pace get() = ownPace ?: CommentListPace.shared
+    private val pages get() = ownPages ?: CommentListPace.boardPages
+
+    suspend fun updatePace() { fetchPace()?.let { pace.limitTo(it) } }
 
     suspend fun resolve(input: String): RankingGallery = withContext(deleteEngineDispatcher) {
         val (id, kind) = parseGalleryInput(input)
@@ -242,10 +246,12 @@ internal class GalleryRankingCrawler(
 
     /** 갤러리마다 정한 기본 닉(유동 기본값)도 '아무나'로 보고 순위에서 뺀다. */
     suspend fun defaultNick(gallery: RankingGallery): String? = withContext(deleteEngineDispatcher) {
-        runCatching {
-            get("https://gall.dcinside.com/${gallery.kind.listPath}/write/?id=${gallery.id}")
-                ?.let { RankingHtml.defaultNick(it) ?: galleryInfoNick(it, gallery.id) }
-        }.getOrNull()
+        // 디시가 답하지 않아 못 받았으면 멈춘다([get]이 던진다). 모른 채 가면 기본 닉 유동이 한 사람처럼 순위에 섞인다.
+        // 그 밖의 까닭(아이폰에서 모바일 화면으로 돌려보냄 등)이면 기본 닉 없이 간다.
+        val html = try { get("https://gall.dcinside.com/${gallery.kind.listPath}/write/?id=${gallery.id}") }
+            catch (e: GalleryRankingException) { if (e.message == NO_ANSWER_MESSAGE) throw e else null }
+            ?: return@withContext null
+        runCatching { RankingHtml.defaultNick(html) ?: galleryInfoNick(html, gallery.id) }.getOrNull()
     }
 
     /**
@@ -341,7 +347,7 @@ internal class GalleryRankingCrawler(
         onProgress: (CrawlProgress) -> Unit,
         limit: Semaphore = Semaphore(REQUEST_LIMIT)
     ) = coroutineScope {
-        pace.cleared()
+        pace.restartBlockClock()
         repeat(REQUEST_LIMIT) {
             launch(deleteEngineDispatcher) {
                 // 잘 받아지는 페이지에는 멈출 틈(delay 등)이 없어, 취소·다른 일꾼의 실패를 매번 직접 확인하지 않으면 끝까지 받는다.
@@ -371,52 +377,54 @@ internal class GalleryRankingCrawler(
 
     /**
      * 막히거나 실패하면 쉬었다가 다시 받는다(1.5초씩 늘려 최대 1분). 몇 분 동안 못 받으면 랭킹을 멈춘다 — 모은 것을 버리니 몇 초 만에 그만두지 않는다.
-     * 디시가 막으면(200·빈 본문, 댓글 목록은 보통 10분 안팎) [listBlockRetryMillis]씩 쉬며 [listBlockGiveUpMillis]까지 기다리고, 그동안 진행 카드에 막힘을 알린다([listBlockedMillis]).
+     * 디시가 막으면(200·빈 본문, 댓글 목록은 보통 10분 안팎) 1분씩 쉬며 20분까지 기다리고, 풀리면 절반 속도로 잇는다([CommentListPace.boardPages]). 그동안 진행 카드가 막힘을 알린다.
      */
-    private suspend fun requireHtml(url: String): String {
-        val started = crawlNanos()
-        var blockedSeen = false
+    private suspend fun requireHtml(url: String): String = checkNotNull(fetch(url, required = true))
+
+    /** 없는 페이지(404 등)는 기다리지 않고 null. 통신 실패·디시 서버 오류는 몇 번 다시 받고, 그래도면 던진다(맞는 주소를 틀렸다고 하지 않게). 막힘은 [requireHtml]처럼 기다린다 — 막힌 동안 시작해도 '갤러리를 찾지 못했어요'가 되지 않게. */
+    private suspend fun get(url: String): String? = fetch(url, required = false)
+
+    private suspend fun fetch(url: String, required: Boolean): String? {
+        var failingSince: Long? = null
+        var firstFailed: Long? = null
         var attempt = 0
-        try {
-            while (true) {
-                val text = http.get(url)?.let { response ->
-                    when {
-                        !response.ok -> null
-                        // 끝을 넘은 쪽은 마지막 쪽으로 돌려보내진다: 빈 글자로 끝을 알린다.
-                        queryParameter(response.url, "page") != queryParameter(url, "page") -> ""
-                        // 빈 본문은 끝이 아니라 막힘이다(예전엔 끝으로 보고 조용히 글이 적은 결과를 냈다).
-                        else -> response.body.ifBlank { BLOCKED_PAGE }
-                    }
-                }
-                // 목록 없는 200(알림 페이지 등)은 실패로 보고 다시 받는다.
-                if (text != null && text != BLOCKED_PAGE && (text.isEmpty() || "gall_list" in text)) return text
-                if (text == BLOCKED_PAGE && !blockedSeen) {
-                    blockedSeen = true
-                    listBlockStarted()
-                }
-                val waited = (crawlNanos() - started) / 1_000_000
-                if (waited >= if (blockedSeen) listBlockGiveUpMillis else listGiveUpMillis)
-                    throw GalleryRankingException("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요")
-                attempt++
-                delay(if (text == BLOCKED_PAGE) listBlockRetryMillis else minOf(1_500L * attempt, 60_000L))
+        while (true) {
+            val asked = crawlNanos()
+            // 빈 본문은 끝이 아니라 막힘이다(예전엔 끝으로 보고 조용히 글이 적은 결과를 냈다).
+            val reply = pages.whenOpen(blank = { CommentListPace.blankPage(it.code, it.body) }) {
+                http.get(url) ?: RankingHttp.Reply(0, "", url)
+            } ?: throw GalleryRankingException(NO_ANSWER_MESSAGE)
+            val text = when {
+                !reply.ok -> null
+                // 끝을 넘은 쪽은 마지막 쪽으로 돌려보내진다: 빈 글자로 끝을 알린다.
+                queryParameter(reply.url, "page") != queryParameter(url, "page") -> ""
+                else -> reply.body
             }
-        } finally {
-            if (blockedSeen) listBlockEnded()
+            if (!required) {
+                val noAnswer = reply.code == 0 || reply.code == 429 || reply.code >= 500
+                if (!noAnswer) return text
+                if (++attempt >= RETRIES) throw GalleryRankingException(NO_ANSWER_MESSAGE)
+                delay(1_500L * attempt)
+                continue
+            }
+            // 목록 없는 200(알림 페이지 등)은 실패로 보고 다시 받는다.
+            if (text != null && (text.isEmpty() || "gall_list" in text)) return text
+            val now = crawlNanos()
+            // 막힘을 기다린 시간(1분부터)은 '계속 실패한 시간'에 넣지 않는다(요청 하나는 길어야 35초).
+            if (now - asked >= CommentListPace.BLOCK_PAUSE_MILLIS * 1_000_000) failingSince = null
+            val since = failingSince ?: now.also { failingSince = it }
+            val first = firstFailed ?: now.also { firstFailed = it }
+            // 막힘과 끊김이 번갈아 와도 끝없이 되풀이하지 않는다.
+            if ((now - since) / 1_000_000 >= listGiveUpMillis ||
+                (now - first) / 1_000_000 >= listGiveUpMillis + CommentListPace.GIVE_UP_MILLIS) throw GalleryRankingException(NO_ANSWER_MESSAGE)
+            attempt++
+            delay(minOf(1_500L * attempt, 60_000L))
         }
     }
 
     /** 아이콘은 종류가 몇 개 안 돼서 순서대로 받는다. 못 받은 아이콘은 빼고 그린다. */
     suspend fun fetchIcons(urls: Collection<String>): Map<String, ByteArray> = withContext(deleteEngineDispatcher) {
         urls.filter(String::isNotEmpty).distinct().mapNotNull { url -> http.bytes(url)?.let { url to it } }.toMap()
-    }
-
-    /** 마지막 페이지 너머를 달라면 디시가 마지막 페이지로 돌려보내니, 다른 페이지가 오면 빈 페이지로 본다. */
-    private suspend fun get(url: String): String? = http.get(url)?.let { response ->
-        when {
-            !response.ok -> null
-            queryParameter(response.url, "page") != queryParameter(url, "page") -> ""
-            else -> response.body
-        }
     }
 
     /** 댓글 한 쪽의 JSON. 끝내 받지 못해 이 쪽을 빼면 null. */
@@ -433,9 +441,8 @@ internal class GalleryRankingCrawler(
         var outageWaits = 0
         while (true) {
             // 막힘이 [MAX_BLOCK_MILLIS] 넘게 이어지면 남은 쪽은 보내지 않고 뺀다(예전처럼 그 쪽 댓글만 빠진 채 끝난다).
-            if (pace.blockedLongerThan(MAX_BLOCK_MILLIS)) return null
             // 줄은 1초치까지만 잡는다: 자동 정리·디시콘 고르기가 랭킹 뒤에 몇 초씩 밀리지 않게.
-            pace.await(maxAheadMillis = 1_000)
+            if (!pace.await(maxAheadMillis = 1_000, giveUpMillis = MAX_BLOCK_MILLIS)) return null
             var answered = false
             var serverTrouble = false
             // 본문까지 다 받은 뒤에야 '응답을 받았다'로 친다(본문을 읽다 끊기면 통신 실패다, 그때 null).
@@ -479,16 +486,9 @@ internal class GalleryRankingCrawler(
         /** 겹친 글을 거르려고 번호를 기억하는 최근 쪽 수. 번호 1만 개(약 160KB)라 가볍다. */
         private const val RECENT_PAGES = 100
         private const val RETRIES = 3
-        private const val BLOCKED_PAGE = "\u0000blocked"
-        /** 글 목록이 막혀 기다리기 시작한 때(nanoTime)와 지금 막혀 기다리는 쪽 수(3쪽을 함께 받는다). 화면 안내용. */
-        @Volatile private var listBlockedSince: Long? = null
-        private var listBlockedPages = 0
-        @JvmSync private fun listBlockStarted() { if (listBlockedPages++ == 0) listBlockedSince = crawlNanos() }
-        @JvmSync private fun listBlockEnded() { if (--listBlockedPages == 0) listBlockedSince = null }
-        /** 글 목록이 막혀 기다린 시간. 막혀 있지 않으면 null. */
-        fun listBlockedMillis(): Long? = listBlockedSince?.let { (crawlNanos() - it) / 1_000_000 }
+        private const val NO_ANSWER_MESSAGE = "디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요"
         /** 댓글 목록 막힘을 기다리는 최대 시간(막힘은 보통 8~11분). 넘으면 남은 댓글 쪽은 빼고 끝낸다. */
-        internal const val MAX_BLOCK_MILLIS = 20 * 60_000L
+        internal const val MAX_BLOCK_MILLIS = CommentListPace.GIVE_UP_MILLIS
         /** 위쪽 경계를 모를 때 한 번에 건너뛰는 최대 페이지 수. */
         private const val MAX_SEEK_STEP = 1 shl 16
         /** PC 화면을 받으려고 보내는 브라우저 이름(아이폰 사파리도 이걸로 보내야 모바일 화면으로 옮겨 가지 않는다). */
@@ -513,6 +513,8 @@ internal class GalleryRankingCrawler(
                     ?.let(RankingHtml::decodeQueryValue)
             }
             return when {
+                // 인물 갤러리는 아직 못 읽는다. ID만 떼어 찾으면 같은 ID의 다른 갤러리(예: 0due 미니)를 말없이 보여 준다.
+                isPersonGalleryAddress(text) -> null
                 host == "gall.dcinside.com" && id != null -> id to when {
                     path.startsWith("/mgallery/") -> GalleryKind.MINOR
                     path.startsWith("/mini/") -> GalleryKind.MINI

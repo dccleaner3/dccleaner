@@ -21,8 +21,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 internal class FakeDc(val maxRequests: Int = 3_000, var route: (Request) -> Reply) : Interceptor {
     class Reply(val code: Int = 200, val body: String = "", val location: String? = null)
 
+    init { noCommentListPace() }
+
     val requests = CopyOnWriteArrayList<String>()
     @Volatile var capHit = false
+    /** 응답의 Date 머리. null이면 머리가 없다. */
+    @Volatile var dateHeader: (() -> String)? = null
 
     val client: OkHttpClient = OkHttpClient.Builder().addInterceptor(this).build()
 
@@ -47,7 +51,9 @@ internal class FakeDc(val maxRequests: Int = 3_000, var route: (Request) -> Repl
     }
 
     private fun build(request: Request, reply: Reply) = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-        .code(reply.code).message("fake").body(reply.body.toResponseBody()).build()
+        .code(reply.code).message("fake").body(reply.body.toResponseBody())
+        .sentRequestAtMillis(System.currentTimeMillis()).receivedResponseAtMillis(System.currentTimeMillis())
+        .apply { dateHeader?.let { header("Date", it()) } }.build()
 
     fun count(predicate: (String) -> Boolean) = requests.count(predicate)
 
@@ -63,15 +69,16 @@ internal class FakeDc(val maxRequests: Int = 3_000, var route: (Request) -> Repl
             // 갤로그 문의 1.3·2·0.9초를 실제로 기다리지 않게(간격은 GallogGateTest가 따로 본다). 앞 시험의 막힘도 지운다.
             com.dccleaner.app.runtime.GallogWork.gapMillis = 0
             com.dccleaner.app.runtime.GallogWork.startGapMillis = 0
-            com.dccleaner.app.runtime.GallogWork.slowStartGapMillis = 0
+            com.dccleaner.app.runtime.GallogWork.guestbookGapMillis = 0
             com.dccleaner.app.runtime.GallogWork.blockMillis = com.dccleaner.app.runtime.GallogWork.BLOCK_MILLIS
             com.dccleaner.app.runtime.GallogWork.resetForTest()
             noCommentListPace()
         }
 
-        /** 댓글 목록 1초 7개를 실제로 기다리지 않게(간격은 CommentListPaceTest가 따로 본다). */
+        /** 댓글 목록 간격을 실제로 기다리지 않게(간격은 CommentListPaceTest가 따로 본다). */
         fun noCommentListPace() {
             CommentListPace.shared = CommentListPace(gapMillis = 0, pauseMillis = 0)
+            CommentListPace.boardPages = CommentListPace(gapMillis = 0, pauseMillis = 20, giveUpMillis = 1_000)
         }
 
         fun close(dc: FakeDc) {
@@ -193,6 +200,7 @@ internal class FakeGallog(val uid: String) {
 </ul>${paging(type, selected, page, pages)}"""
         return FakeDc.ok("""<!DOCTYPE html><html><head><title>갤로그</title></head><body>
 $loginButton
+<button type="button" class="on" onclick="location.href='/$uid/$type'">전체<span class="num">(${"%,d".format(ofType.size)})</span></button>
 <div class="cont_box">
   <div class="option_sort gallog">
 	<div class="select_box select_arraybox">

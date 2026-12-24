@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.dccleaner.app.MainActivity
 import com.dccleaner.app.R
@@ -24,7 +23,7 @@ class DcCleanerNotifier(
     companion object {
         /**
          * 앱 아이콘과 같은 모양(MAIN·LAUNCHER)으로 앱을 여는 인텐트. 알림·바로가기로 연 작업도 나중에 아이콘으로 열 때 같은 작업으로 보여
-         * 화면이 하나 더 쌓이지 않는다(갤창랭킹·리캡 알림과 같게).
+         * 화면이 하나 더 쌓이지 않는다(갤창랭킹 알림과 같게).
          */
         fun launcherIntent(context: Context): Intent =
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClass(context, MainActivity::class.java)
@@ -61,8 +60,6 @@ class DcCleanerNotifier(
     }
 
     fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-
         val channel = NotificationChannel(
             DcCleanerService.CHANNEL_ID,
             "백그라운드 작업",
@@ -88,10 +85,12 @@ class DcCleanerNotifier(
             "작업 완료 알림",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "삭제·초고속 삭제·방명록·갤창랭킹·리캡·반고닉 글 찾기가 끝났을 때, 충전 단계(송금 안내·충전됨·충전 미완료), 댓글 자동 정리가 막혔을 때"
+            description = "삭제·초고속 삭제·방명록·갤창랭킹·반고닉 글 찾기가 끝났을 때, 충전 단계(송금 안내·충전됨·충전 미완료), 댓글 자동 정리가 막혔을 때"
             enableVibration(true)
         }
         notificationManager.createNotificationChannel(completionChannel)
+        // 3.2.0에서 뺀 리캡의 채널이 폰 알림 설정에 남지 않게.
+        notificationManager.deleteNotificationChannel("my_recap")
 
         val captchaChannel = NotificationChannel(
             DcCleanerService.CAPTCHA_CHANNEL_ID,

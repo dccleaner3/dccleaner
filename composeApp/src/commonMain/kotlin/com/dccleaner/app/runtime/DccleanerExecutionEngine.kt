@@ -21,8 +21,10 @@ import com.dccleaner.app.model.RestrictedSnapshot
 import com.dccleaner.app.model.deleteGalleryProgressMessage
 import com.dccleaner.app.model.galleryResultText
 import com.dccleaner.app.model.replaceDeleteProgressLog
+import com.dccleaner.app.network.BoardBlockedException
 import com.dccleaner.app.network.CAPTCHA_ACCOUNT_PROBLEM
 import com.dccleaner.app.network.CleanerPort
+import com.dccleaner.app.network.CommentListPace
 import com.dccleaner.app.network.PAGE_COUNT_BLOCKED
 import com.dccleaner.app.network.PAGE_COUNT_LOGGED_OUT
 import com.dccleaner.app.network.gallogPostGalleryId
@@ -46,9 +48,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.dccleaner.app.platform.currentTimeMillis
-import com.dccleaner.app.recap.JvmSync
+import com.dccleaner.app.util.JvmSync
 import kotlin.concurrent.Volatile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -88,10 +89,22 @@ class DccleanerExecutionEngine(
     private var currentGalleryFailed = 0
     /** 이번 작업(다음 단계 포함)에서 목록 줄을 읽지 못해 건너뛴 갤러리 수. */
     private var unreadGalleries = 0
+
+    /** 다 지우고 방명록 기록만 남은 작업의 마무리 값([finishRun]이 쓴다). */
+    private class FinishingRun(val initialTask: DeleteTaskProgress, val task: DeleteTaskProgress, val deletedPosts: Int, val deletedComments: Int)
+    private var finishing: FinishingRun? = null
+    @Volatile private var handingOff = false
     /** 연달아 실패한 삭제·확인 요청 수. [FAILURE_STREAK_LIMIT]번이면 연결·로그인 문제로 보고 멈춘다. */
     private var failureStreak = 0
+    /** 갤로그 막힘을 잇달아 기다린 횟수. 목록을 읽으면 0. */
+    private var gallogBlockWaits = 0
+    /** 방금 읽은 글 보기가 막힘을 기다리다 포기한 것인지. */
+    private var boardBlocked = false
     @Volatile
     private var deletionSpeedStartedAt = 0L
+    /** 지금 답을 기다리기 시작한 때. 기다리지 않으면 0. */
+    @Volatile
+    private var waitStartedAt = 0L
     @Volatile
     private var deletionSpeedDeletedCount = 0
     @Volatile
@@ -129,8 +142,6 @@ class DccleanerExecutionEngine(
     val nextCaptchaEstimatedTimeLeft: StateFlow<Long> = _nextCaptchaEstimatedTimeLeft.asStateFlow()
 
     private val _isTwoCaptchaConfigured = MutableStateFlow(false)
-    /** 키를 등록하거나 지울 때마다 오른다. 같은 키를 다시 등록해도(예: 2Captcha 잔액 충전 뒤) 새 등록으로 알아본다. */
-    @Volatile private var twoCaptchaKeyGeneration = 0
     val isTwoCaptchaConfigured: StateFlow<Boolean> = _isTwoCaptchaConfigured.asStateFlow()
 
     private val _currentTaskLoginId = MutableStateFlow("")
@@ -208,7 +219,6 @@ class DccleanerExecutionEngine(
     }
 
     private val _captchaFlag = MutableStateFlow(false)
-    val captchaFlag: StateFlow<Boolean> = _captchaFlag.asStateFlow()
 
     init {
         // 삭제가 도는 동안 PC가 잠들지 않게 한다. 사람이 캡챠를 풀기를 기다리는 동안은 안드로이드 웨이크락처럼 놓는다.
@@ -337,9 +347,7 @@ class DccleanerExecutionEngine(
     /** 이미 만든 작업(못 지운 것 다시 시도 등)을 시작한다. */
     fun startTask(task: DeleteTaskProgress) {
         val normalizedTask = task.normalizedForExecution().copy(
-            state = DeleteTaskState.RUNNING,
-            statusMessage = "",
-            captchaRequired = false
+            state = DeleteTaskState.RUNNING
         )
         startOrQueueDeletion(normalizedTask) {
             if (task.restrictedPostNumbers.isNotEmpty()) restrictedPosts.forget(task.restrictedPostNumbers)
@@ -378,32 +386,23 @@ class DccleanerExecutionEngine(
     fun pauseDeletion(
         state: DeleteTaskState,
         message: String,
-        captchaRequired: Boolean = false,
         notify: Boolean = true,
         noticeBody: String = pausedNoticeBody(state, message)
     ) {
         pauseCurrentTask(
             state = state,
             message = message,
-            captchaRequired = captchaRequired,
             notify = notify,
             noticeBody = noticeBody
         )
         stopDeletion(preserveTask = true)
     }
 
-    fun resolveCaptcha() {
+    private fun resolveCaptcha() {
         _captchaFlag.value = false
         _showCaptchaDialog.value = false
         resetCaptchaEstimateCycle()
-        cleaner?.resetCaptchaState()
-        updateTask {
-            it.copy(
-                state = DeleteTaskState.RUNNING,
-                statusMessage = "캡챠 해결 완료, 삭제 재개 중",
-                captchaRequired = false
-            )
-        }
+        updateTask { it.copy(state = DeleteTaskState.RUNNING) }
         updateDeleteProgressStatus("✅ 캡챠 해결 완료 - 삭제 재개")
     }
 
@@ -419,7 +418,6 @@ class DccleanerExecutionEngine(
         lockOn(deleteJobLock) { pendingDeleteTask = pendingDeleteTask?.copy(twoCaptchaApiKey = key) }
         val wasConfigured = _isTwoCaptchaConfigured.value
         cleaner?.restore2CaptchaKey(key)
-        twoCaptchaKeyGeneration++
         _isTwoCaptchaConfigured.value = cleaner?.has2CaptchaKey() == true
         if (_isDeleting.value) when {
             _isTwoCaptchaConfigured.value -> addLogMessage("🔑 2Captcha 키를 적용했어요 · 이제 캡챠를 자동으로 풀어요")
@@ -436,8 +434,13 @@ class DccleanerExecutionEngine(
      */
     suspend fun stopForHandOff(): Boolean {
         currentTask ?: return false
-        stopDeletion(preserveTask = true)
-        lockOn(deleteJobLock) { deleteJob }?.join()
+        handingOff = true
+        try {
+            stopDeletion(preserveTask = true)
+            lockOn(deleteJobLock) { deleteJob }?.join()
+        } finally {
+            handingOff = false
+        }
         pauseCurrentTask(DeleteTaskState.INTERRUPTED, HAND_OFF_PAUSE_MESSAGE, notify = false)
         // 멈춘 작업은 다시 멈추거나 키를 바꿀 때 건드리지 않게 놓는다.
         currentTask = null
@@ -534,6 +537,9 @@ class DccleanerExecutionEngine(
                 handleDeletionError(e)
             } finally {
                 val finishingJob = currentCoroutineContext()[Job]
+                // 멈춤·앱 종료·연속 실패로 끝나도, 삭제로 답했지만 아직 못 지운 말머리 글은 다시 묻는다(정상 끝은 이미 했다).
+                // 초고속으로 넘길 때는 묻지 않는다(초고속이 도는 동안 여기서 "삭제"를 누르면 같은 계정에서 두 작업이 같이 돈다).
+                if (!handingOff) restrictedPosts.reopenUndone()
                 lockOn(deleteJobLock) {
                     if (deleteJob === finishingJob) {
                         deleteJob = null
@@ -610,17 +616,12 @@ class DccleanerExecutionEngine(
     private fun pauseCurrentTask(
         state: DeleteTaskState,
         message: String,
-        captchaRequired: Boolean = false,
         notify: Boolean = true,
         /** 알림 본문. [message]는 멈춘 까닭([stopReason])으로 남는 문구. */
         noticeBody: String = pausedNoticeBody(state, message)
     ): Boolean {
         val task = currentTask ?: return false
-        currentTask = task.copy(
-            state = state,
-            statusMessage = message,
-            captchaRequired = captchaRequired
-        )
+        currentTask = task.copy(state = state)
         _stopReason.value = message
         // 엔진이 스스로 멈춘 것은 지금 알리므로, 서비스가 다시 살아날 때 또 알리지 않는다. 캡챠 대기는 도는 중이다.
         if (state != DeleteTaskState.CAPTCHA_REQUIRED) stopTrace?.markStopped()
@@ -652,26 +653,13 @@ class DccleanerExecutionEngine(
         scope.launch { logSink.addLog("Delete", message) }
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    private fun galleryProgressMessage(
-        galleryName: String,
-        itemLabel: String,
-        deleted: Int,
-        skipped: Int,
-        total: Int?
-    ): String = deleteGalleryProgressMessage(
-        deleted = deleted,
-        skipped = skipped,
-        total = total,
-        failed = currentGalleryFailed
-    )
+    private fun galleryProgressMessage(deleted: Int, skipped: Int, total: Int?): String =
+        deleteGalleryProgressMessage(deleted = deleted, skipped = skipped, total = total, failed = currentGalleryFailed)
 
     private fun startGalleryLog(galleryName: String, itemLabel: String, total: Int?) {
         addLogMessage("🚀 $galleryName $itemLabel 삭제 시작")
         addGalleryProgressLog(
             galleryProgressMessage(
-                galleryName = galleryName,
-                itemLabel = itemLabel,
                 deleted = 0,
                 skipped = 0,
                 total = total
@@ -688,7 +676,7 @@ class DccleanerExecutionEngine(
     ) {
         val finalTotal = total ?: (deleted + skipped)
         updateGalleryProgressLog(
-            galleryProgressMessage(galleryName, itemLabel, deleted, skipped, finalTotal),
+            galleryProgressMessage(deleted, skipped, finalTotal),
             finished = true
         )
         addLogMessage("✅ $galleryName $itemLabel 삭제 완료 (${galleryResultText(deleted, skipped, currentGalleryFailed, currentGalleryCaptchaSolved)})")
@@ -736,10 +724,10 @@ class DccleanerExecutionEngine(
     }
 
     private fun updateDeletionSpeed() {
-        val elapsed = currentTimeMillis() - deletionSpeedStartedAt
+        // 막힘을 기다리는 동안에는 속도를 그대로 둔다(기다린 시간은 끝나면 [waiting]이 뺀다).
+        val elapsed = (waitStartedAt.takeIf { it > 0L } ?: currentTimeMillis()) - deletionSpeedStartedAt
         _currentDeletionSpeedPerHour.value = DeleteTimeEstimator.estimateHourlyDeletionRate(
             elapsedMillis = elapsed,
-            initialDeletedCount = 0,
             deletedCount = deletionSpeedDeletedCount,
             skippedCount = deletionSpeedSkippedCount
         )
@@ -748,7 +736,6 @@ class DccleanerExecutionEngine(
         }
         if (counted != null) _methodSpeedPerHour.value = DeleteTimeEstimator.estimateHourlyDeletionRate(
             elapsedMillis = counted,
-            initialDeletedCount = 0,
             deletedCount = deletionSpeedDeletedCount,
             skippedCount = deletionSpeedSkippedCount
         )
@@ -767,15 +754,18 @@ class DccleanerExecutionEngine(
 
     /**
      * 요청이 또 실패했다. 연달아 [FAILURE_STREAK_LIMIT]번이면 이 대상을 끝내지 않은 채(다시 시작하면 다시 본다) 멈추고 true.
-     * 호출한 쪽은 대상을 넘기지 않고 바로 끝낸다.
+     * 글 보기가 오래 막힌 것이면 한 번에 멈춘다. 호출한 쪽은 대상을 넘기지 않고 바로 끝낸다.
      */
     private fun stopsAfterFailure(result: DeleteResult? = null): Boolean {
-        if (++failureStreak < FAILURE_STREAK_LIMIT) return false
+        val blocked = boardBlocked
+        boardBlocked = false
+        if (!blocked && ++failureStreak < FAILURE_STREAK_LIMIT) return false
         failureStreak = 0
         // 마지막 실패가 로그인 풀림 답이면 그렇게 알린다(다시 시작이 아니라 다시 로그인해야 한다).
         if (result is DeleteResult.Error && "로그인" in result.message) stopForLoginLost()
         else {
-            pauseCurrentTask(DeleteTaskState.NETWORK_ERROR, FAILURE_STREAK_PAUSE_MESSAGE)
+            pauseCurrentTask(DeleteTaskState.NETWORK_ERROR,
+                if (blocked) BOARD_BLOCKED_PAUSE_MESSAGE else FAILURE_STREAK_PAUSE_MESSAGE)
             _isDeleting.value = false
         }
         return true
@@ -800,6 +790,8 @@ class DccleanerExecutionEngine(
         var skipped = 0
         /** 진행률의 전체. 모르면 null(진행 줄에 전체 없이 보인다). */
         var total: Int? = null
+        /** 시작한 뒤에 쓴 것이 목록에 있었다. 지움·남김 어디에도 세지 않아 갤로그 전체 수를 다 채우지 않는다. */
+        var sawNewer = false
         /** 목록 줄을 읽지 못해 이 갤러리를 건너뛰었다. */
         var unreadable = false
     }
@@ -822,6 +814,7 @@ class DccleanerExecutionEngine(
         val cleaner = this.cleaner ?: return
         val selectedGalleries = initialTask.selectedGalleries
         val deleteType = initialTask.deleteType
+        gallogBlockWaits = 0
 
         if (deleteType == "posting" && initialTask.postContentFilterEnabled && postContentRegex.isBlank()) {
             stopTask(DeleteTaskState.INTERRUPTED, "글 내용 필터가 비어 있어 삭제 작업을 시작하지 않았어요.")
@@ -843,6 +836,7 @@ class DccleanerExecutionEngine(
             return
         }
 
+        val task = readNewestAtStart(cleaner, initialTask) ?: return
         val totalGalleries = selectedGalleries.size
         _totalCount.value = totalGalleries
         _deletedCount.value = 0
@@ -857,8 +851,8 @@ class DccleanerExecutionEngine(
             _currentGallery.value = run.name
             _currentGalleryEstimatedTimeLeft.value = 0L
             startGalleryLog(run.name, run.itemLabel, total = null)
-            val end = (if (initialTask.deleteNewestFirst) deleteNewestFirst(cleaner, initialTask, run)
-                else deleteFromLastPage(cleaner, initialTask, run)) ?: return
+            val end = (if (task.deleteNewestFirst) deleteNewestFirst(cleaner, task, run)
+                else deleteFromLastPage(cleaner, task, run)) ?: return
             currentCoroutineContext().ensureActive()
             // 그사이 삭제로 답한 갤러리의 저장분을 지운다. 답이 늦으면 다음 갤러리 끝에서, 작업이 끝난 뒤면 이어 지우는 작업으로.
             val retried = retryAnsweredRestricted(cleaner, run.name) ?: return
@@ -879,16 +873,44 @@ class DccleanerExecutionEngine(
             if (end == GalleryEnd.UNREADABLE) {
                 unreadGalleries++
                 // 끝 화면 "갤러리별 결과"에 이 갤러리를 건너뛰었다고 남긴다(다 지운 줄 알지 않게).
-                updateGalleryProgressLog(galleryProgressMessage(run.name, run.itemLabel, 0, 0, 0), finished = true)
+                updateGalleryProgressLog(galleryProgressMessage(0, 0, 0), finished = true)
                 addLogMessage("✅ ${run.name} ${run.itemLabel} 삭제 완료 ($UNREADABLE_GALLERY_RESULT)")
             } else completeGalleryLog(run.name, run.itemLabel, run.deleted, run.skipped,
-                total = run.total.takeUnless { end == GalleryEnd.DATE_BOUNDARY })
+                total = run.total.takeUnless { end == GalleryEnd.DATE_BOUNDARY || run.sawNewer })
             _progress.value = (index + 1).toFloat() / totalGalleries
             _deletedCount.value = index + 1
             _currentGalleryEstimatedTimeLeft.value = 0L
         }
 
         completeDeletion(initialTask, currentTask?.totalDeleted ?: return)
+    }
+
+    /**
+     * 지우기 전에 이 작업(다음 단계 포함)이 지울 종류마다 지금 가장 큰 번호를 적는다([DeleteTaskProgress.newestAtStart]).
+     * 다음 단계는 앞 단계가 적어 둔 것을 그대로 쓴다. 못 읽으면 지우지 않고 멈추고 null.
+     */
+    private suspend fun readNewestAtStart(cleaner: CleanerPort, task: DeleteTaskProgress): DeleteTaskProgress? {
+        if (task.deleteType in task.newestAtStart) return task
+        val newest = mutableMapOf<String, Long>()
+        for (type in listOfNotNull(task.deleteType, task.followUp?.deleteType)) {
+            currentCoroutineContext().ensureActive()
+            val label = if (type == "posting") "글" else "댓글"
+            // 갤러리 하나가 아니라 전체 목록의 1쪽(최신)을 본다.
+            val run = GalleryRun("", "내 $label 목록", label, completedGalleries = 0, totalGalleries = 1)
+            var first = readListPage(cleaner, task.copy(deleteType = type), run, page = 1) ?: return null
+            // 디시가 잠깐 빈 목록을 줄 수 있어 다시 읽어 본다. 그래도 비면 0으로 두고, 지우는 중에 글이 보이면 readListPage가 멈추거나 건너뛴다.
+            var rereads = 0
+            while (first.posts.isEmpty() && rereads++ < LIST_READ_RETRIES) {
+                delay(timing.listRetryDelayMillis)
+                first = readListPage(cleaner, task.copy(deleteType = type), run, page = 1) ?: return null
+            }
+            newest[type] = first.posts.maxOfOrNull { it.toLongOrNull() ?: 0L } ?: 0L
+            delay(timing.pageRequestDelayMillis)
+        }
+        cleaner.clearPostData()
+        // 도는 사이 바뀐 값(2Captcha 키 등)을 덮지 않게 지금 작업에 번호만 더한다.
+        if (!updateTask { it.copy(newestAtStart = newest, followUp = it.followUp?.copy(newestAtStart = newest)) }) return null
+        return task.copy(newestAtStart = newest)
     }
 
     /**
@@ -952,7 +974,8 @@ class DccleanerExecutionEngine(
                 }
             }
             // 목록 한 쪽은 오래된 것부터 온다(Cleaner.getPostList). 그 순서대로 지운다.
-            val unprocessed = posts.filterNot { it in done }
+            if (posts.any(task::writtenAfterStart)) run.sawNewer = true
+            val unprocessed = posts.filterNot { it in done || task.writtenAfterStart(it) }
             if (unprocessed.isNotEmpty()) {
                 cleaner.importCollectedPosts(cleaner.exportCollectedPosts(unprocessed))
                 if (!processQueue(cleaner, task, run, done)) return null
@@ -986,9 +1009,37 @@ class DccleanerExecutionEngine(
         return totalPages
     }
 
+    /** 글 보기 하나를 읽는다. 막힘을 기다리다 포기했으면 [boardBlocked]를 켜, 부른 쪽이 다음 글에서 또 20분을 기다리지 않고 멈추게 한다. */
+    private suspend fun <T : Any> readingPost(read: suspend () -> T?): T? = waiting(DeleteWait.POST) {
+        boardBlocked = false
+        try { read() } catch (_: BoardBlockedException) { boardBlocked = true; null }
+    }
+
+    /** 갤로그가 막혔으면 풀릴 때까지 기다리고 true. 잇달아 [GALLOG_BLOCK_WAITS]번 기다렸는데 또 막혔으면 false. */
+    private suspend fun waitOutGallogBlock(): Boolean {
+        if (gallogBlockWaits >= GALLOG_BLOCK_WAITS) return false
+        gallogBlockWaits++
+        logSink.addLog("Service", "갤로그 막힘 - 풀릴 때까지 기다림 ($gallogBlockWaits)")
+        waiting(DeleteWait.GALLOG) { while (host.gallogBlockedStopMessage() != null) delay(1_000) }
+        return true
+    }
+
+    /** [block] 동안 화면에 무엇을 기다리는지 알리고, 막힘으로 오래 쉰 시간은 삭제 속도에서 뺀다(속도 배수·남은 시간이 부풀지 않게). */
+    private suspend fun <T> waiting(what: DeleteWait, block: suspend () -> T): T {
+        val started = currentTimeMillis()
+        waitStartedAt = started
+        deleteWait.value = what
+        try { return block() } finally {
+            deleteWait.value = DeleteWait.NONE
+            val waited = currentTimeMillis() - started
+            if (waited >= CommentListPace.BLOCK_PAUSE_MILLIS) deletionSpeedStartedAt += waited
+            waitStartedAt = 0L
+        }
+    }
+
     /**
      * 목록 한 쪽을 읽는다. 못 읽으면 몇 초 쉬고 [LIST_READ_RETRIES]번 더 받아 본다(한 쪽만 빈 응답이 오는 일이 있다, GallogWork).
-     * 갤로그 막힘·403은 다시 받지 않는다. 그래도 못 읽으면 멈추고 null.
+     * 갤로그 막힘은 풀릴 때까지 기다렸다 이어서 읽고([waitOutGallogBlock]), 403은 다시 받지 않는다. 그래도 못 읽으면 멈추고 null.
      * 이 갤러리에서 아직 아무것도 못 본 채 1쪽에 줄이 하나도 없는데 고른 갤러리의 글 수(span.num)가 1 이상이면
      * 목록 모양을 못 읽은 것으로 보고 "0개 지움, 완료" 대신 멈춘다(전체 보기는 글 수가 없어 보지 않는다).
      */
@@ -999,7 +1050,20 @@ class DccleanerExecutionEngine(
             val result = read.result
             val unreadable = result is PostListResult.Success && page == 1 && result.posts.isEmpty() &&
                 (result.totalCount ?: 0) > 0 && run.deleted + run.skipped == 0
-            if (result is PostListResult.Success && !unreadable) return result.requireRequestedGallery()
+            if (result is PostListResult.Success && !unreadable) {
+                gallogBlockWaits = 0
+                if (task.startedEmpty && result.posts.isNotEmpty()) {
+                    // 다음 단계는 앞 단계를 지우는 동안 새로 쓴 것일 수 있다. 다시 시작하라고 하면 그것까지 지워지니, 건드리지 않고 끝 화면에 건너뛰었다고 알린다.
+                    if (task.newestAtStart.keys.first() != task.deleteType) {
+                        run.unreadable = true
+                        return null
+                    }
+                    stopTask(DeleteTaskState.NETWORK_ERROR, "시작할 때 내 ${run.itemLabel} 목록을 불러오지 못했어요. $RESTART_HINT.")
+                    return null
+                }
+                return result.requireRequestedGallery()
+            }
+            if (read.gallogBlocked && waitOutGallogBlock()) continue
             if (read.loggedOut) {
                 stopForLoginLost()
                 return null
@@ -1019,16 +1083,20 @@ class DccleanerExecutionEngine(
         }
     }
 
-    /** 목록 쪽 수. 못 읽으면 [readListPage]처럼 다시 받아 보고(갤로그 막힘은 빼고), 그래도 못 읽으면 멈추고 null. */
+    /** 목록 쪽 수. 못 읽으면 [readListPage]처럼 다시 받아 보고, 그래도 못 읽으면 멈추고 null. */
     private suspend fun readPageCount(cleaner: CleanerPort, task: DeleteTaskProgress, run: GalleryRun): Int? {
         var attempt = 0
         while (true) {
             val pages = cleaner.getPageCount(run.gno, task.deleteType)
-            if (pages > 0) return pages
+            if (pages > 0) {
+                gallogBlockWaits = 0
+                return pages
+            }
             if (pages == PAGE_COUNT_LOGGED_OUT) {
                 stopForLoginLost()
                 return null
             }
+            if (pages != PAGE_COUNT_BLOCKED && host.gallogBlockedStopMessage() != null && waitOutGallogBlock()) continue
             // 403(막힘)은 목록 쪽 Blocked처럼 다시 받지 않는다.
             if (pages == PAGE_COUNT_BLOCKED || host.gallogBlockedStopMessage() != null || attempt >= LIST_READ_RETRIES) {
                 stopTask(DeleteTaskState.NETWORK_ERROR, "${run.name} 페이지 수를 불러오지 못했어요. $RESTART_HINT.")
@@ -1082,7 +1150,8 @@ class DccleanerExecutionEngine(
                 return GalleryEnd.DATE_BOUNDARY
             }
             if (pagePosts.isEmpty()) return GalleryEnd.DONE
-            val unprocessed = pagePosts.asReversed().filterNot { it in done }
+            if (pagePosts.any(task::writtenAfterStart)) run.sawNewer = true
+            val unprocessed = pagePosts.asReversed().filterNot { it in done || task.writtenAfterStart(it) }
             if (unprocessed.isEmpty()) {
                 delay(timing.pageRequestDelayMillis)
                 val totalPages = readPageCount(cleaner, task, run) ?: return null
@@ -1180,10 +1249,8 @@ class DccleanerExecutionEngine(
                     cleaner,
                     postNo,
                     task.deleteType,
-                    run.name,
-                    run.total ?: 0,
                     deletesRestricted(cleaner, task, postNo)
-                )?.result ?: return false
+                ) ?: return false
                 solvedCaptcha = deleteResult is DeleteResult.Success
             }
 
@@ -1225,7 +1292,7 @@ class DccleanerExecutionEngine(
 
     /** 진행 줄·진행률·남은 시간을 [run]으로 맞춘다. 전체를 모르면 진행 줄만. */
     private fun showGalleryProgress(run: GalleryRun) {
-        updateGalleryProgressLog(galleryProgressMessage(run.name, run.itemLabel, run.deleted, run.skipped, run.total))
+        updateGalleryProgressLog(galleryProgressMessage(run.deleted, run.skipped, run.total))
         val total = run.total?.takeIf { it > 0 } ?: return
         updateCurrentGalleryEstimatedTimeLeft(run.deleted, run.skipped, total)
         updateGalleryItemProgress(run.completedGalleries, run.deleted, run.skipped, run.totalGalleries, total, run.name)
@@ -1235,6 +1302,8 @@ class DccleanerExecutionEngine(
     private suspend fun performRestrictedDeletion(cleaner: CleanerPort, initialTask: DeleteTaskProgress) {
         val galleryName = RESTRICTED_JOB_NAME
         val postNumbers = initialTask.restrictedPostNumbers
+        // 앞 작업 마지막 갤러리의 못 지움 수가 이 작업 결과 줄에 섞이지 않게 비운다.
+        currentGalleryFailed = 0
         _totalCount.value = 1
         _deletedCount.value = 0
         _currentGallery.value = galleryName
@@ -1243,6 +1312,7 @@ class DccleanerExecutionEngine(
             _progress.value = done.toFloat() / postNumbers.size
             updateTask { it.copy(totalDeleted = deletedSoFar) }
         } ?: return
+        currentGalleryFailed = result.failed.size
         completeGalleryLog(galleryName, "글", result.deleted.size, result.failed.size, total = postNumbers.size)
         _deletedCount.value = 1
         // 못 지운 글은 작업이 끝날 때 대기 목록으로 되돌려 다시 묻는다.
@@ -1278,7 +1348,7 @@ class DccleanerExecutionEngine(
             val writer = checkUrl?.let {
                 delay(timing.postRequestDelayMillis)
                 logSink.addLog("Service", "다시 시도 전 원글 작성자 확인 중 - postNo: $postNo")
-                cleaner.getPostWriterUid(it)
+                readingPost { cleaner.getPostWriterUid(it) }
             }
             val removed: Boolean
             // 글쓴이 코드가 빈 원글(유동 글)은 본 경로처럼 남의 글이다(로그인이 풀려 내 아이디가 빈 때와 같다고 보지 않게).
@@ -1312,7 +1382,7 @@ class DccleanerExecutionEngine(
                     type == "posting" && restrictedPosts.allows(initialTask.failures.galleries[postNo])
                 var result = cleaner.deletePost(postNo, type, solveCaptcha = false, deleteQuestionPosts = confirm)
                 if (result is DeleteResult.Error && isCaptchaError(result.message)) {
-                    result = handleCaptcha(cleaner, postNo, type, galleryName, total, confirm)?.result ?: return
+                    result = handleCaptcha(cleaner, postNo, type, confirm) ?: return
                     if (result is DeleteResult.Success) currentGalleryCaptchaSolved++
                 }
                 if (result is DeleteResult.Success) {
@@ -1323,8 +1393,8 @@ class DccleanerExecutionEngine(
                     if (!isRequestFailure(result)) failureStreak = 0 else if (stopsAfterFailure(result)) return
                     captchaDeleteAttemptStartedAt = 0L
                     // 삭제 제한 말머리 글로 답이 와도 못 지움(거절)으로 남긴다. 조건으로 남긴 글이 아니다.
-                    // 원글을 확인한 뒤 삭제만 실패했으면 다음 다시 시도도 원글부터 본다(표시를 그대로 둔다).
-                    recordFailure(initialTask, postNo, result, restrictedFails = true, postCheck = checkUrl)
+                    // 원글·조건을 확인한 뒤 삭제만 실패했으면 다음 다시 시도도 원글·조건부터 본다(표시를 그대로 둔다).
+                    recordFailure(initialTask, postNo, result, restrictedFails = true, postCheck = checkUrl, countCheck = countUrl)
                     logSink.addLog("Delete", "$galleryName: $postNo 다시 시도했지만 못 지움")
                 }
                 removed = result is DeleteResult.Success
@@ -1338,7 +1408,7 @@ class DccleanerExecutionEngine(
             }
             if (!updateTask { if (removed) it.copy(totalDeleted = it.totalDeleted + 1) else it.copy(totalSkipped = it.totalSkipped + 1) }) return
             _progress.value = (deleted + skipped).toFloat() / total.coerceAtLeast(1)
-            updateGalleryProgressLog(galleryProgressMessage(galleryName, itemLabel, deleted, skipped, total))
+            updateGalleryProgressLog(galleryProgressMessage(deleted, skipped, total))
             delay(timing.postRequestDelayMillis)
         }
         currentCoroutineContext().ensureActive()
@@ -1390,7 +1460,7 @@ class DccleanerExecutionEngine(
                 markCaptchaDeletionAttemptStarted()
                 var result = cleaner.deletePost(postNo, "posting", solveCaptcha = false, deleteQuestionPosts = true)
                 if (result is DeleteResult.Error && isCaptchaError(result.message)) {
-                    result = handleCaptcha(cleaner, postNo, "posting", galleryName, postNumbers.size, true)?.result ?: return null
+                    result = handleCaptcha(cleaner, postNo, "posting", true) ?: return null
                     // 이 경로는 진행 줄을 다시 쓰지 않아, 풀린 뒤에도 "2Captcha 해결 중 (n/3)"이 남지 않게 바꿔 둔다.
                     updateGalleryProgressLog("✅ 캡챠 해결 완료 - 삭제 재개")
                 }
@@ -1460,9 +1530,7 @@ class DccleanerExecutionEngine(
                     carriedDeletedComments = deletedComments,
                     carriedKept = latest.carriedKept + latest.itemCounts().kept,
                     failures = latest.failures,
-                    state = DeleteTaskState.RUNNING,
-                    statusMessage = "",
-                    captchaRequired = false
+                    state = DeleteTaskState.RUNNING
                 )
                 currentTask = next
                 // 다음 단계도 같은 작업이라 답·저장분을 이어 쓴다.
@@ -1488,12 +1556,14 @@ class DccleanerExecutionEngine(
             return
         }
         lockOn(this) { currentTask = null }
+        finishing = FinishingRun(initialTask, carried, deletedPosts, deletedComments)
         // 지울 것은 다 지웠다. 뒤이은 방명록 기록 중에 멈추거나 앱이 꺼져도 멈춤으로 알리지 않는다.
         stopTrace?.save(null)
         cleaner.clearPostData()
         if (initialTask.recordGuestbookLog) {
             updateDeleteProgressStatus("📝 방명록 가동 기록 작성 중")
             val logged = try {
+                // 지울 것은 다 지웠으니 이 단계에서 멈추거나 앱이 꺼져도 결과·"다시 시도" 목록은 남긴다.
                 cleaner.recordCleanerRunGuestbookLog(
                     deletedPosts,
                     deletedComments,
@@ -1502,6 +1572,7 @@ class DccleanerExecutionEngine(
                     }
                 )
             } catch (e: CancellationException) {
+                finishRun()
                 throw e
             } catch (e: Exception) {
                 addLogMessage("⚠️ 방명록 가동 기록 작성 실패: ${e.message ?: "알 수 없는 오류"}")
@@ -1513,6 +1584,17 @@ class DccleanerExecutionEngine(
                 updateDeleteProgressStatus("⚠️ 방명록 가동 기록 작성 실패", finished = true)
             }
         }
+        finishRun()
+    }
+
+    /** [completeDeletion]의 마무리: 결과·완료 표시·알림. 방명록 기록 단계에서 멈춰도 부른다. */
+    private fun finishRun() {
+        val run = finishing ?: return
+        finishing = null
+        val carried = run.task
+        val initialTask = run.initialTask
+        val deletedPosts = run.deletedPosts
+        val deletedComments = run.deletedComments
         val failures = carried.failures
         val resultCounts = com.dccleaner.app.model.DeleteItemCounts(
             deleted = deletedPosts + deletedComments,
@@ -1560,7 +1642,7 @@ class DccleanerExecutionEngine(
         postUrl ?: return true
         delay(timing.postRequestDelayMillis)
         logSink.addLog("Service", "글 상세 정보 확인 중 - postNo: $postNo")
-        val details = cleaner.getPostDetails(postUrl) ?: return null
+        val details = readingPost { cleaner.getPostDetails(postUrl) } ?: return null
         if (!details.hasCountsRequiredBy(task.recommendFilterEnabled, task.commentFilterEnabled, task.viewFilterEnabled)) return true
         val keep = keepsForCounts(details.recommendCount, details.commentCount, details.viewCount, minRecommendToKeep, minCommentToKeep, minViewToKeep)
         if (keep) host.rememberCounts(owner, postNo,
@@ -1582,7 +1664,7 @@ class DccleanerExecutionEngine(
                 if (host.isOthersPost(owner, postUrl)) return false
                 delay(timing.postRequestDelayMillis)
                 logSink.addLog("Service", "글 작성자 UID 확인 중 - postNo: $postNo")
-                val writerUid = cleaner.getPostWriterUid(postUrl) ?: return null
+                val writerUid = readingPost { cleaner.getPostWriterUid(postUrl) } ?: return null
                 // 글쓴이 코드가 빈 글(유동 글 등)은 남의 글이다.
                 if (writerUid.isEmpty()) return false
                 if (writerUid != owner) host.rememberOthersPost(owner, postUrl)
@@ -1689,13 +1771,10 @@ class DccleanerExecutionEngine(
         cleaner: CleanerPort,
         postNo: String,
         deleteType: String,
-        galleryName: String,
-        postCount: Int,
-        deleteQuestionPosts: Boolean,
-        useTwoCaptcha: Boolean = true
-    ): CaptchaDeleteResult? {
+        deleteQuestionPosts: Boolean
+    ): DeleteResult? {
         var captchaSolved = false
-        val maxRetries = if (useTwoCaptcha && _isTwoCaptchaConfigured.value) 3 else 0
+        val maxRetries = if (_isTwoCaptchaConfigured.value) 3 else 0
         var accountProblem = false
         var retryCount = 0
         var deleteResult: DeleteResult = DeleteResult.Error("captcha required")
@@ -1713,7 +1792,7 @@ class DccleanerExecutionEngine(
                 captchaSolved = true
             } else if (deleteResult is DeleteResult.Error) {
                 // 캡챠가 아닌 거절(권한 없음·로그인 풀림)은 다시 풀어도 같다. 평소 실패 처리(못 지움·연속 실패 멈춤)로 넘긴다.
-                if (!isCaptchaError(deleteResult.message)) return CaptchaDeleteResult(result = deleteResult, solvedManually = false)
+                if (!isCaptchaError(deleteResult.message)) return deleteResult
                 // 잔액 0·키 오류는 다시 풀어도 같다: 첫 실패에 알리고 이 작업에서는 2Captcha를 끄고 직접 풀게 한다.
                 if (deleteResult.message == CAPTCHA_ACCOUNT_PROBLEM) {
                     accountProblem = true
@@ -1730,8 +1809,7 @@ class DccleanerExecutionEngine(
         }
 
         if (!captchaSolved && deleteResult is DeleteResult.Error) {
-            val keyAtPrompt = twoCaptchaKeyGeneration
-            // 이번에 2Captcha로 풀어 봤을 때만 "3번 실패"라고 한다(직접 풀기로 다시 묻는 경우는 아님).
+            // 이번에 2Captcha로 풀어 봤을 때만 "3번 실패"라고 한다.
             if (accountProblem) {
                 updateDeleteProgressStatus("⚠️ $TWO_CAPTCHA_ACCOUNT_NOTICE · 캡챠를 직접 풀어 주세요")
             } else if (retryCount > 0) {
@@ -1748,7 +1826,6 @@ class DccleanerExecutionEngine(
             if (!pauseCurrentTask(
                     DeleteTaskState.CAPTCHA_REQUIRED,
                     CAPTCHA_NOTICE_BODY,
-                    captchaRequired = true,
                     notify = false
                 )
             ) return null
@@ -1774,46 +1851,30 @@ class DccleanerExecutionEngine(
                     } finally { lastTryAt = currentTimeMillis() }
                     // 캡챠가 풀렸다고 확실히 알 때만 이어 간다: 지워졌거나, 디시가 이 대상에 확정 답(삭제 확인·실패 응답)을 줬을 때.
                     // 네트워크 끊김·로그인 만료·빈 응답은 같은 대상을 다음 확인 때 다시 해 본다(못 지움으로 넘기지 않는다).
-                    // 그사이 사용자가 닫았으면 아래 닫고 재개 길이 같은 대상을 다시 지운다.
+                    // 그사이 키를 넣었으면 루프를 나가 아래에서 같은 대상을 자동으로 푼다.
                     if (!captchaRecheckSettled(retry)) continue
-                    // 그사이 사용자가 닫았거나 키를 넣어 이미 재개했어도 이번 결과가 같은 대상의 결과라 그대로 쓴다.
+                    // 그사이 키를 넣어 이미 재개했어도 이번 결과가 같은 대상의 결과라 그대로 쓴다.
                     if (_captchaFlag.value) {
                         _captchaFlag.value = false
                         _showCaptchaDialog.value = false
                         resetCaptchaEstimateCycle()
-                        cleaner.resetCaptchaState()
-                        if (!updateTask {
-                                it.copy(state = DeleteTaskState.RUNNING, statusMessage = "캡챠 해결 완료, 삭제 재개 중", captchaRequired = false)
-                            }) return null
+                        if (!updateTask { it.copy(state = DeleteTaskState.RUNNING) }) return null
                         updateDeleteProgressStatus("✅ 캡챠가 풀려 이어서 지워요")
                     }
-                    return CaptchaDeleteResult(result = retry, solvedManually = true)
+                    return retry
                 }
             } finally {
                 lockOn(methodSpeedCaptchaWait) { methodSpeedCaptchaWait.end(currentTimeMillis()) }
             }
             if (currentCoroutineContext().isActive && !_captchaFlag.value) {
-                val solveWithUpdatedKey = _isTwoCaptchaConfigured.value && twoCaptchaKeyGeneration != keyAtPrompt
+                // 기다리는 동안 키를 등록했다: 처음 캡챠처럼 여러 번 시도하고, 그래도 안 되면 다시 직접 풀게 한다.
                 delay(timing.captchaSettleDelayMillis)
-                if (!updateTask {
-                        it.copy(
-                            state = DeleteTaskState.RUNNING,
-                            statusMessage = "캡챠 해결 완료, 삭제 재개 중",
-                            captchaRequired = false
-                        )
-                    }) return null
-                // 기다리는 동안 키를 등록했으면 처음 캡챠처럼 여러 번 시도하고, 그래도 안 되면 다시 직접 풀게 한다.
-                if (solveWithUpdatedKey) return handleCaptcha(cleaner, postNo, deleteType, galleryName, postCount, deleteQuestionPosts)
-                val result = cleaner.deletePost(postNo, deleteType, solveCaptcha = false, deleteQuestionPosts = deleteQuestionPosts)
-                // 캡챠를 풀지 않고 재개했으면 이 글을 못 지운 것으로 넘기지 않고 캡챠 창을 다시 띄운다(같은 키로 2Captcha를 또 쓰지 않는다).
-                if (result is DeleteResult.Error && isCaptchaError(result.message)) {
-                    return handleCaptcha(cleaner, postNo, deleteType, galleryName, postCount, deleteQuestionPosts, useTwoCaptcha = false)
-                }
-                return CaptchaDeleteResult(result = result, solvedManually = true)
+                if (!updateTask { it.copy(state = DeleteTaskState.RUNNING) }) return null
+                return handleCaptcha(cleaner, postNo, deleteType, deleteQuestionPosts)
             }
             return null
         }
-        return CaptchaDeleteResult(result = deleteResult, solvedManually = false)
+        return deleteResult
     }
 
     /** 2Captcha 잔액·키 문제: 이 작업(다음 단계 포함)에서는 2Captcha를 끄고 직접 풀게 한다. 기기에 저장한 키는 그대로다. */
@@ -1844,10 +1905,16 @@ class DccleanerExecutionEngine(
 internal const val HAND_OFF_PAUSE_MESSAGE = "초고속 삭제로 바꾸려고 멈췄어요"
 /** 삭제·확인 요청이 연달아 이만큼 실패하면 멈춘다(로그인 풀림·차단·연결 끊김에 남은 것을 모두 못 지움으로 넘기지 않게). */
 internal const val FAILURE_STREAK_LIMIT = 3
+/** 일반 삭제가 지금 답을 기다리는 것. 다른 기능의 막힘을 삭제 화면이 제 것으로 알리지 않게 한다. */
+internal enum class DeleteWait { NONE, POST, GALLOG }
+internal val deleteWait = MutableStateFlow(DeleteWait.NONE)
+/** 갤로그 막힘(한 번에 약 20분)을 잇달아 기다리는 횟수. 넘으면 멈춘다. */
+internal const val GALLOG_BLOCK_WAITS = 3
 /** 목록 줄을 읽지 못해 건너뛴 갤러리의 결과 글자(끝 화면 "갤러리별 결과"에 빨갛게 보인다). */
 internal const val UNREADABLE_GALLERY_RESULT = "목록을 읽지 못해 건너뜀"
 /** 목록 한 쪽을 못 받았을 때 더 받아 보는 횟수(갤로그 막힘이 아닐 때). */
 internal const val LIST_READ_RETRIES = 2
+internal const val BOARD_BLOCKED_PAUSE_MESSAGE = "디시가 오래 막고 있어서 멈췄어요. $RESTART_HINT."
 internal const val FAILURE_STREAK_PAUSE_MESSAGE = "연결이 끊겼거나 로그인이 풀려서 멈췄어요. $RESTART_HINT."
 /** 2Captcha가 잔액 0·키 오류로 답했을 때 알리는 말(캡챠 화면도 이 말이 로그에 있으면 보인다). */
 const val TWO_CAPTCHA_ACCOUNT_NOTICE = "2Captcha 잔액·키를 확인해 주세요"
@@ -1891,11 +1958,6 @@ internal fun dcFailMessage(result: DeleteResult.Error): String? {
 /** 지금 같은 대상을 다시 지워 볼지. 앱으로 막 돌아왔으면 늘, 아니면 마지막 시도 뒤 [captchaRecheckInterval]이 지났을 때. */
 internal fun captchaRecheckDue(sinceShownMillis: Long, sinceLastTryMillis: Long, foreground: Boolean, justReturned: Boolean): Boolean =
     justReturned || captchaRecheckInterval(sinceShownMillis, foreground)?.let { sinceLastTryMillis >= it } == true
-
-private data class CaptchaDeleteResult(
-    val result: DeleteResult,
-    val solvedManually: Boolean
-)
 
 private fun String.isGuestbookProblemLog(): Boolean =
     startsWith("⚠️") || startsWith("❌")

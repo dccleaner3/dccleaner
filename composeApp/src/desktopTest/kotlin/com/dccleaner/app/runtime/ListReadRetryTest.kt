@@ -58,11 +58,12 @@ class ListReadRetryTest {
     }
 
     @Test fun aBlockedPageCountIsNotReadAgain() = runBlocking {
-        Run { req, _ -> if (req.url.queryParameter("p") == "1") FakeDc.Reply(403, "") else null }.use { run ->
+        Run { req, _ -> if (req.url.queryParameter("p") == "1" && req.url.queryParameter("cno") != null) FakeDc.Reply(403, "") else null }.use { run ->
             run.run(newest = false)
             assertFalse(run.controller.isCompleted.value)
             assertTrue("페이지 수를 불러오지 못했어요" in run.controller.stopReason.value.orEmpty(), "${run.controller.stopReason.value}")
-            assertEquals(1, run.listRequests(1))
+            // 시작 기준(전체 목록 1쪽) 1번 + 막힌 쪽 수 1번.
+            assertEquals(2, run.listRequests(1))
         }
     }
 

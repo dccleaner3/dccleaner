@@ -66,7 +66,7 @@ loader = """
     '@keyframes dcc-spin{to{transform:rotate(360deg)}}',
     '@keyframes dcc-blink{from{opacity:1}to{opacity:.3}}',
     '@media (prefers-reduced-motion:reduce){#dcc-open .dcc-sp,#dcc-open .dcc-dot{animation:none}}',
-    '#dcc-notice{display:flex;align-items:center;gap:8px;width:calc(var(--dcc-w,100vw) - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));padding:10px 14px;border-radius:16px;background:#F2F2F7;color:#1C1C1E;font-size:13px;line-height:1.35;box-shadow:0 4px 16px rgba(0,0,0,.18)}',
+    '#dcc-notice{display:flex;align-items:center;gap:8px;width:calc(var(--dcc-w,100vw) - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));padding:10px 14px;border-radius:16px;background:#F3F4F8;color:#1C1C1E;font-size:13px;line-height:1.35;box-shadow:0 4px 16px rgba(0,0,0,.18)}',
     '#dcc-notice b{font-weight:600}',
     '#dcc-notice .dcc-t{flex:1;min-width:0}',
     '#dcc-notice button{flex:none;width:44px;height:44px;margin:-10px -10px -10px 0;padding:0;border:0;background:none;color:inherit;font:400 22px/44px -apple-system,sans-serif;cursor:pointer;-webkit-appearance:none;appearance:none}',
@@ -103,7 +103,7 @@ loader = """
     b.addEventListener('touchstart', () => {}, { passive: true });
     return b;
   };
-  // 아이폰은 갤로그 링크가 보통 모바일 갤로그(m.dcinside.com/gallog/아이디)로 간다. 삭제·리캡은 PC 갤로그 주소에서만 할 수 있어서(같은 사이트 요청)
+  // 아이폰은 갤로그 링크가 보통 모바일 갤로그(m.dcinside.com/gallog/아이디)로 간다. 삭제는 PC 갤로그 주소에서만 할 수 있어서(같은 사이트 요청)
   // 모바일 갤로그에는 버튼만 두고, 누르면 PC 갤로그로 옮겨 가 바로 연다.
   if (location.hostname === 'm.dcinside.com') {
     const m = location.pathname.match(new RegExp('^/gallog/([A-Za-z0-9_]{2,40})(/|$)'));
@@ -262,7 +262,7 @@ loader = """
     try { const v = localStorage.getItem('dcc-pref:dark'); if (v === 'true' || v === 'false') return v === 'true'; } catch (e) {}
     try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { return false; }
   };
-  const appBg = dark => dark ? '#111114' : '#F2F2F7';
+  const appBg = dark => dark ? '#101215' : '#F3F4F8';
   // 갤로그는 PC 페이지라 아이폰이 980px로 그리고 축소해 보여 준다. 열 때만 폰 폭으로 바꾸고 닫으면 되돌린다.
   // 사파리 위 상태 표시줄 색(theme-color)·color-scheme도 열 때 앱 바탕으로 바꾸고 닫으면 되돌린다.
   const viewport = (() => {
@@ -421,7 +421,7 @@ loader = """
         showLabel();
         markOpen();
         try { sessionStorage.removeItem('dcc-open-fail'); } catch (e) {}
-        // 웹어셈블리는 시작 때, 글꼴은 첫 프레임 전에 다 받았고(앱이 바이트를 들고 공유 이미지에도 쓴다) 다시 받는 곳이 없어 Blob을 놓는다.
+        // 웹어셈블리는 시작 때, 글꼴은 첫 프레임 전에 다 받았고(앱이 바이트를 들고 갤창랭킹 이미지에도 쓴다) 다시 받는 곳이 없어 Blob을 놓는다.
         // X로 닫았다 열면 같은 화면을 다시 보일 뿐이고, 새로고침은 스크립트가 처음부터 다시 돈다. fetch 가로채기는 남겨 또 받아도 디시로 가지 않는다.
         for (const u of new Set(Object.values(urls))) URL.revokeObjectURL(u);
         console.log('[dcc] 여는 데 ' + Math.round(performance.now() - t0) + 'ms');
@@ -443,17 +443,12 @@ loader = """
   if (window.visualViewport) window.visualViewport.addEventListener('resize', fit);
   fit();
   document.body.appendChild(open);
-  // "디시 로그인"(클리너) 또는 리캡의 "로그인하고 만들기"로 로그인하고 같은 갤로그로 돌아왔으면(10분 안, 로그인한 채) 연다(리캡이면 바로 만든다).
+  // "디시 로그인"으로 로그인하고 같은 갤로그로 돌아왔으면(10분 안, 로그인한 채) 연다.
   // 로그인을 그만두고 뒤로 와 사파리가 예전 페이지를 그대로 되살리면 이 스크립트가 다시 돌지 않으니 그때 표시를 지운다.
-  const forget = () => { try { sessionStorage.removeItem('dcc-recap-return'); } catch (e) {} };
-  window.addEventListener('pageshow', e => {
-    if (!e.persisted) return;
-    forget();
-    // 로그인하고 돌아와 내 갤로그로 옮겨 간 페이지면 리캡 화면이 빈 채로 되살아나서 새로 읽는다.
-    if (window.__dccMoved) location.reload();
-  });
+  const forget = () => { try { sessionStorage.removeItem('dcc-login-return'); } catch (e) {} };
+  window.addEventListener('pageshow', e => { if (e.persisted) forget(); });
   let back = null;
-  try { back = JSON.parse(sessionStorage.getItem('dcc-recap-return') || 'null'); } catch (e) {}
+  try { back = JSON.parse(sessionStorage.getItem('dcc-login-return') || 'null'); } catch (e) {}
   forget();
   // 읽고 바로 지운다: 여는 도중 탭이 또 죽으면 다시 불러와도 저절로 열지 않는다(되풀이 방지). 화면이 뜨면 다시 적는다.
   let wasOpen = false;
@@ -462,13 +457,8 @@ loader = """
   const loginBtn = document.querySelector('a.btn_top_loginout');
   const loggedIn = !!loginBtn && loginBtn.textContent.trim() === '로그아웃';
   if (back && back.uid && back.uid.toLowerCase() === pageUid && loggedIn && Date.now() - Number(back.t) < 10 * 60000) {
-    // 예전 표시(tab 없음)는 리캡이다.
-    const tab = back.tab || 'recap';
-    window.__dccOpenTab = tab;
-    window.__dccAutoStart = tab === 'recap';
-    window.__dccAutoHop = !!back.hop;
     open.click();
-  } else if (location.hash === '#dcc-open' || location.hash === '#dcc-recap') {
+  } else if (location.hash === '#dcc-open') {
     // 모바일 갤로그의 버튼으로 왔으면 바로 연다(주소의 표시는 지워 새로고침해도 다시 열리지 않게).
     history.replaceState(null, '', location.pathname + location.search);
     open.click();

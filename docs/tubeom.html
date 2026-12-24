@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>투범 댓글 차단 목록 – 복사해서 디시 앱에 붙여넣기 | 디시클리너</title>
+<meta name="description" content="투표 거부 도배 매크로(투범, 투표는 범죄다) 댓글을 막는 디시 앱 차단 단어 목록이에요. '투표' 한 단어와, '투 범'·'투.표'처럼 투표 글자를 피해 간 투범 문구를 한 번에 복사해 붙여 넣으세요.">
+<link rel="canonical" href="https://dccleaner3.github.io/dccleaner/tubeom.html">
+<meta property="og:title" content="투범 댓글 차단 목록 | 디시클리너">
+<meta property="og:description" content="투범 댓글을 거의 다 가리는 차단 단어 목록. 복사해서 디시 앱에 붙여넣기.">
+<meta property="og:url" content="https://dccleaner3.github.io/dccleaner/tubeom.html">
+<meta property="og:image" content="https://dccleaner3.github.io/dccleaner/assets/og-image.png">
+<meta property="og:locale" content="ko_KR">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#0969da">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<style>
+:root {
+  --bg: #f2f4f6; --card: #ffffff; --text: #191f28; --sub: #6b7684; --faint: #8b95a1;
+  --line: #e5e8eb; --chip: #f2f4f6; --blue: #3182f6; --blue-weak: #e8f3ff; --blue-text: #1b64da;
+  --green: #12805c; --orange: #b25e00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17171c; --card: #212127; --text: #f2f4f6; --sub: #a3a9b1; --faint: #7e858e;
+    --line: #34343c; --chip: #2c2c35; --blue: #4c95ff; --blue-weak: #1f2b40; --blue-text: #8fbcff;
+    --green: #4cc38a; --orange: #ffb44c;
+    --blue: #2a6fdb;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
+  word-break: keep-all; overflow-wrap: break-word; -webkit-font-smoothing: antialiased;
+}
+main { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
+a { color: var(--blue-text); }
+.brand { display: inline-block; font-size: 15px; font-weight: 700; color: var(--sub); text-decoration: none; padding: 8px 0; }
+h1 { font-size: 26px; line-height: 1.35; margin: 12px 0 8px; letter-spacing: -0.02em; }
+.lead { margin: 0 0 8px; color: var(--sub); font-size: 15px; line-height: 1.6; }
+.meta { margin: 0 0 24px; color: var(--faint); font-size: 13px; font-variant-numeric: tabular-nums; }
+.card { background: var(--card); border-radius: 20px; padding: 20px; margin-bottom: 12px; }
+.card h2 { font-size: 18px; margin: 0 0 4px; letter-spacing: -0.01em; }
+.card .desc { margin: 0 0 16px; color: var(--sub); font-size: 14px; line-height: 1.6; }
+ol.steps { margin: 0 0 16px; padding: 0; list-style: none; counter-reset: step; }
+ol.steps li { counter-increment: step; position: relative; padding: 0 0 12px 34px; font-size: 15px; line-height: 1.55; }
+ol.steps li::before {
+  content: counter(step); position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 12px;
+  background: var(--blue-weak); color: var(--blue-text); font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+}
+ol.steps b { font-weight: 700; }
+ol.steps small { color: var(--sub); font-size: 13px; }
+.btn {
+  display: flex; align-items: center; justify-content: center; width: 100%; min-height: 54px; border: 0; cursor: pointer;
+  border-radius: 14px; background: var(--blue); color: #fff; font: inherit; font-size: 16px; font-weight: 700; text-decoration: none;
+}
+.btn.sub { background: var(--chip); color: var(--text); min-height: 48px; font-size: 15px; }
+.btn[hidden] { display: none; }
+.note { margin: 10px 2px 0; font-size: 13px; color: var(--sub); line-height: 1.6; }
+.list { margin: 4px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.list li { padding: 10px 2px; border-bottom: 1px solid var(--line); font-size: 14px; line-height: 1.55; }
+.more { display: block; width: 100%; margin: 8px 0 12px; min-height: 44px; border: 0; background: none; color: var(--blue-text); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #191f28; color: #fff; padding: 12px 18px; border-radius: 12px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.toast.show { opacity: 1; }
+@media (prefers-color-scheme: dark) { .toast { background: #e5e5ea; color: #191f28; } }
+details { border-top: 1px solid var(--line); }
+details:first-of-type { border-top: 0; }
+summary { cursor: pointer; padding: 14px 0; font-size: 15px; font-weight: 600; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: "＋"; float: right; color: var(--faint); }
+details[open] summary::after { content: "－"; }
+details p { margin: 0 0 14px; font-size: 14px; color: var(--sub); line-height: 1.7; }
+.foot { margin: 20px 4px 0; font-size: 13px; color: var(--sub); line-height: 1.7; }
+</style>
+</head>
+<body>
+<main>
+  <a class="brand" href="./">디시클리너</a>
+  <h1>투범 댓글 차단 목록</h1>
+  <p class="lead">투표 거부 도배 매크로(투범) 댓글을 막는 차단 단어예요. ‘투표’ 한 단어와, ‘투 범’·‘투.표’처럼 투표 글자를 피해 간 투범 문구를 모았어요. 붙여 넣으면 투범 댓글을 거의 다 가려요.</p>
+  <p class="meta" id="meta">목록 불러오는 중…</p>
+
+  <section class="card" aria-labelledby="app-title">
+    <h2 id="app-title">디시 앱에 넣기</h2>
+    <ol class="steps">
+      <li>아래 <b>목록 전체 복사</b>를 눌러요.</li>
+      <li>디시 앱 <b>차단 설정 → 단어</b> 칸에 붙여 넣어요.<br><small>한 줄이 단어 하나로 들어가요.</small></li>
+    </ol>
+    <button type="button" class="btn" id="copy" disabled>목록 전체 복사</button>
+    <p class="note">목록이 바뀌면 다시 복사해 붙여 넣으세요.</p>
+  </section>
+
+  <section class="card" aria-labelledby="cleaner-title">
+    <h2 id="cleaner-title">내 글에 달린 투범 댓글 지우기</h2>
+    <p class="desc">디시 앱 차단은 내 화면에서만 가려요. 디시클리너 <a href="comment-auto-delete.html">댓글 자동 정리</a>에서 <b>투범 댓글도 지우기</b>를 켜면 새로 쓴 내 글의 투범 댓글을 지워요.</p>
+  </section>
+
+  <section class="card" aria-labelledby="list-title">
+    <h2 id="list-title">차단 단어 목록</h2>
+    <ul class="list" id="list"></ul>
+    <button type="button" class="more" id="more" hidden></button>
+    <a class="btn sub" id="download" href="#" download="투범-차단-목록.txt">텍스트 파일로 받기</a>
+  </section>
+
+  <section class="card" aria-label="자주 묻는 질문">
+    <details>
+      <summary>투범이 뭐예요?</summary>
+      <p>‘투표는 범죄다’의 줄임말로, 여러 갤러리 글마다 투표 거부를 부추기는 댓글을 수십 개씩 다는 도배 매크로를 부르는 말이에요. 문장은 매번 조금씩 바꾸지만 같은 문구를 여러 글에 되풀이해 달아요.</p>
+    </details>
+    <details>
+      <summary>‘투표’는 왜 들어 있나요?</summary>
+      <p>투범 댓글은 대부분 ‘투표’가 들어 있어서 이 한 단어로 거의 다 막혀요. 나머지는 ‘투 범’, ‘투.표’처럼 띄우거나 점을 찍어 피해 가는데, 그걸 나머지 줄이 막아요. 갤러리 투표나 선거 얘기처럼 평범한 댓글도 같이 가려지니, 싫으면 붙여 넣은 뒤 ‘투표’만 지우세요.</p>
+    </details>
+    <details>
+      <summary>새 문구는 어떻게 막나요?</summary>
+      <p>여러 갤러리에서 투범 댓글을 계속 모아 목록을 고쳐요. 디시 앱은 다시 복사해 붙여 넣으면 되고, 디시클리너는 하루에 한 번 알아서 새 목록을 받아요.</p>
+    </details>
+  </section>
+
+  <div class="foot">
+    <p>목록은 여러 갤러리의 공개 댓글에서 투범 매크로가 단 댓글을 골라 만들었어요. 디시클리너 자동 정리는 지우면 되돌릴 수 없어서 ‘투표’ 없이, 평범한 댓글에 없는 투범 문구로만 지워요.</p>
+  </div>
+</main>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(function () {
+  "use strict";
+  var sentences = [];
+  var shown = 30;
+  var $ = function (id) { return document.getElementById(id); };
+  var fmt = function (n) { return n.toLocaleString("ko-KR"); };
+
+  function toast(text) {
+    var t = $("toast"); t.textContent = text; t.classList.add("show");
+    clearTimeout(toast.timer); toast.timer = setTimeout(function () { t.classList.remove("show"); }, 1800);
+  }
+
+  function renderList() {
+    var list = $("list"); list.textContent = "";
+    sentences.slice(0, shown).forEach(function (s) {
+      var li = document.createElement("li"); li.textContent = s; list.appendChild(li);
+    });
+    var more = $("more");
+    more.hidden = sentences.length <= shown;
+    more.textContent = "전체 " + fmt(sentences.length) + "개 보기";
+  }
+
+  fetch("tubeom.json", { cache: "no-cache" }).then(function (r) {
+    if (!r.ok) throw new Error(r.status); return r.json();
+  }).then(function (data) {
+    // 디시 앱은 가리기만 해서 "투표" + 투표 없는 투범 문구(dcapp)를 준다. 자동 정리가 쓰는 sentences는 앱이 받는다.
+    sentences = (data.dcapp || data.sentences || []).filter(function (s) { return typeof s === "string" && s.trim().length > 0 && s.indexOf("\n") < 0; });
+    $("meta").textContent = "단어 " + fmt(sentences.length) + "개 · " + (data.updated || "") + " 고침";
+    $("copy").disabled = false;
+    $("copy").textContent = "목록 전체 복사 (" + fmt(sentences.length) + "개)";
+    var blob = new Blob([sentences.join("\n") + "\n"], { type: "text/plain;charset=utf-8" });
+    $("download").href = URL.createObjectURL(blob);
+    renderList();
+  }).catch(function () {
+    $("meta").textContent = "목록을 불러오지 못했어요. 새로고침해 주세요.";
+  });
+
+  $("more").addEventListener("click", function () { shown = sentences.length; renderList(); });
+
+  // 토스트가 사라져도 다음 할 일이 보이게 버튼 글자를 잠깐 바꾼다.
+  function copied() {
+    toast(fmt(sentences.length) + "개 복사했어요");
+    var b = $("copy"), label = "목록 전체 복사 (" + fmt(sentences.length) + "개)";
+    b.textContent = "복사했어요 · 이제 디시 앱에 붙여 넣으세요";
+    clearTimeout(copied.timer); copied.timer = setTimeout(function () { b.textContent = label; }, 3000);
+  }
+
+  $("copy").addEventListener("click", function () {
+    var text = sentences.join("\n");
+    (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(function () {
+      copied();
+    }, function () {
+      var ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      if (ok) copied(); else toast("복사하지 못했어요 · 텍스트 파일로 받아 주세요");
+      ta.remove();
+    });
+  });
+
+})();
+</script>
+</body>
+</html>

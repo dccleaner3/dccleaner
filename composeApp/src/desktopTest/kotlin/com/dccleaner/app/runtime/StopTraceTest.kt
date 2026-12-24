@@ -178,11 +178,13 @@ class StopTraceTest {
             assertTrue(controller.isDeleting.value)
             assertEquals(true, store.load()?.running)
             captcha.set(false)
-            controller.resolveCaptcha()
+            // 앱으로 돌아오면 바로 다시 지워 본다.
+            ScreenInView.foreground = false
+            ScreenInView.foreground = true
             awaitStopped(controller)
             assertTrue(controller.isCompleted.value)
             waitFor { starts.get() >= 2 && stops.get() == starts.get() }
-        } finally { controller.close() }
+        } finally { ScreenInView.foreground = false; controller.close() }
     }
 
     /** 앞 테스트의 엔진이 늦게 놓은 hold가 남아 있으면 첫 hold가 플랫폼을 부르지 않으므로 기다린다. */

@@ -37,7 +37,7 @@ fun main(args: Array<String>) {
         if (!DesktopSingleInstanceLock.signalRunningInstance()) System.err.println("DCCleaner Mobile is already running.")
         return
     }
-    // 삭제·리캡·갤창랭킹이 도는 동안 PC가 잠들지 않게 한다.
+    // 삭제·갤창랭킹이 도는 동안 PC가 잠들지 않게 한다.
     KeepAwake.platform = ::desktopKeepAwake
     // 두 번째 실행이 보낸 "앞으로" 요청. 창이 뜨기 전에 와도 잃지 않게 횟수로 센다.
     val activations = MutableStateFlow(0)

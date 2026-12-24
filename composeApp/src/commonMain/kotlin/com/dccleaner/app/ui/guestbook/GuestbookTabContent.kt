@@ -1,35 +1,40 @@
 package com.dccleaner.app.ui.guestbook
 
 import com.dccleaner.app.text.grouped
+import com.dccleaner.app.network.LIST_LINK_KEEP_MS
+import com.dccleaner.app.network.loadListLinks
+import com.dccleaner.app.platform.currentTimeMillis
 
+import com.dccleaner.app.ui.theme.DialogButtons
 import com.dccleaner.app.ui.dialog.GuestbookConfirmDialog
 import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.ui.shared.DescriptionWithHelp
 import com.dccleaner.app.ui.shared.PinnedBottomBar
+import com.dccleaner.app.ui.screen.SheetSwitchRow
 
 import com.dccleaner.app.model.*
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -44,6 +49,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -57,9 +67,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.dccleaner.app.ui.theme.AppCard
 import com.dccleaner.app.ui.theme.BusyIndicator
+import com.dccleaner.app.ui.theme.SoftButton
 import com.dccleaner.app.ui.theme.tabularNums
 import com.dccleaner.app.ui.card.UndoRow
+import com.dccleaner.app.util.trySetText
 
 /** 이보다 많으면 받는 사람 칸 대신 개수만 보여 준다. 수만 줄을 입력칸에 그리면 글자를 칠 때마다 멈춘다. */
 internal const val LARGE_USER_LIST_LINES = 1_000
@@ -84,6 +97,8 @@ fun GuestbookTabContent(
     onUserListTextChange: (String) -> Unit,
     messageText: String,
     onMessageTextChange: (String) -> Unit,
+    secret: Boolean,
+    onSecretChange: (Boolean) -> Unit,
     showConfirmDialog: Boolean,
     onShowConfirmDialogChange: (Boolean) -> Unit,
     isSending: Boolean,
@@ -99,17 +114,23 @@ fun GuestbookTabContent(
     onFilterCachedUsers: suspend (List<String>) -> GuestbookCacheFilterResult,
     onClearCachedUsers: suspend () -> Boolean,
     onResolveUserList: suspend (String) -> String,
-    onStartGuestbookSend: (List<String>, String) -> Unit,
+    onStartGuestbookSend: (List<String>, String, Boolean) -> Unit,
     onOpenRanking: () -> Unit,
     /** 보내는 중에 보내기 버튼을 누르면 닫아 둔 진행 창을 다시 연다(더보기 줄과 같게). */
     onOpenProgress: () -> Unit,
     /** 방금 보낸 명단. 같은 명단을 다시 보내려 하면 확인 창이 알린다. */
     justSentIds: List<String>? = null,
 ) {
-    val primaryColor = uiColors.primary
-    val cardColor = uiColors.card
     var isLoadingRawList by remember { mutableStateOf(false) }
     var rawListError by remember { mutableStateOf<String?>(null) }
+    // 여러 링크 중 몇 개를 읽었는지와, 중간에 실패했을 때 다시 읽지 않을 글(모두 읽으면 비운다).
+    var linkDone by remember { mutableStateOf(0) }
+    var linkTotal by remember { mutableStateOf(0) }
+    val loadedLinks = remember { mutableMapOf<String, String>() }
+    var loadedLinksSince by remember { mutableStateOf(0L) }
+    // 막혀서 쉬는 중(최대 1분). 멈춘 것처럼 보이지 않게 알린다.
+    var linkResting by remember { mutableStateOf(false) }
+    val latestMessageText by rememberUpdatedState(messageText)
     // 확인을 마친 보낼 명단. 칸의 글이 바뀌면(직접 고치든, 진행 창의 "실패한 N명 다시 보내기"·"보내지 않은 N명만 남기기"든) 버린다.
     var resolvedUserIds by remember(userListText) { mutableStateOf<List<String>?>(null) }
     var cachedSkippedCount by remember(userListText) { mutableStateOf(0) }
@@ -132,6 +153,9 @@ fun GuestbookTabContent(
     val rawLinkCount = remember(userListText) { if (isRawLinkInput) recipientLines(userListText).size else 0 }
     val skippedLines = remember(userListText) { if (isRawLinkInput) 0 else recipientLines(userListText).size - userIds.size }
     val latestOnUserListTextChange by rememberUpdatedState(onUserListTextChange)
+    // 붙여넣기로 큰 명단이 되면 칸이 개수 카드로 바뀌는데, 사라지는 칸이 붙여넣기 전 글자를 한 번 더 보낸다(포커스를 놓을 때).
+    // 그 값이 명단을 덮어 칸이 비지 않게, 큰 명단인 동안 칸에서 오는 값은 버린다(카드의 비우기·되돌리기는 칸을 거치지 않는다).
+    val latestIsLargeList by rememberUpdatedState(isLargeList)
     val latestOnMessageTextChange by rememberUpdatedState(onMessageTextChange)
     val handleUserListTextChange: (String) -> Unit = remember {
         { value ->
@@ -145,7 +169,11 @@ fun GuestbookTabContent(
         { value -> latestOnMessageTextChange(value) }
     }
 
-    val distinctIdCount = remember(userIds) { userIds.distinct().size }
+    val distinctIds = remember(userIds) { userIds.distinct() }
+    val distinctIdCount = distinctIds.size
+    val clipboard = LocalClipboardManager.current
+    // 명단을 복사했는지(false면 너무 길어 실패). 명단이 바뀌면 지운다.
+    var listCopied by remember(userListText) { mutableStateOf<Boolean?>(null) }
     val isBusy = isSending || isLoadingRawList || isApplyingCache
     val hasRecipients = isRawLinkInput || userIds.isNotEmpty()
     val canSend = !isBusy && hasRecipients && messageText.isNotBlank()
@@ -153,54 +181,76 @@ fun GuestbookTabContent(
     val allCachedMessage = "모두 이미 보낸 사람이에요. 다시 보내려면 보낸 기록을 지워 주세요."
     val placeholderColor = uiColors.textSecondary
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // 인원 표시의 앞 "N명"은 제목 오른쪽에 크게, 나머지(중복·건너뜀)는 칸 아래 작은 줄로 나눈다.
+    val countParts = if (isLoadingRawList || isRawLinkInput) emptyList()
+        else recipientCountLabel(userIds.size, distinctIdCount, skippedLines)?.split(" · ").orEmpty()
+    val countNotes = if (distinctIdCount > 0) countParts.drop(1) else countParts
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (userListText.isBlank() && messageText.isBlank()) {
             DescriptionWithHelp("여러 사람의 방명록에 같은 글을 한 번에 남겨요", "guestbook", uiColors)
         }
 
-        GuestbookSectionLabel("받는 사람", uiColors)
-        GuestbookCard(uiColors) {
-            if (isLargeList) Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(uiColors.surfaceVariant, RoundedCornerShape(12.dp))
-                    .padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    // 아래 인원 표시("N명 · 중복 N줄 뺌")와 같은 수로 보이게 겹친 줄은 한 번만 센다.
-                    Text(
-                        "식별코드 ${grouped((distinctIdCount).toLong())}개",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        "${userIds.take(3).joinToString(", ")} 외",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = uiColors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        clearedList = userListText
-                        handleUserListTextChange("")
-                    },
-                    // 보낸 기록을 확인하는 중에 비우면 끝난 뒤 예전 명단으로 확인 창이 뜬다.
-                    enabled = !isBusy
+        AppCard(uiColors) {
+            CardHeader("받는 사람") {
+                // 보낸 기록까지 확인했으면 실제로 보낼 수를 보인다.
+                val sending = resolvedUserIds?.size
+                if (sending != null) Text("${grouped(sending.toLong())}명", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                    color = if (sending == 0) uiColors.textSecondary else Color.Unspecified)
+                else if (distinctIdCount > 0 && countParts.isNotEmpty()) Text(countParts.first(),
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            }
+            if (isLargeList) {
+                // 자리가 되면 한 줄, 좁거나 글씨가 크면 버튼이 다음 줄로 내려간다.
+                FlowRow(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(uiColors.surfaceVariant, MaterialTheme.shapes.medium)
+                        .padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("비우기", color = if (isBusy) uiColors.textSecondary else uiColors.danger)
+                    // 인원은 제목 옆에 이미 크게 있어 누가 들었는지만 보인다.
+                    Text(
+                        "${userIds.take(3).joinToString(", ")}\u00A0외",
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    // 버튼 글자가 꺾이지 않는 폭을 최소로 알려, 모자라면 글자를 접지 말고 줄을 바꾸게 한다.
+                    Row(Modifier.weight(1f).width(IntrinsicSize.Max), horizontalArrangement = Arrangement.End) {
+                        // 큰 명단은 칸이 없어 골라 복사할 수 없다. 겹친 줄은 뺀다.
+                        TextButton(onClick = { listCopied = clipboard.trySetText(distinctIds.joinToString("\n")) }) {
+                            Text("전체 복사", color = uiColors.primary)
+                        }
+                        TextButton(
+                            onClick = {
+                                clearedList = userListText
+                                handleUserListTextChange("")
+                            },
+                            // 보낸 기록을 확인하는 중에 비우면 끝난 뒤 예전 명단으로 확인 창이 뜬다.
+                            enabled = !isBusy
+                        ) {
+                            Text("비우기", color = if (isBusy) uiColors.textSecondary else uiColors.danger)
+                        }
+                    }
+                }
+                listCopied?.let { ok ->
+                    Text(
+                        (if (ok) "${grouped(distinctIdCount.toLong())}명 복사했어요" else "명단이 너무 길어 복사하지 못했어요").keepWords(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ok) uiColors.textSecondary else uiColors.warningText,
+                        modifier = Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }
+                    )
                 }
             } else OutlinedTextField(
                 value = userListText,
-                onValueChange = handleUserListTextChange,
-                placeholder = { Text("식별코드를 한 줄에 하나씩 써 주세요\n예) abc1234\n갤로그 주소도 돼요", color = placeholderColor) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp),
+                onValueChange = { if (!latestIsLargeList) handleUserListTextChange(it) },
+                placeholder = { Text("식별코드를 한 줄에 하나씩 써 주세요\n예) abc1234\n갤로그 주소도 돼요".keepWords(), color = placeholderColor) },
+                // 메시지 칸까지 한 화면에 들게 안내 글 높이에서 시작해 다섯 줄 반까지만 늘고, 그 뒤로는 칸 안에서 넘겨 본다(반쯤 걸친 줄이 더 있음을 알린다).
+                modifier = Modifier.fillMaxWidth().heightIn(min = 104.dp, max = 32.dp + with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() * if (fontScale > 1.15f) 4.5f else 5.5f }),
                 maxLines = Int.MAX_VALUE,
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
                 colors = dccleanerOutlinedTextFieldColors(uiColors),
                 // 보낸 기록 확인 중에도 잠근다. 그사이 고치면 확정 명단 없이 거르지 않은 명단이 나갈 수 있다(재검증 2026-11-22).
                 enabled = !isBusy
@@ -211,27 +261,19 @@ fun GuestbookTabContent(
                     clearedList = null
                 }
             }
-            // 인원 수는 칸 바로 아래 오른쪽에 둔다.
-            val countPill = if (isLoadingRawList || isRawLinkInput) null else recipientCountLabel(userIds.size, distinctIdCount, skippedLines)
-            if (countPill != null) {
-                // 건너뛴 줄만 주황(댓글 자동 정리와 같게). 좁은 폭에서는 두 줄까지, "·"는 다음 말에 붙여 줄 끝에 남지 않게 한다.
+            if (countNotes.isNotEmpty()) {
+                // 건너뛴 줄만 주황(댓글 자동 정리와 같게). "·"는 다음 말에 붙여 줄 끝에 남지 않게 한다.
                 Text(
                     buildAnnotatedString {
-                        countPill.split(" · ").forEachIndexed { i, part ->
+                        countNotes.forEachIndexed { i, part ->
                             if (i > 0) append(" ·\u00A0")
                             if (part.endsWith("줄 건너뜀")) withStyle(SpanStyle(color = uiColors.warningText)) { append(part.keepWords()) }
                             else append(part.keepWords())
                         }
                     },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = uiColors.primary,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .padding(top = 6.dp)
-                        .background(uiColors.primary.copy(alpha = 0.1f), RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                    style = MaterialTheme.typography.bodySmall,
+                    color = uiColors.textSecondary,
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
             // 모두 틀린 줄이면 보내기 버튼만 꺼져 까닭을 모른다. 무엇을 넣어야 하는지 알린다.
@@ -240,19 +282,20 @@ fun GuestbookTabContent(
                     "식별코드를 찾지 못했어요 · 영문·숫자로 된 식별코드나 갤로그 주소를 넣어 주세요".keepWords(),
                     style = MaterialTheme.typography.bodySmall,
                     color = uiColors.warningText,
-                    modifier = Modifier.padding(top = 6.dp)
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
             rawListError?.let {
                 Text(
-                    it,
+                    it.keepWords(),
                     style = MaterialTheme.typography.bodySmall,
                     color = uiColors.danger,
-                    modifier = Modifier.padding(top = 6.dp)
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
             val resolved = resolvedUserIds
             val statusText = when {
+                linkResting -> "사이트가 요청을 막아 잠시 쉬었다 다시 읽어요"
                 isLoadingRawList -> "명단 불러오는 중"
                 resolved != null -> buildString {
                     append("${grouped((resolved.size).toLong())}명에게 보내요")
@@ -262,104 +305,85 @@ fun GuestbookTabContent(
                 isRawLinkInput -> "링크 ${rawLinkCount}개 · 보낼 때 명단을 불러와요"
                 else -> null
             }
-            Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                if (statusText != null) Text(
-                    statusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = uiColors.textSecondary,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-                // 좁은 폭에서 두 버튼이 한 줄에 안 들어가면 글자를 쪼개지 않고 다음 줄로 넘긴다.
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    // 아이폰판은 보낸 기록과 링크 명단 받기가 같은 Userscripts 권한을 쓴다: 권한이 없으면(cacheEnabled false) 링크 안내도 숨긴다. 앱은 늘 보인다.
-                    if (cacheEnabled) TextButton(
-                        onClick = { showLinkHelp = !showLinkHelp },
-                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
-                    ) {
-                        Text(if (showLinkHelp) "링크 안내 닫기" else "링크로 넣는 법",
-                            style = MaterialTheme.typography.bodySmall, color = uiColors.primary)
-                    }
-                    // 갤창랭킹 결과 화면의 '방명록 받는 사람에 넣기'가 받는 사람을 채우고 여기로 돌아온다.
-                    // 명단 확인 중에 탭을 떠나면 확인 결과는 버려지고 확인 창만 남으니 그동안은 막는다.
-                    if (com.dccleaner.app.ui.screen.LocalScreenFeatures.current.galleryRanking) TextButton(
-                        onClick = onOpenRanking,
-                        enabled = !isBusy,
-                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
-                    ) {
-                        Text("갤창랭킹으로 식별코드 뽑기", style = MaterialTheme.typography.bodySmall,
-                            color = if (isBusy) uiColors.textSecondary else uiColors.primary)
-                    }
+            if (statusText != null) Text(
+                statusText.keepWords(),
+                style = MaterialTheme.typography.bodySmall,
+                color = uiColors.textSecondary,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            // 좁은 폭에서 두 버튼이 한 줄에 안 들어가면 글자를 쪼개지 않고 다음 줄로 넘긴다. 누르는 높이(48dp)가 카드 아래 여백을 겸한다.
+            FlowRow(Modifier.offset(y = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                // 아이폰판은 보낸 기록과 링크 명단 받기가 같은 Userscripts 권한을 쓴다: 권한이 없으면(cacheEnabled false) 링크 안내도 숨긴다. 앱은 늘 보인다.
+                if (cacheEnabled) TextButton(
+                    onClick = { showLinkHelp = !showLinkHelp },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                ) {
+                    Text(if (showLinkHelp) "링크 안내 닫기" else "링크로 넣는 법",
+                        style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = uiColors.primary)
+                }
+                // 갤창랭킹 결과 화면의 '방명록 받는 사람에 넣기'가 받는 사람을 채우고 여기로 돌아온다.
+                // 명단 확인 중에 탭을 떠나면 확인 결과는 버려지고 확인 창만 남으니 그동안은 막는다.
+                if (com.dccleaner.app.ui.screen.LocalScreenFeatures.current.galleryRanking) TextButton(
+                    onClick = onOpenRanking,
+                    enabled = !isBusy,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                ) {
+                    Text("갤창랭킹으로 식별코드 뽑기", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium,
+                        color = if (isBusy) uiColors.textSecondary else uiColors.primary)
                 }
             }
             if (showLinkHelp && cacheEnabled) {
                 Text(
-                    "식별코드만 줄마다 적힌 웹페이지 주소를 넣으면 명단을 불러와요. 식별코드와 주소는 함께 쓸 수 없어요.",
+                    "식별코드만 줄마다 적힌 웹페이지 주소를 넣으면 명단을 불러와요. 식별코드와 주소는 함께 쓸 수 없어요.".keepWords(),
                     style = MaterialTheme.typography.bodySmall,
-                    color = uiColors.textSecondary
+                    color = uiColors.textSecondary,
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
         }
 
-        Spacer(Modifier.height(4.dp))
-        GuestbookSectionLabel("메시지", uiColors)
-        GuestbookCard(uiColors) {
+        AppCard(uiColors) {
+            CardHeader("메시지") {
+                Text("${messageText.length}자", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+            }
             OutlinedTextField(
                 value = messageText,
                 onValueChange = handleMessageTextChange,
                 placeholder = { Text("남길 말을 써 주세요", color = placeholderColor) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(120.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 200.dp),
                 maxLines = Int.MAX_VALUE,
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
                 colors = dccleanerOutlinedTextFieldColors(uiColors),
                 enabled = !isSending
             )
-            Text(
-                "${messageText.length}자",
-                style = MaterialTheme.typography.bodySmall,
-                color = uiColors.textSecondary,
-                textAlign = TextAlign.End,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-            )
+            // 줄 안쪽 여백만큼 내려 위아래 간격을 맞춘다.
+            Box(Modifier.offset(y = 8.dp)) {
+                SheetSwitchRow(uiColors, secret, "비밀글로 보내기", null, onSecretChange, enabled = !isSending)
+            }
         }
 
-        if (cacheEnabled) {
-            Spacer(Modifier.height(4.dp))
-            GuestbookSectionLabel("보낸 기록", uiColors)
-            GuestbookCard(uiColors) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (cachedUserCount > 0) "${grouped((cachedUserCount).toLong())}명에게 보낸 적 있어요" else "아직 보낸 기록이 없어요",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            if (cachedUserCount > 0) "다음에 보낼 때 자동으로 빼요" else "보낸 사람은 다음부터 자동으로 빼요",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = uiColors.textSecondary,
-                            modifier = Modifier.padding(top = 3.dp)
-                        )
-                    }
-                    if (cachedUserCount > 0) {
-                        TextButton(
-                            onClick = { showClearCacheDialog = true },
-                            enabled = !isBusy && !isClearingCache
-                        ) {
-                            Text("기록 지우기", color = uiColors.danger)
-                        }
-                    }
+        if (cacheEnabled) AppCard(uiColors) {
+            Text(
+                (if (cachedUserCount > 0) "${grouped((cachedUserCount).toLong())}명에게 보낸\u00A0적\u00A0있어요" else "아직 보낸 기록이 없어요").keepWords(),
+                style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold
+            )
+            // 단추를 설명과 같은 줄에 두어 제목이 폭을 다 쓴다.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text((if (cachedUserCount > 0) "다음에 보낼 때 자동으로 빼요" else "보낸 사람은 다음부터 자동으로 빼요").keepWords(), Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+                if (cachedUserCount > 0) {
+                    Spacer(Modifier.width(12.dp))
+                    SoftButton("기록 지우기", { showClearCacheDialog = true }, enabled = !isBusy && !isClearingCache, compact = true, color = uiColors.danger)
                 }
             }
         }
 
-        // 받는 사람·메시지 칸 높이가 고정이라 작은 화면에서 밀리지 않게 탭 바 위에 고정한다(키보드가 올라오면 키보드 위).
+        // 작은 화면에서 밀리지 않게 탭 바 위에 고정한다(키보드가 올라오면 키보드 위).
         PinnedBottomBar {
             Button(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 52.dp),
+                    .heightIn(min = 56.dp),
                 onClick = {
                     if (isSending) {
                         onOpenProgress()
@@ -405,17 +429,14 @@ fun GuestbookTabContent(
                             val rawLinks = withContext(Dispatchers.Default) {
                                 parseRawLinks(userListText)
                             }
-                            val resolvedTexts = rawLinks.mapIndexed { index, url ->
-                                try {
-                                    onResolveUserList(url)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    val detail = e.message?.takeIf { it.isNotBlank() }
-                                        ?: "명단을 불러오지 못했어요"
-                                    error("${index + 1}번째 링크를 불러오지 못했어요: $detail")
-                                }
-                            }
+                            linkTotal = rawLinks.distinct().size
+                            // 지금 칸에 없는 링크와 오래된 글은 버린다.
+                            loadedLinks.keys.retainAll(rawLinks.toSet())
+                            if (currentTimeMillis() - loadedLinksSince > LIST_LINK_KEEP_MS) loadedLinks.clear()
+                            if (loadedLinks.isEmpty()) loadedLinksSince = currentTimeMillis()
+                            val resolvedTexts = loadListLinks(rawLinks, loadedLinks, onProgress = { linkDone = it },
+                                onResting = { linkResting = it }, load = onResolveUserList)
+                            loadedLinks.clear()
                             val resolvedIds = withContext(Dispatchers.Default) {
                                 mergeUserListTexts(resolvedTexts)
                             }
@@ -431,19 +452,25 @@ fun GuestbookTabContent(
                                 rawListError = allCachedMessage
                                 return@launch
                             }
-                            onShowConfirmDialogChange(true)
+                            // 읽는 동안 메시지를 지웠으면 빈 글로 묻지 않는다(메시지를 쓰면 보내기 버튼이 켜진다).
+                            if (latestMessageText.isNotBlank()) onShowConfirmDialogChange(true)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             rawListError = e.message ?: "링크에서 명단을 불러오지 못했어요"
                         } finally {
                             isLoadingRawList = false
+                            linkResting = false
                         }
                     }
                 },
                 enabled = canSend || isSending,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+                shape = MaterialTheme.shapes.medium,
+                elevation = null,
+                // 보낼 사람이 0명이면 누르면 까닭만 다시 알린다. 보낼 수 있는 것처럼 파랗게 두지 않는다.
+                colors = if (!isSending && resolvedUserIds?.isEmpty() == true) ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), contentColor = uiColors.textSecondary)
+                else ButtonDefaults.buttonColors()
             ) {
                 if (isLoadingRawList || isApplyingCache) {
                     BusyIndicator(
@@ -457,8 +484,10 @@ fun GuestbookTabContent(
                 Text(
                     when {
                         // 누르면 닫아 둔 진행 창을 연다. 다시 보내는 버튼으로 오해하지 않게 하는 일을 적는다.
-                        isSending -> "보내는 중 ${grouped((progressDone).toLong())}/${grouped((progressTotal).toLong())} · 진행 보기"
-                        isLoadingRawList -> "명단 불러오는 중"
+                        // 큰 글씨로 두 줄이 될 때는 가운뎃점이 줄 앞에 남지 않게 거기서 나눈다.
+                        isSending -> "보내는 중 ${grouped((progressDone).toLong())}/${grouped((progressTotal).toLong())}" +
+                            (if (LocalDensity.current.fontScale > 1.15f) "\n" else " · ") + "진행 보기"
+                        isLoadingRawList -> "명단 불러오는 중" + if (linkTotal > 1) " $linkDone/$linkTotal" else ""
                         isApplyingCache -> "보낸 기록 확인 중"
                         isRawLinkInput && resolvedUserIds == null -> "명단 불러오기"
                         sendCount > 0 -> "${grouped((sendCount).toLong())}명에게 보내기"
@@ -467,7 +496,9 @@ fun GuestbookTabContent(
                     // 보내는 동안 바뀌는 숫자 폭을 고르게 해 가운데 맞춘 글자가 흔들리지 않게 한다.
                     style = MaterialTheme.typography.titleMedium.tabularNums,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    // 작은 폰·큰 글씨에서 "진행 보기"가 잘리지 않게 두 줄까지 쓴다.
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -485,7 +516,10 @@ fun GuestbookTabContent(
             messagePreview = messageText,
             justSent = justSentIds?.let { sameRecipients(it, confirmIds) } == true,
             noSentRecord = !cacheEnabled,
+            secret = secret,
             onConfirm = {
+                // 창이 사라지기 전에 한 번 더 눌린 것은 버린다(첫 누름이 명단을 비웠다). 같은 사람에게 두 번 가지 않게.
+                if (resolvedUserIds == null) return@GuestbookConfirmDialog
                 onShowConfirmDialogChange(false)
                 val message = messageText
                 val ids = confirmIds
@@ -502,7 +536,7 @@ fun GuestbookTabContent(
                     onIsSendingChange(false)
                     return@GuestbookConfirmDialog
                 }
-                onStartGuestbookSend(ids, message)
+                onStartGuestbookSend(ids, message, secret)
             },
             onDismiss = { onShowConfirmDialogChange(false) }
         )
@@ -512,38 +546,29 @@ fun GuestbookTabContent(
         AlertDialog(
             onDismissRequest = { showClearCacheDialog = false },
             containerColor = uiColors.card,
-            shape = RoundedCornerShape(16.dp),
-            title = { Text("보낸 기록을 지울까요?") },
+            shape = MaterialTheme.shapes.large,
+            title = { Text("보낸 기록을 지울까요?".keepWords(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
             text = {
-                Text("이 계정에서 보낸 ${grouped((cachedUserCount).toLong())}명에게 다시 보낼 수 있게 돼요.")
+                Text("이 계정에서 보낸 ${grouped((cachedUserCount).toLong())}명에게 다시 보낼 수 있게 돼요.".keepWords(), style = MaterialTheme.typography.bodyMedium)
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearCacheDialog = false
-                        coroutine.launch {
-                            isClearingCache = true
-                            try {
-                                if (onClearCachedUsers()) {
-                                    resolvedUserIds = null
-                                    cachedSkippedCount = 0
-                                    rawListError = null
-                                } else {
-                                    rawListError = "기록을 지우지 못했어요"
-                                }
-                            } finally {
-                                isClearingCache = false
+                DialogButtons("지우기", {
+                    showClearCacheDialog = false
+                    coroutine.launch {
+                        isClearingCache = true
+                        try {
+                            if (onClearCachedUsers()) {
+                                resolvedUserIds = null
+                                cachedSkippedCount = 0
+                                rawListError = null
+                            } else {
+                                rawListError = "기록을 지우지 못했어요"
                             }
+                        } finally {
+                            isClearingCache = false
                         }
                     }
-                ) {
-                    Text("지우기", color = uiColors.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearCacheDialog = false }) {
-                    Text("취소", color = uiColors.textSecondary)
-                }
+                }, "취소", { showClearCacheDialog = false }, danger = true)
             }
         )
     }
@@ -568,52 +593,39 @@ fun GuestbookRecipientsInsertDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = uiColors.card,
-        shape = RoundedCornerShape(16.dp),
-        title = { Text(if (links) "받는 사람 칸에 링크가 ${grouped((existing).toLong())}개 있어요" else "받는 사람이 이미 ${grouped((existing).toLong())}명 있어요") },
+        shape = MaterialTheme.shapes.large,
+        title = {
+            Text((if (links) "받는 사람 칸에 링크가 ${grouped((existing).toLong())}개 있어요" else "받는 사람이 이미 ${grouped((existing).toLong())}명 있어요").keepWords(),
+                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        },
         text = {
             Text(
                 if (links) "뽑은 ${grouped((newCount).toLong())}명으로 바꿀까요?".keepWords() + "\n" + "링크와 식별코드는 함께 쓸 수 없어요.".keepWords()
-                else "뽑은 ${grouped((newCount).toLong())}명을 지금 명단과 바꿀까요, 더할까요?".keepWords() + "\n" + "겹치는 사람은 한 번만 넣어요.".keepWords()
+                else "뽑은 ${grouped((newCount).toLong())}명을 지금 명단과 바꿀까요, 더할까요?".keepWords() + "\n" + "겹치는 사람은 한 번만 넣어요.".keepWords(),
+                style = MaterialTheme.typography.bodyMedium
             )
         },
         // 기존 명단을 잃지 않는 더하기를 주 버튼으로 둔다. 링크가 있으면 섞을 수 없어 바꾸기가 주 버튼이다.
         confirmButton = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (links) Button(onClick = onReplace, colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
-                    shape = RoundedCornerShape(12.dp)) { Text("명단 바꾸기") }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (links) DialogButtons("명단 바꾸기", onReplace, "취소", onDismiss)
                 else {
-                    TextButton(onClick = onReplace) { Text("명단 바꾸기", color = uiColors.primary) }
-                    Button(onClick = onAdd, colors = ButtonDefaults.buttonColors(containerColor = uiColors.primary),
-                        shape = RoundedCornerShape(12.dp)) { Text("더하기", fontWeight = FontWeight.SemiBold) }
+                    DialogButtons("더하기", onAdd, "명단 바꾸기", onReplace)
+                    TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("취소", color = uiColors.textSecondary) }
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("취소", color = uiColors.textSecondary) }
         }
     )
 }
 
+/** 카드 안 제목 줄. 오른쪽에 그 칸의 수를 둔다. 수가 생기고 사라져도 아래 칸이 들썩이지 않게 높이를 맞춰 둔다. */
 @Composable
-private fun GuestbookSectionLabel(text: String, uiColors: UiColors) {
-    Text(
-        text,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = uiColors.textSecondary,
-        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
-    )
-}
-
-@Composable
-private fun GuestbookCard(uiColors: UiColors, content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = uiColors.card),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(Modifier.padding(16.dp), content = content)
+private fun CardHeader(title: String, trailing: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        trailing()
     }
+    Spacer(Modifier.height(10.dp))
 }
 
 private val GALLOG_URL = Regex("""(?i)(?:https?://)?(?:gallog\.dcinside\.com|m\.dcinside\.com/gallog)/([A-Za-z0-9_]+)(?:[/?#].*)?""")

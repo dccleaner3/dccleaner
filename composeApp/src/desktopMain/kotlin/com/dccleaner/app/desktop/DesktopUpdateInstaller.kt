@@ -150,7 +150,6 @@ object DesktopUpdateInstaller {
             return InstallOutcome.NeedsUser(
                 "새 버전을 직접 옮겨 주세요",
                 "'앱 끄기'를 누른 뒤, Finder에 보이는 새 디시클리너를 응용\u00A0프로그램 폴더로 끌어 놓고 '대치'를 눌러 주세요.",
-                canRetry = false,
                 offersQuit = true
             )
         }

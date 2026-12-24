@@ -31,11 +31,11 @@ object GalleryKinds {
     @Volatile var storeFile: File? = null
 
     private val filler = GalleryKindFiller(object : GalleryKindHost {
-        override val mustWait get() = GallogWork.isBusy || GallogWork.isReading || GallogWork.isBlocked
+        override val mustWait get() = GallogWork.isBusy || GallogWork.isBlocked
         override val isBlocked get() = GallogWork.isBlocked
         override suspend fun awaitIdle() {
             GallogWork.awaitOpen()
-            GallogWork.awaitQuiet()
+            GallogWork.awaitIdle()
         }
         override fun now() = System.currentTimeMillis()
         override fun readStore(): String? = storeFile?.takeIf(File::isFile)?.readText()

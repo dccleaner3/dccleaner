@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui
 
+import com.dccleaner.app.ui.dialog.keepWords
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -41,7 +42,7 @@ class UiRefreshTest {
         }
         compose.onNodeWithText("업데이트").assertDoesNotExist()
         compose.runOnIdle { checking = false }
-        compose.onNodeWithText("새 버전 2.4.0").assertIsDisplayed()
+        compose.onNodeWithText("새 버전 2.4.0".keepWords()).assertIsDisplayed()
         compose.onNodeWithText("업데이트").performClick()
         compose.runOnIdle { assertEquals(1, updateClicks) }
         for (version in listOf("2.3.1", "2.2.9", "invalid", null)) {
@@ -67,8 +68,7 @@ class UiRefreshTest {
         assertEquals(128, decoded.height)
         compose.setContent {
             DccleanerTheme(darkTheme = false) {
-                com.dccleaner.app.ui.card.UserInfoCard(dccleanerUiColors(false),
-                    com.dccleaner.app.model.UserInfo("테스트 계정", "1,234", "567"),
+                com.dccleaner.app.ui.card.AccountChip(dccleanerUiColors(false), "테스트 계정",
                     com.dccleaner.app.ui.screen.rememberUserProfileImage(""))
             }
         }
@@ -133,7 +133,6 @@ class UiRefreshTest {
                         dateRecentOnly = false,
                         onDateRecentOnlyChange = {},
                         recordGuestbookLog = false,
-                        onRecordGuestbookLogChange = {},
                         methodPicker = {
                             com.dccleaner.app.ui.cleaner.DeleteMethodPicker(dccleanerUiColors(false),
                                 com.dccleaner.app.ui.cleaner.DeleteMethod.GENERAL, fastPrice = "11,200원", fastSpeed = "×5",
@@ -151,10 +150,6 @@ class UiRefreshTest {
             // 조건은 고른 줄을 누르면 열리는 설정 시트 안에 있다.
             val typeLabel = if (type == "posting") "게시글" else "댓글"
             compose.onNodeWithContentDescription("$typeLabel 설정 열기").performScrollTo().performClick()
-            if (compose.onAllNodesWithText(label).fetchSemanticsNodes().isEmpty()) {
-                compose.onNodeWithText("고급 옵션", substring = true).performScrollTo().performClick()
-            }
-            compose.onNodeWithText(label).performScrollTo()
             val switch = compose.onNodeWithContentDescription(label)
             switch.performScrollTo().assertIsDisplayed()
             screenshot("ui-cleaner-switch")
@@ -242,6 +237,7 @@ class UiRefreshTest {
                         uiColors = dccleanerUiColors(false), coroutine = rememberCoroutineScope(),
                         userListText = recipients, onUserListTextChange = { recipients = it },
                         messageText = message, onMessageTextChange = { message = it },
+                        secret = false, onSecretChange = {},
                         showConfirmDialog = confirm, onShowConfirmDialogChange = { confirm = it },
                         isSending = false, onIsSendingChange = {},
                         progressDone = 0, onProgressDoneChange = {}, progressTotal = 0, onProgressTotalChange = {},
@@ -249,7 +245,7 @@ class UiRefreshTest {
                         cacheEnabled = true, cachedUserCount = 0,
                         onFilterCachedUsers = { com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult(it, 0) },
                         onClearCachedUsers = { true }, onResolveUserList = { error("No network expected") },
-                        onStartGuestbookSend = { ids, body ->
+                        onStartGuestbookSend = { ids, body, _ ->
                             assertEquals(listOf("test1", "test2"), ids)
                             assertEquals("테스트 메시지", body)
                             sends++
@@ -261,7 +257,7 @@ class UiRefreshTest {
         compose.runOnIdle { recipients = "test1\ntest1\ntest2"; message = "테스트 메시지" }
         compose.onNodeWithText("2명에게 보내기").performScrollTo().performClick()
         compose.waitUntil { confirm }
-        compose.onNodeWithText("2명에게 보낼까요?").assertIsDisplayed()
+        compose.onNodeWithText("2명에게 보낼까요?".keepWords()).assertIsDisplayed()
         compose.runOnIdle { assertEquals(0, sends) }
         compose.onNodeWithText("취소").performClick()
         compose.runOnIdle { assertEquals(0, sends) }
@@ -355,7 +351,8 @@ class UiRefreshTest {
         compose.onNodeWithText("자동으로 지우기").assertIsDisplayed()
         compose.onNodeWithText("차단할 것").assertIsDisplayed()
         compose.onNodeWithText("지켜보기 설정").assertExists()
-        compose.onNodeWithText("앱을 닫아도 알림을 띄워 두고 계속 지켜봐요").assertExists()
+        // 실제로 지켜볼 때만 보인다.
+        compose.onNodeWithText("앱을 닫아도 알림을 띄워 두고 계속 지켜봐요").assertDoesNotExist()
         screenshot("ui-comment-cleaner")
     }
 
@@ -388,7 +385,7 @@ class UiRefreshTest {
         compose.onNodeWithText("56개").assertIsDisplayed()
         screenshot("ui-progress-counts")
         // 펼친 로그 줄은 낱말 중간에서 줄이 바뀌지 않게 글자 사이에 U+2060을 넣어 보인다(앱의 keepWords와 같게).
-        val olderLog = "이전 상세 로그".split(' ').joinToString(" ") { it.toList().joinToString("\u2060") }
+        val olderLog = "이전 상세 로그".keepWords()
         compose.onNodeWithText(olderLog).assertDoesNotExist()
         // 상세 로그는 카드 맨 아래 "로그 ›" 버튼이 연다(읽기 이름 "상세 로그 보기").
         compose.onNodeWithContentDescription("상세 로그 보기").performScrollTo().performClick()

@@ -1,7 +1,7 @@
 package com.dccleaner.app.userposts
 
 import com.dccleaner.app.platform.currentTimeMillis
-import com.dccleaner.app.recap.isOutOfMemory
+import com.dccleaner.app.util.isOutOfMemory
 import com.dccleaner.app.runtime.ResultFiles
 import com.dccleaner.app.runtime.deleteEngineDispatcher
 import com.dccleaner.app.runtime.lockOn
@@ -79,7 +79,7 @@ object UserPostSearchRunner {
     /** 입력이 맞지 않으면 그 이유를, 맞으면 null. 화면에서 찾기 전에 확인한다. */
     fun validate(request: UserPostSearchRequest): String? = when {
         !isGalleryInput(request.galleryInput) ->
-            if (request.galleryInput.isBlank()) "갤러리 주소나 ID를 넣어 주세요" else "갤러리 주소나 ID를 확인해 주세요"
+            if (request.galleryInput.isBlank()) "갤러리 주소나 ID를 넣어 주세요" else if (isPersonGalleryAddress(request.galleryInput)) PERSON_GALLERY_MESSAGE else "갤러리 주소나 ID를 확인해 주세요"
         request.kind == UserPostTargetKind.UID && UserPostInput.normalizeUid(request.value) == null ->
             if (request.value.isBlank()) "식별코드를 넣어 주세요" else "식별코드는 영문·숫자로 돼 있어요. 닉네임이 아니라 식별코드를 넣어 주세요"
         request.kind == UserPostTargetKind.IP && UserPostInput.normalizeIp(request.value) == null ->

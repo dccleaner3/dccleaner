@@ -3,7 +3,7 @@ package com.dccleaner.app.ranking
 import androidx.collection.MutableIntList
 import androidx.collection.MutableLongObjectMap
 import androidx.collection.MutableLongSet
-import com.dccleaner.app.recap.JvmSync
+import com.dccleaner.app.util.JvmSync
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlin.math.roundToLong

@@ -1,6 +1,6 @@
 package com.dccleaner.app.runtime
 
-import com.dccleaner.app.recap.WebGallogGate
+import com.dccleaner.app.network.WebGallogGate
 import com.dccleaner.app.web.webClock
 import com.dccleaner.re2kt.Pattern
 import com.dccleaner.re2kt.compileDeletionRegex
@@ -10,11 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
-/** 아이폰 사파리: 삭제가 도는지(리캡이 그동안 쉰다, 앱 GallogWork.during과 같음). */
+/** 아이폰 사파리: 삭제가 도는지(갤러리 종류 채우기가 그동안 쉰다, 앱 GallogWork.during과 같음). */
 internal val webDeleteRunning = MutableStateFlow(0)
-
-/** 아이폰 사파리: 리캡이 갤로그를 읽는 수(앱 GallogWork.reading과 같음, 갤러리 종류 채우기가 그동안 쉰다). */
-internal val webRecapReading = MutableStateFlow(0)
 
 /** 앱으로 돌아온 것과 같은 일(닫은 덮개를 다시 엶·탭으로 돌아옴). 캡챠 대기 중인 엔진이 바로 다시 지워 본다. */
 internal object WebScreen {

@@ -19,7 +19,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import kotlinx.datetime.LocalDateTime
-import com.dccleaner.app.recap.isOutOfMemory
+import com.dccleaner.app.util.isOutOfMemory
 
 /**
  * 반고닉 글 찾기 결과 파일(`userposts.json`). 찾은 글·요약과 다음에 받을 자리를 함께 둬서, 앱을 다시 켜도 결과를 보여 주고 이어서 찾는다.

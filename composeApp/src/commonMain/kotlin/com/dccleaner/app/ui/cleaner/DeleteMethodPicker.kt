@@ -1,9 +1,8 @@
 package com.dccleaner.app.ui.cleaner
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,10 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,14 +21,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import com.dccleaner.app.ui.theme.IconChip
+import com.dccleaner.app.ui.theme.PickMark
+import com.dccleaner.app.ui.theme.pickedBackground
+import com.dccleaner.app.ui.theme.tabularNums
 import com.dccleaner.app.model.ProxyCleanerPricing
 import com.dccleaner.app.model.UiColors
 import com.dccleaner.app.model.calculateQuote
@@ -393,46 +414,109 @@ fun DeleteMethodPicker(
     twoCaptchaPriceWon: Int = TWO_CAPTCHA_MIN_CHARGE_WON,
     generalSpeed: String? = "×1",
     twoCaptchaSpeed: String? = "×1",
-    /** 진행 화면: 사용 중인 줄은 흰 바탕 + 파란 테두리만, 이름은 보통 글자색(위 진행 막대와 다투지 않게). */
-    quietSelected: Boolean = false
+    /** 낮은 화면이라 세 칸도 낮춘다(그림이 작아진다). */
+    low: Boolean = false
 ) {
     fun detail(speed: String?, captcha: String?, bold: Boolean) = buildAnnotatedString {
         speed?.let {
             if (bold) withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("속도 $it") } else append("속도 $it")
             if (captcha != null) append(" · ")
         }
-        captcha?.let(::append)
+        captcha?.let { append(it.split(" · ").joinToString(" · ") { part -> part.replace(' ', '\u00A0').keepWords() }) }
     }
     Column(modifier.fillMaxWidth()) {
-        CleanerSectionLabel("어떻게 지울까요", uiColors)
-        Spacer(Modifier.height(8.dp))
-        // 고르는 목록이라 위 카드보다 촘촘하게(설정 목록처럼 줄 높이 약 52dp, 줄 사이 6dp).
-        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            MethodRow(uiColors, "일반", current == DeleteMethod.GENERAL, accent = false,
-                detail = detail(generalSpeed, null, bold = false),
-                price = "무료", note = null, priceColor = Color.Unspecified) { onPick(DeleteMethod.GENERAL) }
-            if (fastPrice != null) MethodRow(uiColors, "초고속", current == DeleteMethod.FAST,
-                accent = !(quietSelected && current == DeleteMethod.FAST),
-                detail = detail(fastSpeed, com.dccleaner.app.ui.screen.LocalScreenFeatures.current.fastMethodDetail, bold = true),
-                price = fastPrice, note = fastPriceNote, priceColor = uiColors.primary,
-                noteWarning = onFastPriceNote == null, onNote = onFastPriceNote) { onPick(DeleteMethod.FAST) }
-            val twoCaptchaOn = current == DeleteMethod.TWO_CAPTCHA
-            MethodRow(uiColors, "2Captcha", twoCaptchaOn, accent = false,
-                detail = detail(twoCaptchaSpeed, "캡챠 자동", bold = false),
-                price = when { twoCaptchaOn -> "키 설정 ›"; twoCaptchaNeedsCheck -> "키 확인 ›"; else -> formatWon(twoCaptchaPriceWon.toDouble()) },
-                note = null,
-                priceColor = when { twoCaptchaOn -> uiColors.primary; twoCaptchaNeedsCheck -> uiColors.warningText; else -> Color.Unspecified }
-            ) { onPick(DeleteMethod.TWO_CAPTCHA) }
+        CleanerSectionLabel("어떻게 지울까요")
+        Spacer(Modifier.height(10.dp))
+        val twoCaptchaOn = current == DeleteMethod.TWO_CAPTCHA
+        val fontScale = LocalDensity.current.fontScale
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // 금액을 나란히 비교하는 세 칸. 좁거나 글씨가 크면 한 줄씩.
+            val tiles = maxWidth / fontScale >= 300.dp
+            @Composable
+            fun method(method: DeleteMethod, icon: ImageVector, chip: Brush?, name: String, detail: AnnotatedString, price: String, priceColor: Color,
+                       itemModifier: Modifier, note: String? = null, noteWarning: Boolean = false, onNote: (() -> Unit)? = null) {
+                val selected = current == method
+                if (tiles) MethodTile(uiColors, icon, chip, name, selected, detail, price, note, priceColor, noteWarning, onNote, low, itemModifier) { onPick(method) }
+                else MethodRow(uiColors, icon, chip, name, selected, detail, price, note, priceColor, noteWarning, onNote) { onPick(method) }
+            }
+            val content: @Composable (Modifier) -> Unit = { item ->
+                method(DeleteMethod.GENERAL, Icons.Filled.TouchApp, null, "일반", detail = detail(generalSpeed, null, bold = false),
+                    price = "무료", priceColor = Color.Unspecified, itemModifier = item)
+                // 초고속을 쓸 수 없는 빌드면 두지 않는다.
+                if (fastPrice != null) method(DeleteMethod.FAST, Icons.Filled.Bolt, SolidColor(com.dccleaner.app.ui.proxy.ULTRA_STRONG), "초고속",
+                    detail = detail(fastSpeed, com.dccleaner.app.ui.screen.LocalScreenFeatures.current.fastMethodDetail, bold = true),
+                    price = fastPrice, priceColor = uiColors.primary, itemModifier = item,
+                    note = fastPriceNote, noteWarning = onFastPriceNote == null, onNote = onFastPriceNote)
+                method(DeleteMethod.TWO_CAPTCHA, Icons.Filled.SmartToy, null, "2Captcha", detail = detail(twoCaptchaSpeed, "캡챠 자동", bold = false),
+                    price = when { twoCaptchaOn -> "키 설정 ›"; twoCaptchaNeedsCheck -> "키 확인 ›"; else -> formatWon(twoCaptchaPriceWon.toDouble()) },
+                    priceColor = when { twoCaptchaOn -> uiColors.primary; twoCaptchaNeedsCheck -> uiColors.warningText; else -> Color.Unspecified },
+                    itemModifier = item)
+            }
+            if (tiles) Row(Modifier.selectableGroup().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                content(Modifier.weight(1f).fillMaxHeight())
+            } else Column(Modifier.selectableGroup().background(uiColors.card, MaterialTheme.shapes.large).padding(4.dp)) { content(Modifier) }
         }
+    }
+}
+
+/** 방식 한 칸: 이름, 금액, 속도·캡챠. 고른 칸은 파란 테두리와 체크. [low]면 그림을 이름 앞에 작게 두고 체크를 오른쪽 아래로 옮긴 낮은 칸. */
+@Composable
+private fun MethodTile(
+    uiColors: UiColors, icon: ImageVector, chip: Brush?, name: String, selected: Boolean, detail: AnnotatedString,
+    price: String, note: String?, priceColor: Color, noteWarning: Boolean, onNote: (() -> Unit)?, low: Boolean, modifier: Modifier, onClick: () -> Unit
+) {
+    val shape = MaterialTheme.shapes.large
+    Box(
+        modifier.clip(shape).background(pickedBackground(uiColors, selected))
+            .border(1.5.dp, if (selected) uiColors.primary else Color.Transparent, shape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(if (low) 10.dp else 12.dp)
+    ) {
+      if (low) PickMark(uiColors, selected, modifier = Modifier.align(Alignment.BottomEnd), size = 20.dp)
+      Column(Modifier.fillMaxWidth()) {
+        if (!low) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconChip(icon, if (chip != null) Color.White else Color.Unspecified, chip)
+                Spacer(Modifier.weight(1f))
+                PickMark(uiColors, selected)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        // 잔고는 "초고속 남은 / 30,000개"로 나눠 숫자를 옆 칸 금액과 같은 크기로 둔다.
+        val left = price.startsWith("남은 ")
+        Row(Modifier.padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (low) Icon(icon, null, Modifier.padding(end = 4.dp).size(16.dp), tint = if (chip != null) uiColors.primary else uiColors.textSecondary)
+            Text(buildAnnotatedString {
+                append(name)
+                if (left) withStyle(SpanStyle(color = uiColors.textSecondary, fontWeight = FontWeight.Normal)) { append(" 남은") }
+            }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1,
+                autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = MaterialTheme.typography.bodyMedium.fontSize))
+        }
+        // "327,400원"도 한 줄에 들어가게 줄인다.
+        BasicText(price.removePrefix("남은 ").keepWords(), style = MaterialTheme.typography.titleMedium.tabularNums.copy(fontWeight = FontWeight.Bold,
+            color = priceColor.takeOrElse { MaterialTheme.colorScheme.onSurface }), maxLines = 1,
+            autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 17.sp))
+        note?.let {
+            Text(it.keepWords(), style = MaterialTheme.typography.bodySmall,
+                color = when { onNote != null -> uiColors.primary; noteWarning -> uiColors.warningText; else -> uiColors.textSecondary },
+                fontWeight = if (onNote != null) FontWeight.SemiBold else null,
+                modifier = onNote?.let { Modifier.clickable(role = Role.Button, onClick = it).padding(vertical = 4.dp) } ?: Modifier)
+        }
+        // 칸이 좁아 "속도 ×5 · 캡챠 자동"을 두 줄로 나눈다.
+        detail.text.split(" · ").filter { it.isNotEmpty() }.forEachIndexed { index, line ->
+            Text(line.keepWords(), Modifier.padding(top = if (index == 0) 4.dp else 0.dp), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+        }
+      }
     }
 }
 
 @Composable
 private fun MethodRow(
     uiColors: UiColors,
+    icon: ImageVector,
+    chip: Brush?,
     name: String,
     selected: Boolean,
-    accent: Boolean,
     detail: androidx.compose.ui.text.AnnotatedString,
     price: String,
     note: String?,
@@ -443,53 +527,51 @@ private fun MethodRow(
     onNote: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
     Surface(
         modifier = Modifier.fillMaxWidth()
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
-        shape = shape,
-        // 고르지 않은 초고속 줄은 아주 옅은 파랑(고른 줄의 테두리가 먼저 보이게). 다크는 어두운 바탕에 묻혀 조금 진하게.
-        color = if (accent) uiColors.primary.copy(alpha = if (uiColors.card.luminance() < 0.5f) 0.07f else 0.04f)
-            .compositeOver(uiColors.card) else uiColors.card,
-        // 선택 표시(진한 테두리·채운 라디오)는 실제로 고른 줄 하나에만. 초고속 줄은 고르지 않았으면 바탕·글씨만 파랗다.
-        border = if (selected) BorderStroke(2.dp, uiColors.primary) else null
+        shape = MaterialTheme.shapes.medium,
+        // 선택 표시(옅은 파란 바탕·체크)는 실제로 고른 줄 하나에만.
+        color = if (selected) uiColors.primary.copy(alpha = 0.09f).compositeOver(uiColors.card) else uiColors.card,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
-        // 라디오 가운데(20 + 12)·이름 시작(60)을 위 "무엇을 지울까요" 카드의 체크·이름과 같은 세로줄에 둔다.
-        Row(Modifier.heightIn(min = 52.dp).padding(start = 20.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+        Row(Modifier.heightIn(min = 52.dp).padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            // 줄 전체가 버튼이라 라디오는 표시만 한다(onClick = null, 20dp 원).
-            RadioButton(selected = selected, onClick = null,
-                colors = RadioButtonDefaults.colors(selectedColor = uiColors.primary, unselectedColor = uiColors.textSecondary))
-            Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                        color = if (accent) uiColors.primary else Color.Unspecified)
-                    if (selected) {
-                        Spacer(Modifier.width(6.dp))
-                        // 더보기 탭 배지와 같은 모양(연한 바탕 알약 + 같은 색 글자).
-                        Text("사용 중", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
-                            color = uiColors.primary, maxLines = 1,
-                            modifier = Modifier.background(uiColors.primary.copy(alpha = 0.1f), RoundedCornerShape(50))
-                                .padding(horizontal = 6.dp, vertical = 1.dp))
+            IconChip(icon, if (chip != null) Color.White else Color.Unspecified, chip)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                // 금액은 이름과 같은 줄에. 설명 옆에 두면 설명이 두 줄로 꺾여 다른 방법이 화면 밖으로 밀린다. 자리가 모자라면 금액이 아랫줄로 간다.
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(name, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = MaterialTheme.typography.titleSmall.fontSize))
+                    Column(horizontalAlignment = Alignment.End) { MethodPrice(uiColors, price, note, priceColor, noteWarning, onNote, TextAlign.End) }
+                }
+                // 자리가 모자라 줄이 바뀌어도 가운뎃점이 줄 끝에 남지 않게 사이만 띄운다.
+                if (detail.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    var start = 0
+                    detail.text.split(" · ").forEach { part ->
+                        Text(detail.subSequence(start, start + part.length), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+                        start += part.length + 3
                     }
                 }
-                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall,
-                    color = if (accent) uiColors.primary else uiColors.textSecondary)
             }
-            Spacer(Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                // "키 설정 ›"처럼 누르면 창이 열리는 글은 글자 버튼 모양, 금액은 줄 이름과 같은 크기.
-                val action = price.endsWith("›")
-                Text(price.keepWords(), style = if (action) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
-                    fontWeight = if (action) null else FontWeight.Bold, color = priceColor, textAlign = TextAlign.End)
-                note?.let {
-                    // "N개 부족" 같은 긴 글은 360dp에서 낱말 단위로 두 줄까지 간다.
-                    Text(it.keepWords(), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End,
-                        color = when { onNote != null -> uiColors.primary; noteWarning -> uiColors.warningText; else -> uiColors.textSecondary },
-                        fontWeight = if (onNote != null) FontWeight.SemiBold else null,
-                        modifier = onNote?.let { Modifier.clickable(role = Role.Button, onClick = it).padding(vertical = 2.dp) } ?: Modifier)
-                }
-            }
+            Spacer(Modifier.width(10.dp))
+            PickMark(uiColors, selected)
         }
+    }
+}
+
+/** 방식 줄의 금액과 그 아래 작은 글. */
+@Composable
+private fun MethodPrice(uiColors: UiColors, price: String, note: String?, priceColor: Color, noteWarning: Boolean, onNote: (() -> Unit)?, align: TextAlign) {
+    // "키 설정 ›"처럼 누르면 창이 열리는 글은 글자 버튼 모양, 금액은 줄 이름과 같은 크기.
+    val action = price.endsWith("›")
+    Text(price.keepWords(), style = if (action) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
+        fontWeight = if (action) null else FontWeight.Bold, color = priceColor, textAlign = align)
+    note?.let {
+        // "N개 부족" 같은 긴 글은 360dp에서 낱말 단위로 두 줄까지 간다.
+        Text(it.keepWords(), style = MaterialTheme.typography.bodySmall, textAlign = align,
+            color = when { onNote != null -> uiColors.primary; noteWarning -> uiColors.warningText; else -> uiColors.textSecondary },
+            fontWeight = if (onNote != null) FontWeight.SemiBold else null,
+            modifier = onNote?.let { Modifier.clickable(role = Role.Button, onClick = it).padding(vertical = 2.dp) } ?: Modifier)
     }
 }

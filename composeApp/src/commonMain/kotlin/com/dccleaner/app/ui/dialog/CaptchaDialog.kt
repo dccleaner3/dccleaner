@@ -1,26 +1,24 @@
 package com.dccleaner.app.ui.dialog
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.platform.LocalDensity
+import com.dccleaner.app.ui.theme.IconChip
+import com.dccleaner.app.ui.theme.AppCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -56,33 +54,43 @@ internal fun CaptchaDialogContent(
     methodPicker: @Composable () -> Unit,
     note: String? = null
 ) {
-    Surface(Modifier.fillMaxSize(), color = uiColors.background) {
+    Surface(Modifier.fillMaxSize(), color = uiColors.background) { BoxWithConstraints {
+        // 폰을 눕히면 창이 낮아 할 일이 버튼에 가린다. 그림을 빼고 버튼을 나란히 둔다.
+        val short = maxHeight < 480.dp
         Column(Modifier.fillMaxSize()) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("캡챠 해결 필요", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+                Text("캡챠 해결 필요", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
+                    maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = MaterialTheme.typography.headlineMedium.fontSize))
                 IconButton(onClick = onClose) {
                     Icon(Icons.Default.Close, contentDescription = "닫기")
                 }
             }
-            HorizontalDivider(color = uiColors.outline)
 
             val scroll = rememberScrollState()
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 Column(
-                    Modifier.fillMaxSize().verticalScroll(scroll).padding(20.dp),
+                    Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Surface(color = uiColors.warning.copy(alpha = 0.14f), shape = RoundedCornerShape(12.dp)) {
-                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Top) {
-                                Icon(Icons.Default.Warning, contentDescription = null, tint = uiColors.warningText,
-                                    modifier = Modifier.padding(top = 2.dp).size(18.dp))
-                                Spacer(Modifier.width(10.dp))
-                                CaptchaWarningText(uiColors, note)
+                        // 할 일 한 덩어리: 왜 멈췄나, 무엇을 하면 되나. 버튼은 아래에 고정한다.
+                        val features = com.dccleaner.app.ui.screen.LocalScreenFeatures.current
+                        AppCard(uiColors) {
+                            // 큰 글씨에서는 그림을 빼 무엇을 해야 하는지가 첫 화면에 들어오게 한다.
+                            val big = short || LocalDensity.current.fontScale >= 1.2f
+                            if (!big) {
+                                IconChip(Icons.Default.Warning, uiColors.warningText, size = 36.dp)
+                                Spacer(Modifier.height(12.dp))
                             }
+                            Text((note ?: "캡챠를 풀면 이어서 지워요").keepWords(), style = if (big) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text((if (note != null) "캡챠를 풀면 이어서 지워요" else "${CAPTCHA_INTERVAL_MINUTES}분마다 다시 떠요").keepWords(),
+                                Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
+                            Spacer(Modifier.height(if (big) 8.dp else 14.dp))
+                            Text(features.captchaGuide.keepWords(), style = if (big) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            features.captchaWarning?.let { Text(it.keepWords(), Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium, color = uiColors.warningText) }
                         }
                         methodPicker()
                     }
@@ -94,58 +102,28 @@ internal fun CaptchaDialogContent(
                 )
             }
 
-            HorizontalDivider(color = uiColors.outline)
             Column(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    // 풀면 이어진다는 말은 위 경고 줄에 있어 할 일만 쓴다.
-                    val features = com.dccleaner.app.ui.screen.LocalScreenFeatures.current
-                    Text(features.captchaGuide.keepWords(),
-                        style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary, textAlign = TextAlign.Center)
-                    Text(features.captchaWarning.keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.warningText,
-                        textAlign = TextAlign.Center)
-                    Button(onClick = onOpenGallog, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) {
-                        Text(features.captchaGallogButton)
+                val open: @Composable (Modifier) -> Unit = { modifier ->
+                    Button(onClick = onOpenGallog, modifier = modifier.heightIn(min = 56.dp), shape = MaterialTheme.shapes.medium) {
+                        Text(com.dccleaner.app.ui.screen.LocalScreenFeatures.current.captchaGallogButton, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
-                    // 진행 창과 같은 중단 확인 창을 거친다. 큰 버튼은 갤로그 열기 하나만 둔다.
-                    TextButton(onClick = onStop, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
-                        Text("삭제 중단", color = uiColors.danger)
-                    }
+                }
+                // 진행 창과 같은 중단 확인 창을 거친다. 큰 버튼은 갤로그 열기 하나만 둔다.
+                val stop: @Composable (Modifier) -> Unit = { modifier ->
+                    TextButton(onClick = onStop, modifier = modifier.heightIn(min = 44.dp)) { Text("삭제 중단", color = uiColors.danger) }
+                }
+                val width = Modifier.widthIn(max = 560.dp).fillMaxWidth()
+                if (short) Row(width, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    stop(Modifier.weight(1f))
+                    open(Modifier.weight(1.8f))
+                } else Column(width, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    open(Modifier.fillMaxWidth())
+                    stop(Modifier.fillMaxWidth())
                 }
             }
         }
-    }
-}
-
-/**
- * 위 경고 줄. 한 줄에 들어가면 "캡챠를 풀면 이어서 지워요 · 5분마다 다시 떠요", 모자라면 "·" 없이 두 줄
- * (첫 줄 굵게, 둘째 줄 같은 색 보통). 줄 중간에서 꺾여 "·"가 줄 끝에 남지 않게 한다.
- */
-@Composable
-private fun CaptchaWarningText(uiColors: UiColors, note: String?) {
-    val style = MaterialTheme.typography.bodyMedium
-    val first = note ?: "캡챠를 풀면 이어서 지워요"
-    val second = if (note != null) "캡챠를 풀면 이어서 지워요" else "${CAPTCHA_INTERVAL_MINUTES}분마다 다시 떠요"
-    val measurer = rememberTextMeasurer()
-    BoxWithConstraints {
-        val oneLine = buildAnnotatedString {
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(first) }
-            append(" · ")
-            append(second)
-        }
-        val fits = remember(maxWidth, style) {
-            measurer.measure(oneLine, style, maxLines = 1, constraints = Constraints(maxWidth = constraints.maxWidth)).let { !it.hasVisualOverflow }
-        }
-        Text(
-            if (fits) oneLine else buildAnnotatedString {
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(first.keepWords()) }
-                append("\n")
-                append(second.keepWords())
-            },
-            style = style, color = uiColors.warningText
-        )
-    }
+    } }
 }

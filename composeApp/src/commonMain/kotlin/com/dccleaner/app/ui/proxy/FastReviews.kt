@@ -4,21 +4,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,7 +37,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.UiColors
@@ -50,6 +46,8 @@ import com.dccleaner.app.platform.codePointLength
 import com.dccleaner.app.platform.takeCodePoints
 import com.dccleaner.app.ui.dialog.formatNumber
 import com.dccleaner.app.ui.dialog.keepWords
+import com.dccleaner.app.ui.theme.AppCard
+import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -112,27 +110,26 @@ fun FastReviewPrompt(
             } finally { sending = false }
         }
     }
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = uiColors.card),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    AppCard(uiColors, modifier, padding = 0.dp) {
+        // 별 단계는 48dp 버튼(건너뛰기·별)이 위아래 끝이라 그 안쪽 여백만큼 덜어 다른 카드와 눈에 보이는 여백을 맞춘다.
+        val edge = if (step == FastReviewStep.Stars) 8.dp else 20.dp
+        Column(Modifier.padding(horizontal = 20.dp, vertical = edge), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (step) {
                 FastReviewStep.Thanks ->
-                    Text("고마워요", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("고마워요", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 FastReviewStep.Stars -> {
                     // 받은 후기는 충전 시트에 초고속 후기로 보인다. 앱 전체 평이 아니라 초고속 삭제를 묻는다는 걸 제목에서 밝힌다.
                     // 건너뛰기는 제목 줄 오른쪽(사용자 2026-12-09: 별 아래 줄 오른쪽 끝에 혼자 있어 어색했음, 시안 채점 1등). 별 5개와 한 줄에 두면 360dp에서 넘친다.
-                    // 글자는 버튼 안 여백만큼 밀어 카드 오른쪽 선에 맞춘다. 큰 글씨에서 제목이 줄을 바꿔도 낱말 단위로.
+                    // 글자는 버튼 안 여백만큼 밀어 카드 오른쪽 선에 맞춘다. 큰 글씨에서 제목이 줄을 바꿔도 낱말 단위로, 위 여백은 옆 여백만큼(카드 8 + 글 12).
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("초고속 삭제는 어땠나요?".keepWords(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("초고속 삭제는 어땠나요?".keepWords(), Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface)
                         TextButton(onClick = onSkip, enabled = !sending, modifier = Modifier.offset(x = 12.dp)) {
                             Text("건너뛰기", color = uiColors.textSecondary)
                         }
                     }
-                    // 별 버튼(48dp) 안 여백만큼 당겨 첫 별을 제목 글자선에 맞춘다.
-                    Row(Modifier.offset(x = (-8).dp), verticalAlignment = Alignment.CenterVertically) {
+                    // 할 일은 별 누르기 하나라 별을 카드 폭에 고르게 크게 편다.
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         for (star in 1..5) {
                             IconButton(
                                 onClick = { rating = star; send { onRate(star) } },
@@ -141,7 +138,7 @@ fun FastReviewPrompt(
                                     contentDescription = "별 ${star}개"; role = Role.RadioButton; selected = rating == star
                                 }
                             ) {
-                                Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(32.dp),
+                                Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(40.dp),
                                     tint = if (star <= rating) STAR else emptyStar(uiColors))
                             }
                         }
@@ -153,15 +150,18 @@ fun FastReviewPrompt(
                         withFrameNanos { }
                         sendButton.bringIntoView()
                     }
-                    Text("고마워요 · 별점이 저장됐어요", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("고마워요 · 별점이 저장됐어요".keepWords(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface)
                     FixedStars(rating, uiColors, 20.dp)
-                    Text("한마디 더 남기기 (닉네임 없이 다른 이용자에게 보여요)".keepWords(),
-                        style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
+                    Text("한마디 더 남기기\n(닉네임 없이 다른 이용자에게 보여요)".keepWords(), Modifier.padding(top = 8.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
                     // 쓴 글이 다 보이게 칸은 전체 폭, 길면 3줄까지 늘어난다. 내용은 그대로 한 줄 글(줄바꿈은 띄어쓰기로, 엔터는 키보드 닫기).
                     OutlinedTextField(
                         value = body,
                         onValueChange = { body = it.replace('\n', ' ').replace('\r', ' ').takeCodePoints() },
                         maxLines = 3,
+                        shape = MaterialTheme.shapes.small,
+                        colors = dccleanerOutlinedTextFieldColors(uiColors),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         enabled = !sending,
                         supportingText = if (body.codePointLength() >= FAST_REVIEW_MAX_LENGTH - 10) {
@@ -201,30 +201,23 @@ private fun emptyStar(uiColors: UiColors) = uiColors.textSecondary.copy(alpha = 
 @Composable
 fun FastReviewsBlock(summary: FastReviewSummary?, uiColors: UiColors, modifier: Modifier = Modifier) {
     if (summary == null || !shouldShowFastReviews(summary)) return
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Star, contentDescription = null, tint = STAR, modifier = Modifier.size(16.dp))
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(Icons.Rounded.Star, contentDescription = null, tint = STAR, modifier = Modifier.size(20.dp))
             Text("${fastReviewAverageLabel(summary.average)} · 후기 ${formatNumber(summary.count.toLong())}개",
-                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                 modifier = Modifier.semantics { contentDescription = "별점 평균 ${fastReviewAverageLabel(summary.average)}, 후기 ${summary.count}개" })
         }
+        // 후기는 칸에 넣지 않고 글을 먼저, 별·개수·날짜는 그 아래 작게 둔다. 후기끼리는 간격으로만 나눈다.
         summary.recent.forEach { review ->
-            // 시트·창 바탕(card)과 다른 바탕이어야 후기 칸이 보인다. 별과 개수·날짜는 한 줄로 묶어 후기 3개가 결제 버튼을 덜 밀게 한다.
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = uiColors.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FixedStars(review.rating, uiColors, 14.dp)
-                        Text(listOf(fastReviewCountLabel(review.deletedFloor), fastReviewDayLabel(review.day))
-                            .filter(String::isNotEmpty).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
-                            textAlign = TextAlign.End, modifier = Modifier.weight(1f))
-                    }
-                    // 어절 중간에서 끊겨 "요"만 다음 줄로 가지 않게.
-                    Text(review.body.keepWords(), style = MaterialTheme.typography.bodyMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // 어절 중간에서 끊겨 "요"만 다음 줄로 가지 않게.
+                Text(review.body.keepWords(), style = MaterialTheme.typography.bodyMedium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FixedStars(review.rating, uiColors, 14.dp)
+                    Text(listOf(fastReviewCountLabel(review.deletedFloor), fastReviewDayLabel(review.day))
+                        .filter(String::isNotEmpty).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
                 }
             }
         }

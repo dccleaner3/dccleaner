@@ -1,10 +1,10 @@
 package com.dccleaner.app.userposts
 
 import com.dccleaner.app.network.jsoupText
+import com.dccleaner.app.network.CommentListPace
 import com.dccleaner.app.ranking.GalleryKind
 import com.dccleaner.app.ranking.RankingGallery
-import com.dccleaner.app.recap.RecapHost
-import com.dccleaner.app.recap.WebGallogGate
+import com.dccleaner.app.network.WebGallogGate
 import com.dccleaner.app.text.urlDecode
 import com.dccleaner.app.web.WebReply
 import com.dccleaner.app.web.parseHtml
@@ -55,6 +55,7 @@ internal fun parseGalleryInput(input: String): Pair<String, GalleryKind?>? {
             ?.let { runCatching { urlDecode(it) }.getOrNull() ?: return null }
     }
     return when {
+        isPersonGalleryAddress(text) -> null
         host == "gall.dcinside.com" && id != null -> id to when {
             path.startsWith("/mgallery/") -> GalleryKind.MINOR
             path.startsWith("/mini/") -> GalleryKind.MINI
@@ -175,9 +176,13 @@ private fun isListPage(html: String) = "gall-detail-lst" in html || "con-search-
 internal class WebUserPostSearchSource(
     private val board: suspend (String) -> WebReply = { webCrossRequest("GET", it, mapOf("User-Agent" to MOBILE_USER_AGENT)) },
     private val gallog: suspend (String) -> WebReply = { WebGallogGate.get(it) },
-    private val today: () -> LocalDate = { RecapHost.today() },
+    private val today: () -> LocalDate = ::todayInKorea,
     private val retryDelayMillis: Long = 1_500L
 ) : UserPostSearchSource {
+    /** 막혔으면 풀릴 때까지 기다렸다 다시 받는다(앱과 같음). */
+    private suspend fun boardPage(url: String): WebReply =
+        CommentListPace.boardPages.whenOpen(blank = { CommentListPace.blankPage(it.status, it.text) }) { board(url) }
+            ?: throw UserPostSearchException("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요", blocked = true)
 
     override suspend fun resolveGallery(input: String): RankingGallery {
         val (id, kind) = parseGalleryInput(input) ?: throw UserPostSearchException("갤러리 주소나 ID를 확인해 주세요")
@@ -217,7 +222,7 @@ internal class WebUserPostSearchSource(
 
     override suspend fun searchPage(gallery: RankingGallery, nickname: String, window: String, page: Int): SearchPage {
         val url = mobileSearchUrl(gallery, nickname, window, page)
-        val reply = retrying { board(url).takeIf { it.status in 200..299 && isListPage(it.text) } }
+        val reply = retrying { boardPage(url).takeIf { it.status in 200..299 && isListPage(it.text) } }
         val parsed = parseMobileSearchPage(reply.text, window, today())
         // 마지막 쪽 너머라 다른 쪽으로 돌려보내졌으면 이 범위는 끝난 것이다(앱과 같음). 다음 범위 링크는 그대로 쓴다.
         val landed = query(reply.url, "page")?.toIntOrNull() ?: page
@@ -225,7 +230,7 @@ internal class WebUserPostSearchSource(
     }
 
     override suspend fun hidesWriters(gallery: RankingGallery): Boolean {
-        val reply = retrying { board(mobileListUrl(gallery.id, gallery.kind)).takeIf { it.status in 200..299 && isListPage(it.text) } }
+        val reply = retrying { boardPage(mobileListUrl(gallery.id, gallery.kind)).takeIf { it.status in 200..299 && isListPage(it.text) } }
         val posts = parseMobileSearchPage(reply.text, "", today()).posts
         return posts.isNotEmpty() && posts.none { it.uid.isNotEmpty() || it.ip.isNotEmpty() }
     }
@@ -233,19 +238,27 @@ internal class WebUserPostSearchSource(
     /** 앱 requireFetched와 같다: 세 번까지(1.5초·3초 쉬고) 다시 받고, 그래도 안 되면 멈춘다. */
     private suspend fun retrying(fetch: suspend () -> WebReply?): WebReply {
         repeat(RETRIES) { attempt ->
-            val reply = try { fetch() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            val reply = try { fetch() } catch (e: CancellationException) { throw e } catch (e: UserPostSearchException) { throw e } catch (_: Exception) { null }
             if (reply != null) return reply
             if (attempt < RETRIES - 1) delay(retryDelayMillis * (attempt + 1))
         }
         throw UserPostSearchException("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요")
     }
 
-    private suspend fun fetchOrNull(url: String, isComplete: (String) -> Boolean): WebReply? = try {
-        retrying { board(url).takeIf { it.status in 200..299 && isComplete(it.text) } }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: UserPostSearchException) {
-        null
+    private suspend fun fetchOrNull(url: String, isComplete: (String) -> Boolean): WebReply? {
+        var answered = false
+        return try {
+            retrying {
+                boardPage(url).also { if (it.status in 200..499 && it.status != 429) answered = true }
+                    .takeIf { it.status in 200..299 && isComplete(it.text) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UserPostSearchException) {
+            // 막혔거나 디시가 답하지 않아 못 본 것은 '없는 갤러리'가 아니다.
+            if (e.blocked || !answered) throw e
+            null
+        }
     }
 
     private companion object {
@@ -256,3 +269,5 @@ internal class WebUserPostSearchSource(
 /** 모바일 디시 화면을 받을 아이폰 사파리 이름(아이패드·데스크톱 요청 설정에서도 모바일 목록이 오게). */
 private const val MOBILE_USER_AGENT =
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1"
+
+internal actual fun todayInKorea(): LocalDate = LocalDate.parse(com.dccleaner.app.web.webSeoulDate())

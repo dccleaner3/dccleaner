@@ -18,5 +18,8 @@ val Typography = Typography(
     labelLarge = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp)
 )
 
+/** 삭제 진행 화면의 큰 %. */
+val ProgressPercentStyle = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Bold, fontSize = 44.sp, lineHeight = 50.sp)
+
 /** 진행 중 바뀌는 숫자(개수·%·남은 시간)에 쓴다. 숫자 폭을 같게 해(tabular figures) 값이 바뀔 때 글자가 좌우로 흔들리지 않는다. */
 val TextStyle.tabularNums: TextStyle get() = copy(fontFeatureSettings = "tnum")

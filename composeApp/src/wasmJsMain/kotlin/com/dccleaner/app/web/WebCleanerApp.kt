@@ -50,8 +50,8 @@ import com.dccleaner.app.model.DeletePhase
 import com.dccleaner.app.model.DeleteTaskProgress
 import com.dccleaner.app.model.DeleteTaskStartValidator
 import com.dccleaner.app.model.GallListResult
-import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
 import com.dccleaner.app.model.UserInfo
+import com.dccleaner.app.model.fillCounts
 import com.dccleaner.app.model.conditionLines
 import com.dccleaner.app.model.dccleanerUiColors
 import com.dccleaner.app.model.retryTask
@@ -64,7 +64,6 @@ import com.dccleaner.app.proxy.WebProxyCleanerBackend
 import com.dccleaner.app.proxy.WebProxyCleanerStorage
 import com.dccleaner.app.proxy.WebUriHandler
 import com.dccleaner.app.ui.proxy.ProxyCleanerController
-import com.dccleaner.app.recap.webLoggedInUid
 import com.dccleaner.app.runtime.DccleanerTaskController
 import com.dccleaner.app.runtime.StopTrace
 import com.dccleaner.app.runtime.stopTraceSupersededByFast
@@ -75,20 +74,18 @@ import com.dccleaner.app.ui.cleaner.LocalGalleryListReload
 import com.dccleaner.app.ui.cleaner.twoCaptchaKeyAfterCheck
 import com.dccleaner.app.ui.cleaner.twoCaptchaKeyForTask
 import com.dccleaner.app.ui.cleaner.twoCaptchaRecheckDue
-import com.dccleaner.app.recap.WebGallogGate
+import com.dccleaner.app.network.WebGallogGate
 import com.dccleaner.app.runtime.WebKeptPosts
 import com.dccleaner.app.runtime.decodeWebRestricted
 import com.dccleaner.app.runtime.encodeWebRestricted
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import org.jetbrains.skia.Image
-import com.dccleaner.app.ui.recap.MyRecapContent
 import com.dccleaner.app.ui.screen.DccleanerScreenActions
 import com.dccleaner.app.ui.screen.DccleanerScreenContent
 import com.dccleaner.app.ui.screen.DccleanerScreenState
 import com.dccleaner.app.runtime.KeepGuestbookDraft
 import com.dccleaner.app.ui.screen.LocalScreenFeatures
-import com.dccleaner.app.ui.screen.RECAP_TAB
 import com.dccleaner.app.ui.screen.ScreenFeatures
 import com.dccleaner.app.ui.theme.DccleanerTheme
 import kotlinx.browser.document
@@ -100,11 +97,11 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.w3c.dom.HTMLElement
 
-// 아이폰 사파리(유저스크립트): 앱의 클리너 화면(일반 삭제)과 리캡을 같은 코드로 갤로그 페이지 위에 띄운다.
+// 아이폰 사파리(유저스크립트): 앱 화면을 같은 코드로 갤로그 페이지 위에 띄운다.
 // 지울 대상·삭제 조건·고른 갤러리(계정별)·멈춤 표시·2Captcha 키는 디시 페이지가 못 읽는 Userscripts 저장소에 남긴다(권한 모드가 아니면 이번 실행만).
 
 /** 지금 보는 갤로그의 식별코드(주소 첫 칸). */
-internal fun pageUid(): String? = com.dccleaner.app.recap.normalizeGallogUid(window.location.href)
+internal fun pageUid(): String? = com.dccleaner.app.network.normalizeGallogUid(window.location.href)
 
 /** 종류마다 따로 정하는 갤러리·날짜 조건·최근부터 삭제(편집 중이 아닌 종류 보관용, 앱 DesktopApp과 같음). */
 private data class TypeSettings(
@@ -115,21 +112,16 @@ private data class TypeSettings(
     val dateRecentOnly: Boolean
 )
 
-/**
- * 디시 로그인 화면(아이폰에 맞는 모바일 로그인)으로 간다. 로그인하면 이 갤로그로 돌아와 로더가 [tab]을 연다(리캡이면 바로 만든다).
- * [confirmFirst]면 페이지를 떠나기 전에 묻는다(리캡 처음 화면의 링크가 "만들기 중단" 버튼과 같은 자리라).
- */
-internal fun goLogin(tab: String, confirmFirst: Boolean) {
-    if (confirmFirst && !webConfirm("디시 로그인 화면으로 가요. 로그인하면 내 갤로그에서 리캡을 바로 만들어요.")) return
-    webMarkLoginReturn(pageUid().orEmpty(), tab = tab)
+/** 디시 로그인 화면(아이폰에 맞는 모바일 로그인)으로 간다. 로그인하면 이 갤로그로 돌아와 로더가 클리너를 연다. */
+internal fun goLogin() {
+    webMarkLoginReturn(pageUid().orEmpty())
     webGo("https://msign.dcinside.com/login?r_url=" + webEncodeUri(window.location.href.substringBefore('#')))
 }
 
-/** 앱 로그아웃처럼 만들던 갤창랭킹·찾던 글·리캡과 그 결과(이 사이트 저장소), 방명록 초안을 지운다. */
+/** 앱 로그아웃처럼 만들던 갤창랭킹·찾던 글과 그 결과(이 사이트 저장소), 방명록 초안을 지운다. */
 internal fun clearAccountResults() {
     com.dccleaner.app.ui.ranking.clearGalleryRanking()
     com.dccleaner.app.ui.userposts.clearUserPostSearch()
-    com.dccleaner.app.ui.recap.clearMyRecap()
     com.dccleaner.app.runtime.GuestbookDrafts.clearAll()
 }
 
@@ -138,11 +130,11 @@ private const val HELP_URL = "https://dccleaner3.github.io/dccleaner/help"
 private const val RESTRICTED_PENDING_KEY = "dcc-restricted-pending"
 
 /**
- * [me]: 이 탭에서 로그인한 식별코드(없으면 로그인 안 함). [recapAutoStart]: 리캡 "로그인하고 만들기"로 로그인하고 돌아왔다.
+ * [me]: 이 탭에서 로그인한 식별코드(없으면 로그인 안 함).
  * [loginNotice]: 페이지는 로그인했는데 갤로그가 막혀 확인하지 못한 까닭("제목 · 할 일"). 있으면 로그인 버튼 대신 이걸 보인다.
  */
 @Composable
-internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, loginNotice: String? = null) {
+internal fun WebCleanerApp(me: String?, loginNotice: String? = null) {
     var darkTheme by remember { mutableStateOf(webDarkTheme()) }
     val uiColors = remember(darkTheme) { dccleanerUiColors(darkTheme = darkTheme) }
     // 사파리 위 상태 표시줄·앱 칸 바탕도 앱 테마 바탕으로(닫으면 로더가 되돌린다).
@@ -321,7 +313,7 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
         }
     }
 
-    var selectedTab by remember { mutableIntStateOf(openTab) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var isCheckingDeletionSession by remember { mutableStateOf(false) }
     var deletionSessionCheckJob by remember { mutableStateOf<Job?>(null) }
@@ -401,7 +393,7 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
         val hold = webHoldAwake()
         try { awaitCancellation() } finally { hold.close() }
     }
-    // 화면 켜 두기는 삭제·방명록·갤창랭킹·리캡·글 찾기가 각자 잡는다. 어느 쪽이 거절당해도 모든 화면의 경고 줄이 같이 바뀌게 늘 다시 본다(값 하나 읽기라 가볍다).
+    // 화면 켜 두기는 삭제·방명록·갤창랭킹·글 찾기가 각자 잡는다. 어느 쪽이 거절당해도 모든 화면의 경고 줄이 같이 바뀌게 늘 다시 본다(값 하나 읽기라 가볍다).
     LaunchedEffect(Unit) { while (true) { awakeOk = webAwakeOk(); delay(1_000) } }
     // 방명록을 보내는 동안도 화면을 켜 둔다(앱 안드로이드는 서비스로 붙잡는다).
     LaunchedEffect(guestbook.isSending) {
@@ -409,15 +401,17 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
         val hold = webHoldAwake()
         try { awaitCancellation() } finally { hold.close() }
     }
-    KeepGuestbookDraft(loginInfo?.userId, guestbook.userListText, guestbook.messageText) {
+    KeepGuestbookDraft(loginInfo?.userId, guestbook.userListText, guestbook.messageText, guestbook.secret) {
         guestbook.userListText = it.users
         guestbook.messageText = it.message
+        guestbook.secret = it.secret
     }
     LaunchedEffect(loginInfo?.userId, guestbook.isSending) { guestbook.refreshCachedCount(loginInfo?.userId) }
     // 다 보낸 뒤 내 정보를 다시 읽는다(앱과 같음).
     var guestbookWasSending by remember { mutableStateOf(false) }
     LaunchedEffect(guestbook.isSending) {
-        if (guestbookWasSending && !guestbook.isSending) userDataRefreshRequest++
+        // 일반 삭제 중에는 숫자를 흔들지 않는다(지운 만큼 두 번 빠진다). 삭제가 끝나면 다시 읽는다.
+        if (guestbookWasSending && !guestbook.isSending && !isDeleting) userDataRefreshRequest++
         guestbookWasSending = guestbook.isSending
     }
 
@@ -541,38 +535,38 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
         galleryListLoading = true
         try {
             val saved = listOf("posting", "comment").associateWith { cleanerSettings.gallerySelection(c.getUserId(), it) }
-            val wasEmpty = mapOf("posting" to postingGallList.isEmpty(), "comment" to commentGallList.isEmpty())
-            val previousKeys = mapOf("posting" to postingGallList.keys.toList(), "comment" to commentGallList.keys.toList())
+            val before = mapOf("posting" to postingGallList, "comment" to commentGallList)
             lastUserDataRefreshAt = webNow()
             // 앱 pickUserInfo와 같다: 못 읽었고 보이던 수도 없으면(처음) 3초 뒤 한 번 더. 막혀서 못 읽었으면 다시 읽지 않는다(수는 "알 수 없음").
-            (c.fetchUserInfo() ?: if (loginInfo?.article_num.isNullOrEmpty() && WebGallogGate.blockedLeftMillis() == null) {
+            val shownInfo = loginInfo
+            val freshInfo = (c.fetchUserInfo() ?: if (loginInfo?.article_num.isNullOrEmpty() && WebGallogGate.blockedLeftMillis() == null) {
                 delay(3_000); c.fetchUserInfo()
-            } else null)?.let { loginInfo = it }
-            for (type in listOf("posting", "comment")) {
-                // 로그인 직후 목록을 잠깐 못 받으면(500 등) 빈 목록으로 두지 않고 한 번 더 받는다(앱 로그인과 같음).
-                val result = c.getGallList(type).let { if (it is GallListResult.Blocked && wasEmpty.getValue(type)) { delay(2_000); c.getGallList(type) } else it }
-                when (result) {
-                    GallListResult.SessionExpired -> { sessionExpired(); return@LaunchedEffect }
-                    is GallListResult.Success -> {
-                        if (type == "posting") postingGallList = result.galleries else commentGallList = result.galleries
-                        // 앱 Cleaner.getGallList처럼 모르는 갤러리의 종류(마이너·미니)를 뒤에서 채운다.
-                        WebGalleryKinds.shared.onGalleryList(c.getUserId(), type, result.galleries.keys, c::lookupGalleryKind)
-                    }
-                    GallListResult.Blocked -> Unit
+            } else null) ?: shownInfo
+            if (loginInfo == null) return@LaunchedEffect // 받는 사이 로그인이 풀렸다.
+            loginInfo = freshInfo?.fillCounts(null, null, shownInfo)
+            val results = mutableMapOf<String, GallListResult>()
+            val lists = readGalleryLists(before) { type ->
+                c.getGallList(type).also {
+                    results[type] = it
+                    // 앱 Cleaner.getGallList처럼 모르는 갤러리의 종류(마이너·미니)를 뒤에서 채운다.
+                    if (it is GallListResult.Success) WebGalleryKinds.shared.onGalleryList(c.getUserId(), type, it.galleries.keys, c::lookupGalleryKind)
                 }
-            }
-            fun refreshed(type: String, selected: List<String>) = DeleteTaskStartValidator.refreshSelection(
-                selected, selectionBeforeEmpty[type], wasEmpty.getValue(type), gallListOf(type), saved.getValue(type), previous = previousKeys.getValue(type)
-            )
-            val remembered = mutableMapOf<String, List<String>>()
-            refreshed(deleteType, selectedGallList).let { selectedGallList = it.selection; it.remembered?.let { r -> remembered[deleteType] = r } }
-            if (!otherSelectAll) otherTypeSettings = otherTypeSettings?.let { settings ->
-                refreshed(otherType, settings.selection).let { it.remembered?.let { r -> remembered[otherType] = r }; settings.copy(selection = it.selection) }
-            } else restoredOtherSelection(saved.getValue(otherType), wasEmpty.getValue(otherType), gallListOf(otherType))?.let {
-                otherTypeSettings = settingsOf(otherType).copy(selection = it)
+            } ?: run { sessionExpired(); return@LaunchedEffect }
+            // 여기부터 끝까지 멈추는 곳이 없다: 목록과 선택이 함께 바뀐다.
+            if (loginInfo == null) return@LaunchedEffect // 받는 사이 로그인이 풀렸다.
+            loginInfo = freshInfo?.fillCounts(results["posting"], results["comment"], shownInfo)
+            postingGallList = lists.getValue("posting")
+            commentGallList = lists.getValue("comment")
+            // 받는 사이 사용자가 종류를 바꿨을 수 있어 지금 값을 다시 읽는다.
+            val other = otherTypeOf(deleteType)
+            val refreshed = refreshedSelections(deleteType, selectedGallList, settingsOf(other).selection.takeUnless { otherSelectAll }, selectionBeforeEmpty,
+                before, lists, saved)
+            selectedGallList = refreshed.selected
+            refreshed.other?.let {
+                otherTypeSettings = settingsOf(other).copy(selection = it)
                 otherSelectAll = false
             }
-            selectionBeforeEmpty = remembered
+            selectionBeforeEmpty = refreshed.remembered
         } finally {
             galleryListLoading = false
         }
@@ -696,6 +690,7 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
         controller.startTask(task)
     }
 
+    val restrictedAnswer = remember { RestrictedAnswer(controller) }
     val displayedDeleteLog = controllerDeleteLog.ifEmpty { deleteLog }
     val otherSettings = settingsOf(otherType)
     val state = DccleanerScreenState(
@@ -726,7 +721,7 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
         nextCaptchaEstimatedTimeLeft = nextCaptchaEstimatedTimeLeft, isTwoCaptchaConfigured = isTwoCaptchaConfigured,
         showStopDeleteDialog = showStopDeleteDialog, showCaptchaDialog = showCaptchaDialog, captchaEpisode = captchaEpisode,
         accountToDelete = null, showDeleteAccountDialog = false,
-        guestbookUserListText = guestbook.userListText, guestbookMessageText = guestbook.messageText,
+        guestbookUserListText = guestbook.userListText, guestbookMessageText = guestbook.messageText, guestbookSecret = guestbook.secret,
         guestbookShowConfirmDialog = guestbook.showConfirmDialog, showGuestbookProgressDialog = guestbook.showProgressDialog,
         guestbookIsSending = guestbook.isSending, guestbookProgressDone = guestbook.progressDone, guestbookProgressTotal = guestbook.progressTotal,
         guestbookSuccessCount = guestbook.successCount, guestbookFailCount = guestbook.failCount, guestbookFailedIds = guestbook.failedIds,
@@ -742,9 +737,7 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
         stopTraceActionLabel = if (stopTraceInOtherTab) "" else null
     )
 
-    val page = pageUid()
-    val mine = me != null && me.equals(page, ignoreCase = true)
-    val features = remember(me, mine, uiColors, awakeOk) {
+    val features = remember(me, uiColors, awakeOk) {
         ScreenFeatures(
             postDetailConditions = webHasGm(), regexConditions = true, captchaGallogButton = "새 탭에서 갤로그 열기",
             captchaGuide = "새 탭에서 글·댓글 하나를 지운 뒤 돌아와\u00A0주세요", captchaWarning = "이 탭에서 지우면 멈춰요",
@@ -754,32 +747,12 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
             headerEndInset = 36.dp,
             // 무엇을 닫아도 되는지(X)와 무엇은 두어야 하는지(탭)를 나눠 쓴다. 폰 폭에서는 늘 두 줄이라 " · " 대신 줄을 바꾼다.
             // 사파리는 홈·다른 앱·화면 잠금이면 페이지를 곧 멈춘다(돌아오면 이어진다). 화면 켜 두기를 못 잡았으면 화면도 켜 두라고 한 줄로 합친다.
-            // 이 문장은 사파리판에서 페이지가 하는 일(삭제·갤창랭킹·리캡·글 찾기·방명록)에 모두 같은 주황 한 줄로 보인다.
+            // 이 문장은 사파리판에서 페이지가 하는 일(삭제·갤창랭킹·글 찾기·방명록)에 모두 같은 주황 한 줄로 보인다.
             keepOpenNote = "X로 닫아도 계속돼요", inBrowser = true,
             keepOpenWarning = if (awakeOk) "사파리를 나가거나 화면을 끄면 멈춰요" else "화면이 꺼지거나 사파리를 나가면 멈춰요",
             fastMethodDetail = "캡챠 자동 · 꺼도 계속",
             reloadPage = ::webReload,
-            pageDcconImage = { url, description, modifier -> PageDcconImage(url, description, modifier) },
-            loginPrompt = { LoginPrompt(uiColors, notice = notice, expired = loginExpired) },
-            recapContent = { fit, modifier, requestLogout ->
-                MyRecapContent(
-                    uiColors = uiColors,
-                    nickname = if (mine) loginInfo?.nickname.orEmpty() else "",
-                    accountCounts = if (mine) (loginInfo?.article_num?.filter(Char::isDigit)?.toIntOrNull() ?: 0) to
-                        (loginInfo?.comment_num?.filter(Char::isDigit)?.toIntOrNull() ?: 0) else 0 to 0,
-                    // 더보기 로그아웃과 같은 확인(멈추거나 지워지는 일)을 거친다.
-                    onLogout = requestLogout,
-                    fitHeight = fit,
-                    modifier = modifier,
-                    // 내 갤로그가 아니거나 로그인 전이면 지금 보는 갤로그를 로그인 없이(앱의 로그인 전 리캡과 같게).
-                    guest = !mine,
-                    onLogin = { goLogin("recap", confirmFirst = true) },
-                    guestPrefill = if (mine) "" else page.orEmpty(),
-                    // 이미 로그인한 채 남의 갤로그면 로그인해도 같은 화면이라 로그인 길을 숨긴다.
-                    loginPath = me == null,
-                    autoStart = mine && recapAutoStart
-                )
-            }
+            loginPrompt = { LoginPrompt(uiColors, notice = notice, expired = loginExpired) }
         )
     }
 
@@ -802,7 +775,7 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
                     actions = DccleanerScreenActions(
                         onDarkThemeChange = { darkTheme = it; webSaveDarkTheme(it) },
                         onIdChange = {}, onPwChange = {}, onSaveLoginChange = {}, onSavedAccountClick = {}, onDeleteSavedAccountClick = {},
-                        onLoginClick = { goLogin("cleaner", confirmFirst = false) },
+                        onLoginClick = { goLogin() },
                         onLogoutClick = ::logout,
                         onStopRunningClick = { showStopDeleteDialog = true },
                         onTabChange = { selectedTab = it },
@@ -871,7 +844,6 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
                         onMinPostAgeDaysToDeleteChange = { minPostAgeDaysToDelete = it },
                         onDateRecentOnlyChange = { dateRecentOnly = it },
                         onRecordGuestbookLogChange = { recordGuestbookLog = it; webSaveGuestbookLog(it) },
-                        onCaptchaSectionPosition = {}, onDeleteOptionsSectionPosition = {}, onFilterOptionsSectionPosition = {},
                         onValidateTwocaptchaKey = { key ->
                             cleaner?.check2CaptchaKey(key).also { valid ->
                                 if (valid == true) {
@@ -971,32 +943,25 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
                             val task = runResult?.takeIf { it.loginId == cleaner?.getUserId() }?.retryTask(activeTwoCaptchaKey()) ?: return@retry
                             coroutine.launch { if (!controller.isDeleting.value && !blockedByOtherTab()) startRetryTask(task) }
                         },
-                        onAnswerRestricted = { gallery, delete -> coroutine.launch answer@{
-                            val targets = restrictedPending.filter { gallery == RESTRICTED_ALL_GALLERIES || it.key == gallery }
-                            val starts = delete && !controller.isDeleting.value && targets.isNotEmpty()
-                            // 다른 탭이 지우는 중이면 답하지 않고 질문을 남긴다(나중에 다시 답할 수 있게).
-                            if (starts && blockedByOtherTab()) return@answer
-                            // 다른 계정의 질문이었으면 버려지고 false: 저장분 작업을 시작하지 않는다.
-                            if (!controller.answerRestricted(gallery, delete)) return@answer
-                            if (starts) {
-                                runningPhases = emptyList()
-                                showDeleteProgressDialog = true
-                                deleteLog = emptyList()
-                                controller.startDeletion(
-                                    selectedGalleries = targets.map { it.key },
-                                    deleteType = "posting",
-                                    galleryMap = targets.associate { it.key to it.name },
-                                    twoCaptchaApiKey = activeTwoCaptchaKey(),
-                                    deleteQuestionPosts = true,
-                                    recordGuestbookLog = false,
-                                    restrictedPostNumbers = targets.flatMap { it.postNumbers }
-                                )
-                            }
+                        onAnswerRestricted = { gallery, delete -> restrictedAnswer.press(coroutine, gallery, delete, ::blockedByOtherTab) { targets ->
+                            runningPhases = emptyList()
+                            showDeleteProgressDialog = true
+                            deleteLog = emptyList()
+                            controller.startDeletion(
+                                selectedGalleries = targets.map { it.key },
+                                deleteType = "posting",
+                                galleryMap = targets.associate { it.key to it.name },
+                                twoCaptchaApiKey = activeTwoCaptchaKey(),
+                                deleteQuestionPosts = true,
+                                recordGuestbookLog = false,
+                                restrictedPostNumbers = targets.flatMap { it.postNumbers }
+                            )
                         } },
                         onOpenAutoCaptchaGuide = { window.open("$HELP_URL#captcha-auto", "_blank") },
                         onConfirmDeleteAccount = {}, onDismissDeleteAccount = {},
                         onGuestbookUserListTextChange = { guestbook.userListText = it },
                         onGuestbookMessageTextChange = { guestbook.messageText = it },
+                        onGuestbookSecretChange = { guestbook.secret = it },
                         onGuestbookShowConfirmDialogChange = { guestbook.showConfirmDialog = it },
                         onCloseGuestbookProgress = { guestbook.showProgressDialog = false },
                         onOpenGuestbookProgress = { guestbook.showProgressDialog = true },
@@ -1009,8 +974,8 @@ internal fun WebCleanerApp(me: String?, recapAutoStart: Boolean, openTab: Int, l
                         onFilterGuestbookCachedUsers = { guestbook.filterCached(me.orEmpty(), it) },
                         onClearGuestbookCachedUsers = { guestbook.clearCached(me.orEmpty()) },
                         onResolveGuestbookUserList = { fetchGuestbookUserList(it) },
-                        onStartGuestbookSend = { ids, message ->
-                            cleaner?.let { c -> guestbook.start(c, ids, message, currentId = { loginInfo?.userId }) }
+                        onStartGuestbookSend = { ids, message, secret ->
+                            cleaner?.let { c -> guestbook.start(c, ids, message, secret, currentId = { loginInfo?.userId }) }
                         }
                     ),
                     snackbarHostState = snackbarHostState,
@@ -1056,7 +1021,7 @@ private fun LoginPrompt(uiColors: UiColors, notice: String?, expired: Boolean) {
             )
             if (notice == null) {
                 Spacer(Modifier.height(10.dp))
-                Button(onClick = { goLogin("cleaner", confirmFirst = false) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                Button(onClick = { goLogin() }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(12.dp)) { Text(if (expired) "다시 로그인" else "디시 로그인") }
             }
         }

@@ -37,7 +37,10 @@ object DeleteTaskStartValidator {
         saved: List<String>? = null,
         previous: Collection<String> = emptyList()
     ): SelectionRefresh = when {
-        galleryMap.isEmpty() -> SelectionRefresh(emptyList(), remembered ?: selected.takeUnless { listWasEmpty && it.isEmpty() })
+        // 전부 골라 두었으면 기억하지 않는다. 다 지워 목록이 빈 뒤 새 갤러리에 쓰면 옛 목록만 되살아나 '전체'가 고정 목록이 됐다. 저장분이 없으니 다시 전체가 된다.
+        galleryMap.isEmpty() -> SelectionRefresh(emptyList(), remembered ?: selected.takeUnless {
+            listWasEmpty && it.isEmpty() || previous.isNotEmpty() && previous.all(it::contains)
+        })
         remembered != null -> SelectionRefresh(retainAvailableSelection(remembered, galleryMap), null)
         listWasEmpty && selected.isEmpty() -> SelectionRefresh(initialSelection(saved, galleryMap), null)
         // 옛 목록([previous])을 전부 골라 두었으면 새로 생긴 갤러리도 고른다. 안 그러면 '전체'가 고정 목록으로 저장돼 다음부터 새 갤러리가 빠진다.

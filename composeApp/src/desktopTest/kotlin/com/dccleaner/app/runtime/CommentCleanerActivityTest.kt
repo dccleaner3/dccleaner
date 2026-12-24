@@ -203,7 +203,7 @@ class CommentCleanerActivityTest {
         assertTrue(deletedAt[1] - deletedAt[0] >= 1_000, "글이 달라도 삭제 사이 1초: ${deletedAt[1] - deletedAt[0]}ms")
     }
 
-    /** 디시가 댓글 목록을 막아 앱 전체가 쉬는 중이면 그 회차는 첫 글에서 멈추고, 실패(로그인 풀림 안내)로 세지 않는다. */
+    /** 디시가 댓글 목록을 막아 앱 전체가 쉬는 중이면 그 회차는 묻지 않고 끝내고, 실패(로그인 풀림 안내)로 세지 않는다. */
     @Test fun blockedCommentListEndsTheRoundWithoutCountingFailures() {
         val saved = com.dccleaner.app.network.CommentListPace.shared
         val blocked = com.dccleaner.app.network.CommentListPace(gapMillis = 0, pauseMillis = 600_000)
@@ -214,7 +214,7 @@ class CommentCleanerActivityTest {
             val log = runChecks(5, { round -> if (round == 1) listOf(base) else listOf(watched, watched2, base) },
                 { asked++; null }, { true })
             assertEquals(0, log.failStreak)
-            assertEquals(4, asked, "막힌 동안 회차마다 글 하나만 물어야 함")
+            assertEquals(0, asked, "막혀 쉬는 동안에는 묻지 않아야 함")
         } finally {
             com.dccleaner.app.network.CommentListPace.shared = saved
         }
