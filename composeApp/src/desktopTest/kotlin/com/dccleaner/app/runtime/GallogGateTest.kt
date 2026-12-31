@@ -1,5 +1,6 @@
 package com.dccleaner.app.runtime
 
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -54,6 +55,46 @@ class GallogGateTest {
             gate.pass { waits += now() - before }
         }
         assertTrue(waits.all { it < 20 }, "기다림: $waits")
+    }
+
+    /** 방명록 쓰기는 앞 응답을 기다리지 않지만, 막힌 적 있는 기기에서는 한 줄로 나가고, 뒤따르는 읽기는 간격을 지킨다. */
+    @Test
+    fun guestbookWritesOverlapOnlyWhileTheDeviceWasNotBlocked() = runBlocking {
+        val file = java.io.File.createTempFile("gallog", ".txt")
+        suspend fun most(): Int {
+            var open = 0
+            var most = 0
+            coroutineScope {
+                repeat(3) { launch { GallogWork.send(get = false, blank = { null }, unspaced = true) { most = maxOf(most, ++open); delay(50); open-- } } }
+            }
+            return most
+        }
+        GallogWork.startGapMillis = 200
+        try {
+            assertEquals(3, most())
+            val before = now()
+            GallogWork.send<Unit>(get = true, blank = { false }) {}
+            assertTrue(now() - before >= 100)
+            file.writeText("slow\n\n")
+            GallogWork.storeFile = file
+            assertEquals(1, most())
+        } finally {
+            GallogWork.storeFile = null
+            GallogWork.resetForTest()
+            GallogWork.startGapMillis = 0
+            file.delete()
+        }
+    }
+
+    /** 삭제 같은 요청은 겹쳐 나간 방명록 쓰기의 답을 기다린 뒤 응답 뒤 간격을 센다. */
+    @Test
+    fun otherRequestsWaitForOverlappingWritesToFinish() = runBlocking {
+        val gate = RequestGate { 0 }
+        var writeDone = 0L
+        val write = launch { gate.pass({ 0L }, { 0L }, overlap = { true }) { delay(150); writeDone = now() } }
+        delay(20)
+        gate.pass({ 0L }, { 80L }) { assertTrue(writeDone > 0 && now() - writeDone >= 75) }
+        write.join()
     }
 
     @Test

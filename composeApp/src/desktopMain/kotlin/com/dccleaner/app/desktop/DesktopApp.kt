@@ -1,5 +1,6 @@
 package com.dccleaner.app.desktop
 
+import com.dccleaner.app.runtime.LOGIN_LOST_STOP_MESSAGE
 import com.dccleaner.app.ui.cleaner.twoCaptchaKeyAfterCheck
 import com.dccleaner.app.ui.cleaner.twoCaptchaKeyForTask
 import com.dccleaner.app.ui.cleaner.twoCaptchaRecheckDue
@@ -11,6 +12,12 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.dccleaner.app.ui.screen.backTab
+import com.dccleaner.app.dm.DesktopDmCurve
+import com.dccleaner.app.dm.DmCenter
+import com.dccleaner.app.dm.DmStore
+import com.dccleaner.app.dm.LocalDm
+import com.dccleaner.app.dm.configure
+import com.dccleaner.app.ui.dm.DmNav
 import com.dccleaner.app.ui.screen.PublishShownDeleteProgress
 import com.dccleaner.app.model.AppUpdateState
 import com.dccleaner.app.update.AppUpdateController
@@ -87,7 +94,7 @@ import com.dccleaner.app.runtime.publishScreensInView
 import com.dccleaner.app.runtime.GuestbookExecutionRunner
 import com.dccleaner.app.runtime.GuestbookDrafts
 import com.dccleaner.app.runtime.KeepGuestbookDraft
-import com.dccleaner.app.runtime.clearsUsersAfterSend
+import com.dccleaner.app.runtime.usersAfterSend
 import com.dccleaner.app.runtime.guestbookResultNotice
 import com.dccleaner.app.storage.GuestbookSentRecorder
 import com.dccleaner.app.storage.GuestbookSentUserCache
@@ -163,6 +170,16 @@ internal fun DesktopDccleanerApp(
     }
     // 트레이 아이콘이 하나만 생기도록 삭제 엔진과 초고속 삭제·충전 알림이 같은 알림기를 쓴다.
     val trayNotifier = remember { DesktopTrayNotifier() }
+    // 디엠은 대화 파일을 잠글 키를 둘 운영체제 보안 저장소가 있을 때만 쓴다.
+    val dm = remember {
+        credentialStore?.let { secrets ->
+            DmCenter.configure(DmStore(File(DesktopPaths.appDataDir, "dm"), secrets::dmFileKey), DesktopDmCurve, idleMillis = 60_000L) { bytes ->
+                runCatching { javax.imageio.ImageIO.read(bytes.inputStream())?.toComposeImageBitmap() }.getOrNull()
+            }
+            DmCenter.onNews = { title, chat -> dmNoticeChat = chat; trayNotifier.notify(title, if (DesktopTrayNotifier.clickOpensApp) "눌러서 보기" else "더보기 → 디엠에서 볼 수 있어요", NoticeScreen.DM) }
+            DmCenter
+        }
+    }
     val windowInfo = LocalWindowInfo.current
     // 갤창랭킹은 오래 걸려 창을 내려 두기 쉽다. 만들던 것이 끝났을 때 갤창랭킹 화면을 보고 있지 않으면 알린다(취소는 알리지 않는다).
     LaunchedEffect(Unit) {
@@ -220,7 +237,8 @@ internal fun DesktopDccleanerApp(
     val remindedCharges = remember { mutableSetOf<String>() }
     val snackbarHostState = remember { SnackbarHostState() }
     val systemDarkTheme = isSystemInDarkTheme()
-    var isDarkTheme by remember {
+    // 앱에서 고른 적이 없으면 켜 둔 동안에도 컴퓨터 설정을 따라 바뀐다.
+    var isDarkTheme by remember(systemDarkTheme) {
         mutableStateOf(themeStore.getDarkTheme(systemDarkTheme))
     }
     val uiColors = remember(isDarkTheme) { dccleanerUiColors(isDarkTheme) }
@@ -370,11 +388,13 @@ internal fun DesktopDccleanerApp(
             onBringToFront()
             screen?.let { selectedTab = tabOf(it) }
             if (screen == NoticeScreen.CAPTCHA) captchaOpenRequest++
+            if (screen == NoticeScreen.DM) DmNav.noticed = dmNoticeChat
             // 초고속 삭제 결과 알림은 그 작업의 진행 창(결과)까지 연다(계정을 바꿨거나 새 작업이면 열지 않는다).
             if (screen == NoticeScreen.FAST_DELETE) fastNoticeJobId?.let(proxyCleaner::requestJobResult)
         }
         onDispose { trayNotifier.onOpen = {} }
     }
+    LaunchedEffect(DmNav.invited) { if (DmNav.invited != null) selectedTab = tabOf(NoticeScreen.DM) }
     // 누른 순간 작업을 읽는 중이었거나 아직 이 계정을 읽지 않았으면, 다 읽은 뒤 요청한 결과 창을 연다(안드로이드와 같다).
     LaunchedEffect(proxyCleaner.jobResultRequest, proxyCleaner.accountId, proxyCleaner.isRefreshing,
         proxyCleaner.checkedAccountId, proxyCleaner.job?.id) { proxyCleaner.openRequestedJobResult() }
@@ -410,6 +430,8 @@ internal fun DesktopDccleanerApp(
         guestbookMessageText = it.message
         guestbookSecret = it.secret
     }
+
+    LaunchedEffect(loginInfo?.userId) { if (loginInfo != null && dm != null) DmCenter.attach(cleaner) }
 
     LaunchedEffect(credentialStore) {
         if (credentialStore == null) {
@@ -595,7 +617,8 @@ internal fun DesktopDccleanerApp(
         if (loginInfo == null) {
             stopCommentMonitor()
         } else if (commentMonitorJob == null) {
-            val saved = withContext(Dispatchers.IO) { loadSavedCommentMonitor(desktopCommentMonitorStorage()) }
+            // 읽는 사이 스위치를 꺼도 옛 설정으로 켜지지 않게 같은 스레드에서 읽는다.
+            val saved = loadSavedCommentMonitor(desktopCommentMonitorStorage())
             startCommentMonitor(saved.keywords, saved.intervalSeconds, saved.monitorMinutes)
         }
     }
@@ -607,7 +630,7 @@ internal fun DesktopDccleanerApp(
             // 예상 못 한 오류로 멈춘 감시는 다시 켜지 않는다(로그인 때와 같은 원칙).
             if (withContext(Dispatchers.IO) { refreshSavedTubeom(desktopCommentMonitorStorage()) } &&
                 (commentMonitorJob != null || CommentCleanerLog.state.value.stopReason == null)) {
-                val saved = withContext(Dispatchers.IO) { loadSavedCommentMonitor(desktopCommentMonitorStorage()) }
+                val saved = loadSavedCommentMonitor(desktopCommentMonitorStorage())
                 startCommentMonitor(saved.keywords, saved.intervalSeconds, saved.monitorMinutes)
             }
             delay(60 * 60_000L)
@@ -639,6 +662,10 @@ internal fun DesktopDccleanerApp(
         ) {
             requestUserDataRefresh()
         }
+    }
+    // 로그인이 풀려 멈췄으면 진행 창이 닫힌다. 다시 로그인한 뒤 클리너 탭 한 줄로 알리게 멈춤 표시를 다시 읽는다.
+    LaunchedEffect(sessionExpired, isDeleting, stopReason) {
+        if (sessionExpired && !isDeleting && stopReason == LOGIN_LOST_STOP_MESSAGE) stopTrace = stopTraceStore.load()
     }
     // 로그인 중이라 미룬 새로고침.
     var refreshAfterLogin by remember { mutableStateOf(false) }
@@ -958,11 +985,11 @@ internal fun DesktopDccleanerApp(
     // Esc는 뒤로 가기 처리기로 받아, 나중에 열린 창·시트가 먼저 받아 닫힌다. 마우스 버튼은 창이 열려 있으면 그 창이 가려 받지 않는다.
     val backTab = state.backTab
     NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = backTab != null) {
-        backTab?.let { selectedTab = it }
+        backTab?.let { if (!DmNav.closeChat(selectedTab)) selectedTab = it }
     }
     val backButtonModifier = Modifier.onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
         if (event.button == PointerButton.Back && backTab != null) {
-            selectedTab = backTab
+            if (!DmNav.closeChat(selectedTab)) selectedTab = backTab
             event.changes.forEach { it.consume() }
         }
     }
@@ -1029,7 +1056,7 @@ internal fun DesktopDccleanerApp(
             commentCount = loginInfo?.comment_num?.filter(Char::isDigit)?.toIntOrNull() ?: 0,
             loading = galleryListLoading || isLoggingIn,
             reload = { requestUserDataRefresh() }
-        )) {
+        ), LocalDm provides dm) {
         PublishShownDeleteProgress(state)
         DccleanerScreenContent(
             state = state,
@@ -1111,6 +1138,7 @@ internal fun DesktopDccleanerApp(
                 loginJob?.cancel()
                 isLoggingIn = false
                 refreshJob?.cancel()
+                if (dm != null) DmCenter.logout()
                 cleaner.clearSession()
                 // 로그아웃하면 만들던 갤창랭킹·찾던 글과 결과도 지운다.
                 clearGalleryRanking()
@@ -1442,6 +1470,8 @@ internal fun DesktopDccleanerApp(
                             message = message,
                             send = { id, text -> cleaner.writeGuestbook(id, text, secret) },
                             checkOpen = cleaner::checkGallogOpen,
+                            connected = { cleaner.fetchUserInfo() != null },
+                            loginAlive = cleaner::checkLoginSession,
                             onResult = sentRecorder::record,
                             // 보내는 중 로그아웃·계정이 바뀌면 멈춘다(다른 계정 이름으로 보내거나 기록이 어긋나지 않게).
                             shouldStop = { guestbookStopRequested.get() || cleaner.getUserId() != senderId }
@@ -1458,8 +1488,8 @@ internal fun DesktopDccleanerApp(
                         }
                         // 로그아웃·계정 변경으로 멈춘 것은 결과 창도 알림도 띄우지 않는다(지난 계정 결과가 로그인 화면 위에 뜨지 않게).
                         val sameAccount = cleaner.getUserId() == senderId
-                        // 끝까지 보냈으면 명단만 비운다(메시지는 남긴다, clearsUsersAfterSend).
-                        if (sameAccount && clearsUsersAfterSend(result)) guestbookUserListText = ""
+                        // 끝까지 보냈으면 명단에 실패한 사람만 남긴다(메시지는 그대로, usersAfterSend).
+                        if (sameAccount) usersAfterSend(result)?.let { guestbookUserListText = it }
                         if (sameAccount) showGuestbookProgressDialog = true
                         // 끝나면 진행 창이 어느 탭에서든 떠서 결과를 보여 주므로, 창이 앞에 있으면 알리지 않는다(ScreenInView 규칙과 같다).
                         if (sameAccount && !ScreenInView.foreground) {
@@ -1532,3 +1562,6 @@ private data class TypeSettings(
 )
 
 private const val RELEASE_PAGE_URL = "https://github.com/dccleaner3/dccleaner/releases"
+
+/** 마지막 디엠 알림이 가리키는 대화. */
+@Volatile private var dmNoticeChat: com.dccleaner.app.dm.DmChatRef? = null

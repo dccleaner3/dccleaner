@@ -45,11 +45,19 @@
         <!-- 앱 바로가기 입구(ShortcutActivity.kt). 앱 화면과 다른 작업에서 열려, 떠 있던 앱 화면을 지우지 않는다. -->
         <activity
             android:name=".ShortcutActivity"
-            android:exported="false"
+            android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.NoDisplay" />
+            android:theme="@android:style/Theme.NoDisplay">
+            <!-- 디엠 초대 링크 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dccleaner" android:host="dm" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".service.DcCleanerService"
@@ -66,6 +74,16 @@
             android:name=".service.ChargeWatchService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- 디엠 빠른 알림을 켠 동안 앱을 꺼도 1분마다 새 디엠을 확인한다. -->
+        <service
+            android:name=".dm.DmWatchService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="앱을 꺼도 새 디엠을 1분마다 확인해 알림" />
+        </service>
         <!-- 초고속 삭제(서버 작업)가 끝났는지 약 15분마다 확인해 알림을 띄운다. -->
         <service
             android:name=".service.ProxyJobCheckService"

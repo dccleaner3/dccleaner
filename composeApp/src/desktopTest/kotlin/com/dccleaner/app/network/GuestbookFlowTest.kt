@@ -58,7 +58,7 @@ class GuestbookFlowTest {
     }
 
     /**
-     * 디시(앞단)가 글을 적고 502를 줬다 → "보냈는지 확인하지 못함"(실패로 셈) → 진행 창 "실패한 N명 다시 보내기"
+     * 디시(앞단)가 글을 적고 502를 줬다 → "보냈는지 확인하지 못함"(실패로 셈) → 진행 창 "다시 보낼 N명 받는 사람에 넣기"
      * → 보낸 기록으로 거름(기록에 없음) → 다시 보냄. 확인 못 한 사람도 다시 보내기에 들어가 두 번 쓸 수 있다(설계 확인용).
      */
     @Test
@@ -84,7 +84,7 @@ class GuestbookFlowTest {
         } finally { dir.deleteRecursively() }
     }
 
-    /** 5만 명 명단: 절반 실패(연속 실패 멈춤에 안 걸리게 번갈아). 보내기 루프 자체가 느려지지 않는지. */
+    /** 5만 명 명단: 절반 실패(번갈아). 보내기 루프 자체가 느려지지 않는지. */
     @Test
     fun fiftyThousandRecipientsThroughTheSendPath(): Unit = runBlocking {
         val text = (1..50_000).joinToString("\n") { "user$it" }
@@ -100,6 +100,7 @@ class GuestbookFlowTest {
             userIds = filtered.userIdsToSend,
             message = "m",
             send = { id, _ -> if (id.takeLast(1).toInt() % 4 == 0) GuestbookSendResult.Unknown() else GuestbookSendResult.Sent },
+            sendGapMillis = 0,
             onProgress = { progressCalls++ }
         )
         val tRun = (System.nanoTime() - t1) / 1_000_000
@@ -146,7 +147,7 @@ class GuestbookFlowTest {
         } finally { dir.deleteRecursively() }
     }
 
-    /** 연달아 실패해 멈춤 → "보내지 않은 N명만 남기기"(실패한 사람 포함) → 막아 둔 사람은 빠지는지. */
+    /** 스스로 멈춤 → "보내지 않은 N명만 남기기"(실패한 사람 포함) → 막아 둔 사람은 빠지는지. */
     @Test
     fun autoStopKeepsFailedAndUnsentButNotRefused(): Unit = runBlocking {
         val ids = listOf("ok", "refused") + (1..12).map { "f$it" } + listOf("tail1", "tail2")
@@ -156,9 +157,9 @@ class GuestbookFlowTest {
                 id == "refused" -> GuestbookSendResult.Failed("x", recipientRefused = true)
                 else -> GuestbookSendResult.Failed("로그인 후 이용해 주세요.")
             }
-        })
-        assertEquals("로그인 후 이용해 주세요.", result.autoStopReason)
+        }, loginAlive = { false })
+        assertEquals(GuestbookExecutionRunner.LOGIN_LOST_REASON, result.autoStopReason)
         val keep = guestbookKeepIds(ids, result.done, result.total, result.failedIds, autoStopped = true)!!
-        assertEquals((1..10).map { "f$it" } + listOf("f11", "f12", "tail1", "tail2"), keep)
+        assertEquals((1..12).map { "f$it" } + listOf("tail1", "tail2"), keep)
     }
 }

@@ -11,6 +11,10 @@ internal interface DeleteEngineHost {
     suspend fun <T> duringGallogWork(block: suspend () -> T): T
     /** 갤로그가 막혀 멈춘 삭제의 안내. 막혀 있지 않으면 null. */
     fun gallogBlockedStopMessage(): String?
+    /** 하루 안에 갤로그가 막힌 적 있어 요청을 늦추고 있는지. */
+    val gallogSlowed: Boolean
+    /** 갤로그 문을 쥔 요청과 앞에 줄 선 요청이 끝날 때까지 기다린다(방명록 쓰기가 문 앞에 쌓이지 않게). */
+    suspend fun awaitGallogTurn()
     /** 잠자기를 막기 시작한 것(닫으면 푼다). 이 플랫폼에서 엔진이 막지 않으면 null. */
     fun holdAwake(): AutoCloseable?
     /** 앱(화면)을 보고 있는지. 캡챠 대기 중 다시 지워 보는 간격에 쓴다. */

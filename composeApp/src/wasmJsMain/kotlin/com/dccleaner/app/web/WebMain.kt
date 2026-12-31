@@ -30,6 +30,7 @@ import org.w3c.dom.HTMLElement
 fun main() {
     val host = document.getElementById("dcc-app") as? HTMLElement ?: document.body!!
     com.dccleaner.app.runtime.deleteOldRecapResults()
+    webFixKeyboards()
     ComposeViewport(host) { WebApp() }
 }
 

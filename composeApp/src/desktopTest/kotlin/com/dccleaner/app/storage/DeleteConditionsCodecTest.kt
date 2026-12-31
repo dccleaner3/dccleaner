@@ -36,7 +36,7 @@ class DeleteConditionsCodecTest {
             otherDateFilterEnabled = true, otherMinPostAgeDaysToDelete = "30", myPostFilterEnabled = true
         )
         assertEquals(
-            listOf("추천 2개 미만인 글만 지워요", "제목이 정규식과 맞는 글만 지워요 · ‘광고|홍보’", "최근 7일 안에 쓴 글만 지워요"),
+            listOf("추천 2개 미만인 글만 지워요", "제목에 ‘광고’ 또는 ‘홍보’ 글자가 들어간 글만 지워요", "최근 7일 안에 쓴 글만 지워요"),
             c.conditionLines("posting", deleteQuestionPosts = false)
         )
         assertEquals(listOf("내 글에 단 댓글만 지워요", "작성 후 30일 지난 댓글만 지워요"), c.conditionLines("comment", deleteQuestionPosts = false))
@@ -53,7 +53,7 @@ class DeleteConditionsCodecTest {
         val old = DeleteConditionsCodec.decode("""{"postContentFilterEnabled":true,"postContentRegex":"공지","commentContentFilterEnabled":true}""")
         kotlin.test.assertFalse(old.postContentRegexNegate)
         kotlin.test.assertFalse(old.commentContentRegexNegate)
-        assertEquals(listOf("제목이 정규식과 맞지\u00A0않는 글만 지워요 · ‘공지’"), c.conditionLines("posting", deleteQuestionPosts = false))
+        assertEquals(listOf("제목에 ‘공지’ 글자가 안\u00A0들어간 글만 지워요"), c.conditionLines("posting", deleteQuestionPosts = false))
         assertEquals(listOf("내용이 정규식과 맞지\u00A0않는 댓글만 지워요 · ‘ㅋ+’"), c.conditionLines("comment", deleteQuestionPosts = false))
         // 초기화는 그 시트의 방향만 기본(맞는 것만)으로 돌린다.
         kotlin.test.assertFalse(c.resetFor("posting").postContentRegexNegate)

@@ -29,7 +29,8 @@ fun GuestbookConfirmDialog(
     justSent: Boolean = false,
     /** 보낸 기록을 남길 수 없다(아이폰 권한 없음): 이미 보낸 사람을 빼지 못한다고 알린다. 앱은 늘 false. */
     noSentRecord: Boolean = false,
-    secret: Boolean = false
+    secret: Boolean = false,
+    recipients: List<String> = emptyList()
 ) {
     val count = grouped(userCount.toLong())
     AlertDialog(
@@ -37,6 +38,7 @@ fun GuestbookConfirmDialog(
         title = { Text("${if (secret) "비밀글로 " else ""}${count}명에게 보낼까요?".keepWords(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (recipients.isNotEmpty()) Text(recipientsLine(recipients), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (messagePreview.isNotBlank()) Text(
                     messagePreview,
                     style = MaterialTheme.typography.bodyLarge,
@@ -60,3 +62,7 @@ fun GuestbookConfirmDialog(
         shape = MaterialTheme.shapes.large
     )
 }
+
+/** "friend77, friend78 외 3명". 잘못 넣은 사람을 보내기 전에 알아보게 앞의 셋만 보인다. */
+internal fun recipientsLine(ids: List<String>): String =
+    ids.take(3).joinToString(", ") + if (ids.size > 3) " 외\u00A0${grouped((ids.size - 3).toLong())}명" else ""

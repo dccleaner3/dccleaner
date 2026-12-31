@@ -1,14 +1,19 @@
 package com.dccleaner.app.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.dccleaner.app.MainActivity
 import com.dccleaner.app.R
+import com.dccleaner.app.dm.DM_NEWS_PLAIN
 import com.dccleaner.app.model.DeleteItemCounts
 import com.dccleaner.app.runtime.CAPTCHA_NOTICE_BODY
 import com.dccleaner.app.runtime.CAPTCHA_NOTICE_TITLE
@@ -21,6 +26,9 @@ class DcCleanerNotifier(
     private val context: Context
 ) {
     companion object {
+        /** 닉네임이 든 디엠 알림이 떠 있는 동안 화면이 꺼지기를 기다리는 것. 앱에 하나만 둔다. */
+        @Volatile private var dmNameHider: BroadcastReceiver? = null
+
         /**
          * 앱 아이콘과 같은 모양(MAIN·LAUNCHER)으로 앱을 여는 인텐트. 알림·바로가기로 연 작업도 나중에 아이콘으로 열 때 같은 작업으로 보여
          * 화면이 하나 더 쌓이지 않는다(갤창랭킹 알림과 같게).
@@ -40,6 +48,10 @@ class DcCleanerNotifier(
         const val EXTRA_OPEN_CAPTCHA = "open_captcha"
         /** 방명록 결과 알림을 누르면 방명록 탭을 연다. */
         const val EXTRA_OPEN_GUESTBOOK = "open_guestbook"
+        /** 새 디엠 알림을 누르면 디엠 화면을 연다. */
+        const val EXTRA_OPEN_DM = "open_dm"
+        /** 누르면 열 디엠 대화([com.dccleaner.app.dm.DmChatRef]). */
+        const val EXTRA_DM_CHAT = "dm_chat"
         /** 초고속 삭제 결과 알림을 누르면 그 작업(값: 작업 ID)의 진행 창(결과)을 연다. */
         const val EXTRA_OPEN_FAST_RESULT = "open_fast_result"
         /** 댓글 자동 정리만 돌 때 고정 알림 번호. 삭제·방명록 고정 알림([DcCleanerService.NOTIFICATION_ID])과 번호를 나눈다([ongoingNotificationId]). */
@@ -53,6 +65,10 @@ class DcCleanerNotifier(
         private const val COMMENT_FAILING_NOTIFICATION_ID = 7
         // 방명록 결과는 삭제 완료 알림과 서로 덮어쓰지 않게 따로 둔다.
         private const val GUESTBOOK_NOTIFICATION_ID = 8
+        private const val DM_NOTIFICATION_ID = 12
+        const val DM_WATCH_NOTIFICATION_ID = 13
+        private const val DM_WATCH_CHANNEL_ID = "DCCLEANER_DM_WATCH_CHANNEL"
+        const val DM_CHANNEL_ID = "DCCLEANER_DM_CHANNEL"
         private const val INTERRUPTION_CHANNEL_ID = "DCCLEANER_INTERRUPTION_CHANNEL"
         private const val INTERRUPTION_NOTIFICATION_BASE_ID = 10_000
         // 댓글 자동 정리만 돌 때의 고정 알림. 설정에서 이것만 끄면 알림은 안 보이고 자동 정리는 계속 돈다(사용자 2026-12-05).
@@ -89,6 +105,13 @@ class DcCleanerNotifier(
             enableVibration(true)
         }
         notificationManager.createNotificationChannel(completionChannel)
+        notificationManager.createNotificationChannel(
+            NotificationChannel(DM_CHANNEL_ID, "디엠", NotificationManager.IMPORTANCE_HIGH).apply { description = "새 디엠이 왔을 때" })
+        notificationManager.createNotificationChannel(
+            NotificationChannel(DM_WATCH_CHANNEL_ID, "디엠 빠른 알림", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "빠른 알림을 켜 둔 동안 보이는 알림. 꺼도 새 디엠은 계속 확인해요"
+                setShowBadge(false)
+            })
         // 3.2.0에서 뺀 리캡의 채널이 폰 알림 설정에 남지 않게.
         notificationManager.deleteNotificationChannel("my_recap")
 
@@ -241,7 +264,12 @@ class DcCleanerNotifier(
         openCommentCleaner: Boolean = false,
         openCharge: Boolean = false,
         openGuestbook: Boolean = false,
-        fastJobId: String? = null
+        fastJobId: String? = null,
+        openDm: Boolean = false,
+        dmChat: String? = null,
+        channelId: String = COMPLETION_CHANNEL_ID,
+        lockScreenVersion: Notification? = null,
+        silent: Boolean = false
     ): Notification {
         val intent = launcherIntent(context).apply {
             // CLEAR_TOP: 앱 위에 다른 화면(예: Custom Tab)이 떠 있어도 걷어 내고 onNewIntent로 표시(extra)를 받게 한다.
@@ -251,6 +279,8 @@ class DcCleanerNotifier(
             if (openCharge) putExtra(EXTRA_OPEN_CHARGE, true)
             if (openGuestbook) putExtra(EXTRA_OPEN_GUESTBOOK, true)
             fastJobId?.let { putExtra(EXTRA_OPEN_FAST_RESULT, it) }
+            if (openDm) putExtra(EXTRA_OPEN_DM, true)
+            dmChat?.let { putExtra(EXTRA_DM_CHAT, it) }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -259,7 +289,7 @@ class DcCleanerNotifier(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(context, COMPLETION_CHANNEL_ID)
+        return NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_notify)
             .setContentTitle(title)
             .setContentText(contentText)
@@ -269,6 +299,8 @@ class DcCleanerNotifier(
             .setDefaults(Notification.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+            .setPublicVersion(lockScreenVersion)
+            .setSilent(silent)
             .build()
     }
 
@@ -346,6 +378,60 @@ class DcCleanerNotifier(
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.notify(GUESTBOOK_NOTIFICATION_ID,
             createCompletionNotification(GUESTBOOK_NOTIFICATION_ID, title, contentText, openGuestbook = true))
+    }
+
+    /**
+     * 글 내용은 적지 않는다. 잠금 화면에는 [hidden]만 보인다: 잠긴 동안 오면 제목을 바꾸고, 온 뒤 화면을 끄면 [hidden]으로 조용히 다시 올린다
+     * (폰 설정이 "모든 알림 내용 표시"면 가린 판(publicVersion)을 쓰지 않는다).
+     */
+    fun showDmNotification(title: String, contentText: String, hidden: String = DM_NEWS_PLAIN, chat: String? = null) {
+        createNotificationChannel()
+        // 화면만 꺼지고 아직 안 잠겼을 수도 있다.
+        val locked = context.getSystemService(KeyguardManager::class.java).isKeyguardLocked || !context.getSystemService(PowerManager::class.java).isInteractive
+        stopHidingDmName()
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(DM_NOTIFICATION_ID,
+            dmNotification(if (locked) hidden else title, contentText, dmNotification(hidden, contentText, chat = chat), chat = chat))
+        if (!locked && title != hidden) hideDmNameWhenScreenTurnsOff(hidden, contentText, chat)
+    }
+
+    private fun dmNotification(title: String, contentText: String, lockScreenVersion: Notification? = null, silent: Boolean = false, chat: String? = null) =
+        createCompletionNotification(DM_NOTIFICATION_ID, title, contentText, openDm = true, dmChat = chat, channelId = DM_CHANNEL_ID, lockScreenVersion = lockScreenVersion, silent = silent)
+
+    // shortcut: 화면을 끄기 전에 폰이 앱을 끝냈으면 닉네임이 남는다(그때는 publicVersion만 지킨다). 신고가 있으면 닉네임을 늘 빼는 것으로 바꾼다.
+    private fun hideDmNameWhenScreenTurnsOff(hidden: String, contentText: String, chat: String?) {
+        val app = context.applicationContext
+        val hider = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (dmNameHider !== this) return
+                stopHidingDmName()
+                val manager = app.getSystemService(NotificationManager::class.java)
+                // 이미 지운 알림을 되살리지 않는다.
+                if (manager.activeNotifications.any { it.id == DM_NOTIFICATION_ID }) manager.notify(DM_NOTIFICATION_ID, dmNotification(hidden, contentText, chat = chat, silent = true))
+            }
+        }
+        synchronized(DcCleanerNotifier::class.java) { stopHidingDmName(); app.registerReceiver(hider, IntentFilter(Intent.ACTION_SCREEN_OFF)); dmNameHider = hider }
+    }
+
+    private fun stopHidingDmName() = synchronized(DcCleanerNotifier::class.java) {
+        dmNameHider?.let { context.applicationContext.unregisterReceiver(it) }
+        dmNameHider = null
+    }
+
+    /** 디엠 화면을 열면 이미 와 있던 디엠 알림을 지운다. */
+    fun cancelDmNotification() { stopHidingDmName(); cancel(DM_NOTIFICATION_ID) }
+
+    fun dmWatchNotification(): Notification {
+        createNotificationChannel()
+        return NotificationCompat.Builder(context, DM_WATCH_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_notify)
+            .setContentTitle("새 디엠을 확인하고 있어요")
+            .setContentText("디엠 메뉴의 빠른 알림에서 끌 수 있어요")
+            .setOngoing(true)
+            .setContentIntent(PendingIntent.getActivity(context, DM_WATCH_NOTIFICATION_ID,
+                launcherIntent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra(EXTRA_OPEN_DM, true),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .build()
     }
 
     private fun createResumeIntent(loginId: String?): Intent =

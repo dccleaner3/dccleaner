@@ -462,6 +462,9 @@ loader = """
     // 모바일 갤로그의 버튼으로 왔으면 바로 연다(주소의 표시는 지워 새로고침해도 다시 열리지 않게).
     history.replaceState(null, '', location.pathname + location.search);
     open.click();
+  } else if (location.hash === '#dcc-dm') {
+    // 디엠 초대 링크로 왔다. 앱이 이 표시를 읽고 지운다.
+    open.click();
   } else if (wasOpen) {
     open.click();
   }

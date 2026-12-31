@@ -32,6 +32,22 @@ class DesktopSingleInstanceLockTest {
         }
     }
 
+    @Test fun aLinkGivenToTheSecondRunReachesTheFirst() {
+        val root = Files.createTempDirectory("dccleaner-lock").toFile()
+        try {
+            val links = java.util.concurrent.LinkedBlockingQueue<String>()
+            DesktopSingleInstanceLock.tryAcquire(root)!!.use { lock ->
+                lock.listenForActivation { links += it ?: "없음" }
+                for (link in listOf("dccleaner://dm/sample00", "dccleaner://dm/" + "a".repeat(85))) {
+                    assertTrue(DesktopSingleInstanceLock.signalRunningInstance(root, link)); assertEquals(link, links.poll(5, TimeUnit.SECONDS))
+                }
+                assertTrue(DesktopSingleInstanceLock.signalRunningInstance(root)); assertEquals("없음", links.poll(5, TimeUnit.SECONDS))
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun staleOrWrongAddressIsIgnored() {
         val root = Files.createTempDirectory("dccleaner-lock").toFile()
         try {

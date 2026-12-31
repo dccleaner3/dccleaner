@@ -12,11 +12,16 @@ import com.dccleaner.app.model.PostListResult
 import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
 import com.dccleaner.app.model.RESTRICTED_JOB_NAME
 import com.dccleaner.app.model.RETRY_FAILED_GALLERY
+import com.dccleaner.app.model.RestrictedGallery
+import com.dccleaner.app.model.RestrictedSnapshot
 import com.dccleaner.app.model.isNumbersOnlyJob
 import com.dccleaner.app.model.retryTask
 import com.dccleaner.app.network.CleanerPort
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
@@ -37,7 +42,7 @@ class DeleteResultFlowTest {
     /** [outcomes]: 삭제 요청마다 차례로 돌려줄 결과(다 쓰면 성공). [details]: 글 상세(추천·댓글·조회). [writer]: 댓글이 달린 글의 글쓴이. */
     private data class Item(
         val no: String, val comment: Boolean = false, val outcomes: List<DeleteResult> = emptyList(),
-        val details: PostDetails? = PostDetails(0, 0, 0), val writer: String? = "tester", val gone: Boolean = false,
+        var details: PostDetails? = PostDetails(0, 0, 0), val writer: String? = "tester", val gone: Boolean = false,
         /** 목록에서 읽은 제목·댓글 내용. 빈 글자는 내용을 모르는 것. */
         val text: String = "",
         /** 삭제 제한 말머리 글: 확인 값 없이 지우면 디시가 확인을 묻는다. */
@@ -67,7 +72,9 @@ class DeleteResultFlowTest {
             }
         }
 
-        override suspend fun getPageCount(gno: String, postType: String): Int { lists += "count:$postType"; return 1 }
+        /** 내 갤로그 답(전체 목록의 쪽 수). 0 이하면 못 읽은 것. */
+        var onPageCount: () -> Int = { 1 }
+        override suspend fun getPageCount(gno: String, postType: String): Int { lists += "count:$postType"; return onPageCount() }
 
         override suspend fun getPostList(gno: String, postType: String, page: Int, cachePostData: Boolean): PostListResult {
             lists += "list:$postType:$page"
@@ -88,7 +95,8 @@ class DeleteResultFlowTest {
             return all[no]?.writer
         }
 
-        override suspend fun recordCleanerRunGuestbookLog(deletedPosts: Int, deletedComments: Int, onProgress: (String) -> Unit) = true
+        var onGuestbook: suspend () -> Unit = {}
+        override suspend fun recordCleanerRunGuestbookLog(deletedPosts: Int, deletedComments: Int, onProgress: (String) -> Unit): Boolean { onGuestbook(); return true }
         @Synchronized override fun getPostListSize() = queue.size
         @Synchronized override fun getFirstPost() = queue.firstOrNull()
         @Synchronized override fun removeFirstPost() { queue.removeFirstOrNull() }
@@ -119,9 +127,9 @@ class DeleteResultFlowTest {
         while (controller.isDeleting.value) delay(5)
     }
 
-    private fun DccleanerTaskController.startPosting(newest: Boolean = false, minRecommend: Int = 5) = startDeletion(
+    private fun DccleanerTaskController.startPosting(newest: Boolean = false, minRecommend: Int = 5, followUp: DeletePhase? = null) = startDeletion(
         listOf("g"), "posting", mapOf("g" to "갤"), recordGuestbookLog = false, deleteNewestFirst = newest,
-        recommendFilterEnabled = minRecommend >= 0, minRecommendToKeep = minRecommend
+        recommendFilterEnabled = minRecommend >= 0, minRecommendToKeep = minRecommend, followUp = followUp
     )
 
     private val network = DeleteResult.Failed
@@ -235,6 +243,116 @@ class DeleteResultFlowTest {
         } finally { controller.close() }
     }
 
+    /** 끝난 뒤 "삭제"로 답한 저장분의 결과는 앞 결과에 더한다. 못 지운 저장분은 남김 그대로, 다음 답에서 또 더한다. */
+    @Test fun savedRestrictedJobAddsToTheEarlierResult() = runBlocking {
+        val restricted = DeleteResult.Excluded("'질문' 말머리의 글 삭제 시, 매니저에 의해 차단됩니다. 삭제하시겠습니까?", restricted = true)
+        // 1·2 지움, 3 못 지움, 4 조건으로 남김, 6·7 저장분(7은 첫 답에서도 못 지움), 101 댓글.
+        val fake = FakeDc(listOf(Item("1"), Item("2"), Item("3", outcomes = listOf(network)), Item("4", details = PostDetails(10, 0, 0)),
+            Item("6", outcomes = listOf(restricted)), Item("7", outcomes = listOf(restricted, network)), Item("101", comment = true)))
+        val controller = controllerFor(fake)
+        fun answerAll() {
+            val targets = controller.restrictedPending.value
+            targets.forEach { controller.answerRestricted(it.key, true) }
+            assertTrue(controller.startDeletion(targets.map { it.key }, "posting", targets.associate { it.key to it.name },
+                recordGuestbookLog = false, deleteQuestionPosts = true, restrictedPostNumbers = targets.flatMap { it.postNumbers }))
+        }
+        try {
+            controller.startPosting(followUp = DeletePhase("comment", listOf("g"), mapOf("g" to "갤"), false, false, -1))
+            awaitFinished(controller)
+            assertEquals(DeleteItemCounts(deleted = 3, skipped = 4, failed = 1), controller.runResult.value?.counts)
+            answerAll()
+            awaitFinished(controller)
+            assertEquals(DeleteItemCounts(deleted = 4, skipped = 3, failed = 1), controller.runResult.value?.counts)
+            answerAll()
+            awaitFinished(controller)
+            assertEquals(DeleteItemCounts(deleted = 5, skipped = 2, failed = 1), controller.runResult.value?.counts)
+            assertEquals(listOf("3"), controller.runResult.value?.failures?.postNumbers)
+        } finally { controller.close() }
+    }
+
+    private fun DccleanerTaskController.startSaved() {
+        val target = restrictedPending.value.single()
+        answerRestricted(target.key, true)
+        assertTrue(startDeletion(listOf(target.key), "posting", mapOf(target.key to target.name),
+            recordGuestbookLog = false, deleteQuestionPosts = true, restrictedPostNumbers = target.postNumbers))
+    }
+
+    /** 방명록 기록 중에 멈추고 정리가 끝나기 전에 "삭제"로 답해, 기다렸다 시작한 저장분 작업도 앞 결과에 더한다. */
+    @Test fun savedRestrictedJobQueuedWhileFinishingAddsToTheResult() = runBlocking {
+        val fake = FakeDc(listOf(Item("1"), Item("3", outcomes = listOf(network)), Item("6", restricted = true)))
+        val held = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        fake.onGuestbook = { held.complete(Unit); withContext(NonCancellable) { release.await() } }
+        val controller = controllerFor(fake)
+        try {
+            assertTrue(controller.startDeletion(listOf("g"), "posting", mapOf("g" to "갤"), recordGuestbookLog = true))
+            withTimeout(10_000) { held.await() }
+            controller.stopDeletion()
+            controller.startSaved()
+            assertTrue(fake.deletes.count { it.first == "6" } == 1, "기다리지 않고 바로 시작함")
+            release.complete(Unit)
+            awaitFinished(controller)
+            assertEquals(DeleteItemCounts(deleted = 2, skipped = 1, failed = 1), controller.runResult.value?.counts)
+            assertEquals(listOf("3"), controller.runResult.value?.failures?.postNumbers)
+        } finally { controller.close() }
+    }
+
+    /** 다시 시도가 끝에 같이 지운 저장분은 다시 시도가 남긴 글 수에서 빼지 않는다. */
+    @Test fun savedPostsDeletedDuringARetryLeaveItsKeptCount() = runBlocking {
+        val unread = Item("5", details = null)
+        val controller = controllerFor(FakeDc(listOf(unread, Item("6", restricted = true))))
+        try {
+            controller.startPosting()
+            awaitFinished(controller)
+            unread.details = PostDetails(10, 0, 0)
+            controller.answerRestricted(controller.restrictedPending.value.single().key, true)
+            controller.startTask(assertNotNull(controller.runResult.value?.retryTask("")))
+            awaitFinished(controller)
+            assertEquals(DeleteItemCounts(deleted = 1, skipped = 1), controller.runResult.value?.counts)
+        } finally { controller.close() }
+    }
+
+    /** 첫 작업이 끝나지 않아 앞 결과가 없어도, 멈춘 저장분 작업이 지운 몫은 다음 답에서 이어 센다. */
+    @Test fun savedRestrictedJobsWithoutAnEarlierResultAddToEachOther() = runBlocking {
+        val items = (1..2).map { Item("$it", restricted = true) } + (3..12).map { Item("$it", outcomes = List(3) { network }, restricted = true) }
+        val fake = FakeDc(items)
+        val controller = controllerFor(fake)
+        try {
+            controller.restoreRestricted(RestrictedSnapshot("old", listOf(RestrictedGallery("g", "갤", items.map { it.no })), emptyMap(), "tester"))
+            controller.startSaved()
+            awaitFinished(controller)
+            assertFalse(controller.isCompleted.value, "시험 전제: 잇단 실패로 멈춰야 함")
+            val before = items.size - controller.restrictedPending.value.single().postNumbers.size
+            assertTrue(before > 0)
+            repeat(20) { if (!controller.isCompleted.value) { controller.startSaved(); awaitFinished(controller) } }
+            assertEquals(items.size - controller.restrictedPending.value.sumOf { it.postNumbers.size }, controller.runResult.value?.counts?.deleted)
+        } finally { controller.close() }
+    }
+
+    /** "못 지운 것 다시 시도" 뒤에 저장분을 답해도 처음 작업부터 모두 더한다. 다시 시도 결과 자체는 이번 몫만 보인다. */
+    @Test fun savedRestrictedJobAfterARetryAddsToTheWholeRun() = runBlocking {
+        // 1 지움, 3 못 지웠다가 다시 시도에서 지움, 5 글을 못 열었다가 다시 시도에서 조건에 맞아 남김, 7 다시 열어도 추천 수를 볼 수 없어 남김, 6 저장분, 8 계속 못 지움.
+        val unread = Item("5", details = null); val hidden = Item("7", details = null)
+        val fake = FakeDc(listOf(Item("1"), Item("3", outcomes = listOf(network)), unread, Item("6", restricted = true), hidden, Item("8", outcomes = listOf(network, refused))))
+        val controller = controllerFor(fake)
+        try {
+            controller.startPosting()
+            awaitFinished(controller)
+            assertEquals(DeleteItemCounts(deleted = 1, skipped = 5, failed = 4), controller.runResult.value?.counts)
+            unread.details = PostDetails(10, 0, 0); hidden.details = PostDetails(null, null, null)
+            controller.startTask(assertNotNull(controller.runResult.value?.retryTask("")))
+            awaitFinished(controller)
+            assertEquals(DeleteItemCounts(deleted = 1, skipped = 3, failed = 1), controller.runResult.value?.counts)
+            val target = controller.restrictedPending.value.single()
+            controller.answerRestricted(target.key, true)
+            assertTrue(controller.startDeletion(listOf(target.key), "posting", mapOf(target.key to target.name),
+                recordGuestbookLog = false, deleteQuestionPosts = true, restrictedPostNumbers = target.postNumbers))
+            awaitFinished(controller)
+            assertEquals(DeleteItemCounts(deleted = 3, skipped = 3, failed = 1), controller.runResult.value?.counts)
+            assertEquals(1, controller.runResult.value?.uncheckedKept)
+            assertEquals(1, controller.runResult.value?.failures?.refused)
+        } finally { controller.close() }
+    }
+
     /**
      * "내 글에 단 댓글만": 원글을 못 읽어 못 지움·원글 확인 필요로 남긴 댓글을 같은 작업에서 다시 보니(최근부터 지우며 같은 쪽을 다시 읽음 등)
      * 남의 글이었다 → 못 지움과 표시에서 빠지고 남김으로만 센다. 내 글이었으면 지운다.
@@ -284,7 +402,7 @@ class DeleteResultFlowTest {
     }
 
     /**
-     * 로그인 풀림·연결 끊김처럼 연달아 3번 못 지우면 남은 것을 못 지움으로 넘기지 않고 멈춘다.
+     * 로그인 풀림·연결 끊김처럼 연달아 3번 못 지웠는데 내 갤로그도 끝내 안 열리면 남은 것을 못 지움으로 넘기지 않고 멈춘다.
      * 같은 설정으로 다시 시작하면 지운 것은 목록에서 빠져 있어 남은 것(못 지운 것 포함)부터 지우고, 조건으로 남길 글은 지우지 않는다.
      */
     @Test fun threeFailuresInARowStopAndARestartDeletesWhatIsLeft() = runBlocking {
@@ -292,6 +410,7 @@ class DeleteResultFlowTest {
             // 1: 추천이 많아 남김, 2~4: 처음 한 번 네트워크로 못 지움, 5: 지움
             val fake = FakeDc(listOf(Item("1", details = PostDetails(10, 0, 0))) +
                 listOf("2", "3", "4").map { Item(it, outcomes = listOf(network)) } + Item("5"))
+            fake.onPageCount = { if (fake.deletes.size >= 3) -1 else 1 }
             val first = controllerFor(fake)
             val label = "newest=$newest"
             try {
@@ -301,6 +420,7 @@ class DeleteResultFlowTest {
                 assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, first.stopReason.value, label)
                 assertEquals(if (newest) "2" else "4", fake.deletes.last().first, label)
             } finally { first.close() }
+            fake.onPageCount = { 1 }
             val second = controllerFor(fake)
             try {
                 second.startPosting(newest)
@@ -334,7 +454,7 @@ class DeleteResultFlowTest {
         } finally { c2.close() }
     }
 
-    /** 추천 수를 보려고 글을 열지 못하면 지우지 않고 못 지움으로 세어 연달아 3번이면 멈춘다. 한 번은 못 지움으로 넘기고 계속한다. */
+    /** 추천 수를 보려고 글을 열지 못하면 지우지 않고 못 지움으로 세고, 갤로그는 열리는데 연달아 10번이면 멈춘다. 한 번은 못 지움으로 넘기고 계속한다. */
     @Test fun unreadableDetailsCountAsFailuresNotAsDeletions() = runBlocking {
         val once = FakeDc(listOf(Item("1", details = null), Item("2")))
         val c1 = controllerFor(once)
@@ -345,20 +465,21 @@ class DeleteResultFlowTest {
             assertEquals(listOf("2" to "posting"), once.deletes)
             assertEquals(listOf("1"), c1.runResult.value?.failures?.postNumbers)
         } finally { c1.close() }
-        val broken = FakeDc(listOf("1", "2", "3", "4").map { Item(it, details = null) })
+        val broken = FakeDc((11..22).map { Item("$it", details = null) })
         val c2 = controllerFor(broken)
         try {
             c2.startPosting()
             awaitFinished(c2)
             assertFalse(c2.isCompleted.value)
             assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, c2.stopReason.value)
-            assertEquals(listOf("1", "2", "3"), broken.detailFetches)
+            assertEquals((11..20).map { "$it" }, broken.detailFetches.distinct())
             assertTrue(broken.deletes.isEmpty())
         } finally { c2.close() }
     }
 
-    @Test fun retryStopsAfterThreeFailuresInARow() = runBlocking {
+    @Test fun retryStopsAfterThreeFailuresInARowWhenOffline() = runBlocking {
         val fake = FakeDc(listOf("1", "2", "3", "4").map { Item(it, outcomes = listOf(network, network)) })
+        fake.onPageCount = { -1 }
         val controller = controllerFor(fake)
         try {
             val retry = DeleteRunResult("tester", DeleteItemCounts(), DeleteFailures(postNumbers = listOf("1", "2", "3", "4"), network = 4)).retryTask("")
@@ -367,6 +488,41 @@ class DeleteResultFlowTest {
             assertFalse(controller.isCompleted.value)
             assertEquals(listOf("1", "2", "3"), fake.deletes.map { it.first })
             assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, controller.stopReason.value)
+        } finally { controller.close() }
+    }
+
+    /** 잠깐 끊겼다 이어지면 멈추지 않고 이어 지운다. 그 글들만 계속 실패하는 것이면 [FAILURE_STREAK_MAX]번에서 멈춘다. */
+    @Test fun aShortOutageDoesNotStopButEndlessFailuresDo() = runBlocking {
+        val fake = FakeDc((1..3).map { Item("$it", outcomes = listOf(network)) } + (4..6).map { Item("$it") })
+        var asked = 0
+        fake.onPageCount = { if (fake.deletes.size < 3 || ++asked > 4) 1 else -1 }
+        val c1 = controllerFor(fake)
+        try {
+            c1.startPosting()
+            awaitFinished(c1)
+            assertTrue(c1.isCompleted.value, "${c1.stopReason.value} ${c1.deleteLog.value}")
+            assertEquals(DeleteItemCounts(deleted = 3, skipped = 3, failed = 3), c1.runResult.value?.counts)
+        } finally { c1.close() }
+        val broken = FakeDc((11..25).map { Item("$it", outcomes = listOf(network)) })
+        val c2 = controllerFor(broken)
+        try {
+            c2.startPosting()
+            awaitFinished(c2)
+            assertFalse(c2.isCompleted.value)
+            assertEquals(FAILURE_STREAK_MAX, broken.deletes.size)
+        } finally { c2.close() }
+    }
+
+    /** 폐쇄된 갤러리·성인 인증 안내처럼 추천 수를 볼 수 없는 글은 지우지 않고 남기되, 몇 개인지 끝에 알린다. */
+    @Test fun postsWhoseCountsAreHiddenAreKeptAndReported() = runBlocking {
+        val fake = FakeDc(listOf(Item("1", details = PostDetails(null, null, null)), Item("2"), Item("3", details = PostDetails(10, 0, 0))))
+        val controller = controllerFor(fake)
+        try {
+            controller.startPosting()
+            awaitFinished(controller)
+            assertEquals(listOf("2"), fake.deletes.map { it.first })
+            assertEquals(1, controller.runResult.value?.uncheckedKept)
+            assertEquals(DeleteItemCounts(deleted = 1, skipped = 2, failed = 0), controller.runResult.value?.counts)
         } finally { controller.close() }
     }
 

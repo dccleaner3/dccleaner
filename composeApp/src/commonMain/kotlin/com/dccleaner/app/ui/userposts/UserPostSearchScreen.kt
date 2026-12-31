@@ -205,7 +205,7 @@ internal fun UserPostSearchBody(uiColors: UiColors, modifier: Modifier) {
             }
             when (kind) {
                 UserPostTargetKind.UID -> SearchField(
-                    value = uid, onValueChange = { uid = it; inputError = null }, label = "식별코드", showLabel = false, placeholder = "예: cling2258",
+                    value = uid, onValueChange = { uid = it; inputError = null }, label = "식별코드", showLabel = false, placeholder = "예: sample1234",
                     hint = "갤로그 주소를 그대로 붙여 넣어도 돼요", error = errorOf(InputField.VALUE), uiColors = uiColors,
                     keyboardType = KeyboardType.Ascii, onDone = ::start
                 )

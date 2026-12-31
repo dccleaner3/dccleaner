@@ -60,6 +60,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.dccleaner.app.ui.theme.dccleanerSwitchColors
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.material3.IconButton
@@ -121,6 +132,8 @@ private const val COMMENT_CLEANER_INTERVAL = "interval_seconds"
 private const val COMMENT_CLEANER_DURATION = "monitor_minutes"
 private const val COMMENT_CLEANER_ENABLED = "enabled"
 private const val COMMENT_CLEANER_NO_SWITCH = "no_switch"
+/** 상태 카드의 켜기/끄기(사용자 2026-12-26 되살림). 옛 [COMMENT_CLEANER_ENABLED]는 한 번 비우기에만 쓰여 따로 둔다. */
+private const val COMMENT_CLEANER_SWITCH = "switch_on"
 
 /** 사람 탭의 칸 하나: 디시 차단 설정처럼 식별코드·IP·닉네임을 따로 받는다(사용자 2026-11-12). */
 internal class PersonField(val key: String, val label: String, val example: String, val hint: String,
@@ -235,11 +248,22 @@ suspend fun refreshSavedTubeom(prefs: KeyValueStore): Boolean {
     return fetched != null && fetched != had
 }
 
-/** 로그인 직후 감시를 다시 켤 때와 화면에서 고칠 때마다 쓴다. [SavedCommentCleanerSettings.keywords]는 사람·디시콘까지 섞인 규칙이다. */
+/** 아직 치고 있는 줄. [key]는 그 칸의 저장 이름. */
+private data class DraftLine(val key: String, val line: String)
+
+/** 치던 줄은 규칙에서 뺀다("대출"을 치다 만 "대"로 지우지 않게). 앱을 다시 켜면 칸을 벗어난 것이라 저장하지 않는다. */
+@Volatile private var draftLine: DraftLine? = null
+
+/** 로그인 직후 감시를 다시 켤 때와 화면에서 고칠 때마다 쓴다. 스위치를 꺼 두었으면 규칙이 비어 감시를 안 한다. [SavedCommentCleanerSettings.keywords]는 사람·디시콘까지 섞인 규칙이다. */
 fun loadSavedCommentMonitor(prefs: KeyValueStore): SavedCommentCleanerSettings {
     migrateCommentCleanerSwitch(prefs)
+    val draft = draftLine
+    fun lines(key: String) = prefs.getString(key, "").let { text ->
+        if (draft?.key != key) text else text.lineSequence().filter { it.trim() != draft.line }.joinToString("\n")
+    }
     return SavedCommentCleanerSettings(
-        keywords = commentCleanerRules(prefs.getString(COMMENT_CLEANER_KEYWORDS, ""), PERSON_FIELDS.map { prefs.getString(it.key, "") },
+        keywords = if (!prefs.getBoolean(COMMENT_CLEANER_SWITCH, true)) emptyList()
+        else commentCleanerRules(lines(COMMENT_CLEANER_KEYWORDS), PERSON_FIELDS.map { lines(it.key) },
             decodeDccons(prefs.getString(COMMENT_CLEANER_DCCONS, "")), decodePacks(prefs.getString(COMMENT_CLEANER_PACKS, "")),
             savedTubeom(prefs)),
         intervalSeconds = prefs.getInt(COMMENT_CLEANER_INTERVAL, 60).coerceAtLeast(MIN_INTERVAL_SECONDS),
@@ -249,13 +273,21 @@ fun loadSavedCommentMonitor(prefs: KeyValueStore): SavedCommentCleanerSettings {
 
 private const val MIN_INTERVAL_SECONDS = 5
 
-/** 화면이 감시에 넘긴 설정과 그때 개수(끄는 법 안내가 쓴다). */
-data class AppliedCommentCleaner(val settings: SavedCommentCleanerSettings, val words: Int, val people: Int, val dccons: Int,
-                                 val tubeom: Int = 0)
+/** 화면이 감시에 넘긴 설정과 그때 투범 문구 수. */
+data class AppliedCommentCleaner(val settings: SavedCommentCleanerSettings, val tubeom: Int = 0)
 
 @Stable
 class CommentMonitorState(private val prefs: KeyValueStore) {
-    init { migrateCommentCleanerSwitch(prefs) }
+    init {
+        migrateCommentCleanerSwitch(prefs)
+        draftLine = null
+    }
+    /** 켜기/끄기 스위치. 꺼도 차단할 것은 남는다. */
+    var switchedOn by mutableStateOf(prefs.getBoolean(COMMENT_CLEANER_SWITCH, true))
+        private set
+    /** 치고 있어 아직 적용하지 않은 줄이 있는 칸의 저장 이름(없으면 null). */
+    var draftField by mutableStateOf<String?>(null)
+        private set
     var keywords by mutableStateOf(prefs.getString(COMMENT_CLEANER_KEYWORDS, ""))
     /** 사람 칸들([PERSON_FIELDS] 순서). */
     var people by mutableStateOf(PERSON_FIELDS.map { prefs.getString(it.key, "") })
@@ -276,14 +308,42 @@ class CommentMonitorState(private val prefs: KeyValueStore) {
         private set
 
     // 고친 값은 바로 저장한다. 감시에는 화면이 손을 멈춘 뒤 [apply]로 넘긴다.
-    fun editKeywords(value: String) {
+    // [cursor]는 칸에서 칠 때 커서 자리다. 그 줄이 새로 쓰거나 고친 줄이면 다 쓸 때까지([settleDraft]·엔터) 적용을 미룬다.
+    fun editKeywords(value: String, cursor: Int? = null) {
+        markDraft(COMMENT_CLEANER_KEYWORDS, keywords, value, cursor)
         keywords = value
         prefs.putString(COMMENT_CLEANER_KEYWORDS, value)
     }
 
-    fun editPerson(field: Int, value: String) {
+    fun editPerson(field: Int, value: String, cursor: Int? = null) {
+        markDraft(PERSON_FIELDS[field].key, people[field], value, cursor)
         people = people.toMutableList().also { it[field] = value }
         prefs.putString(PERSON_FIELDS[field].key, value)
+    }
+
+    private fun markDraft(key: String, before: String, value: String, cursor: Int?) {
+        val settled = parseKeywords(before) - setOfNotNull(draftLine?.takeIf { it.key == key }?.line)
+        val line = cursor?.let { value.take(it).substringAfterLast('\n') + value.drop(it).substringBefore('\n') }?.trim().orEmpty()
+        draftLine = if (line.isEmpty() || line in settled) null else DraftLine(key, line)
+        draftField = draftLine?.key
+    }
+
+    /** 감시에 넘긴 규칙이 있는지. */
+    val guarding: Boolean get() = applied?.settings?.keywords?.isNotEmpty() == true
+
+    /** 칸이나 앱을 벗어나 치던 줄도 적용할 때가 됐다. 미뤄 둔 줄이 있었으면 true. */
+    fun settleDraft(): Boolean {
+        if (draftField == null) return false
+        draftLine = null
+        draftField = null
+        return true
+    }
+
+    fun switchOn(on: Boolean) {
+        settleDraft()
+        switchedOn = on
+        prefs.putBoolean(COMMENT_CLEANER_SWITCH, on)
+        prefs.flush()
     }
 
     fun blockDccon(dccon: BlockedDccon) {
@@ -383,7 +443,7 @@ class CommentMonitorState(private val prefs: KeyValueStore) {
     val badUser: Boolean get() = badPeople.any { it != null }
 
     /** 칸마다 알아본 줄 수. */
-    val personCounts: List<Int> get() = PERSON_FIELDS.zip(people).map { (field, text) -> parseKeywords(text).count { field.rule(it) != null } }
+    val personCounts: List<Int> get() = PERSON_FIELDS.zip(people).map { (field, text) -> settledLines(field.key, text).count { field.rule(it) != null } }
 
     val userCount: Int get() = personCounts.sum()
 
@@ -410,7 +470,12 @@ class CommentMonitorState(private val prefs: KeyValueStore) {
     /** 단어 칸에서 패턴이 틀린 첫 줄(없으면 null). 그 줄만 빼고 지킨다. */
     val badKeyword: String? get() = parseKeywords(keywords).firstOrNull { !validKeyword(it) }
 
-    val keywordCount: Int get() = parseKeywords(keywords).count(::validKeyword)
+    val keywordCount: Int get() = settledLines(COMMENT_CLEANER_KEYWORDS, keywords).count(::validKeyword)
+
+    /** 아직 적용하지 않은 치던 줄을 뺀 줄들(개수도 실제로 지키는 것만 센다). */
+    private fun settledLines(key: String, text: String) = parseKeywords(text).let { lines ->
+        if (draftField == key) lines - setOfNotNull(draftLine?.line) else lines
+    }
 
     /** 틀려서 건너뛰는 줄 수(단어 패턴·사람). */
     val skippedCount: Int get() = parseKeywords(keywords).count { !validKeyword(it) } +
@@ -431,7 +496,7 @@ class CommentMonitorState(private val prefs: KeyValueStore) {
         val next = settings()
         if (next.keywords.isEmpty()) onStop() else onStart(next.keywords, next.intervalSeconds, next.monitorMinutes)
         CommentCleanerLog.state.update { it.copy(hasRules = next.keywords.isNotEmpty()) }
-        applied = AppliedCommentCleaner(next, keywordCount, userCount, dcconCount, if (tubeomOn) tubeomList.size else 0)
+        applied = AppliedCommentCleaner(next, if (tubeomOn) tubeomList.size else 0)
     }
 }
 
@@ -495,19 +560,34 @@ fun CommentCleanerScreen(
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // 사람 탭도 식별코드·IP·닉네임 중 칸 하나만 펼친다(한 칸이 길어져도 다른 칸이 밀려나지 않게, 사용자 2026-11-12).
     var personTab by rememberSaveable { mutableIntStateOf(0) }
-    // 켜기 스위치 없이 고친 것을 바로 저장하고 감시에 넘긴다(사용자 2026-11-12). 반쯤 쓴 단어("광")로 지우지 않게
-    // 손을 멈추고 1초 뒤에 넘기고, 화면을 처음 열 때와 떠날 때는 바로 넘긴다(멈춰 있던 감시도 이때 다시 켜진다).
+    // 저장 버튼 없이 고친 것을 바로 저장하고 감시에 넘긴다(사용자 2026-11-12). 손을 멈추고 1초 뒤에 넘기고,
+    // 화면을 처음 열 때와 떠날 때는 바로 넘긴다(멈춰 있던 감시도 이때 다시 켜진다).
+    // 치고 있는 줄은 엔터를 누르거나 칸·앱을 벗어날 때 넘긴다(사용자 2026-12-26).
     val start by rememberUpdatedState(onStartCommentCleaner)
     val stop by rememberUpdatedState(onStopCommentCleaner)
-    LaunchedEffect(state.keywords, state.people, state.dccons, state.packs, state.tubeomOn, state.tubeomList) {
-        if (state.applied != null) delay(1_000L)
+    LaunchedEffect(state.keywords, state.people, state.dccons, state.packs, state.tubeomOn, state.tubeomList, state.draftField) {
+        // 첫 단어는 엔터를 누르면 바로 시작한다("꺼져 있어요"로 잠깐 되돌아가 보이지 않게).
+        if (state.applied != null && (state.guarding || state.draftField != null)) delay(1_000L)
         state.apply(start, stop)
     }
     DisposableEffect(state) {
         onDispose {
+            state.settleDraft()
             state.commitTimes()
             if (state.applied?.settings != state.settings()) state.apply(start, stop)
         }
+    }
+    val leaveField = { if (state.settleDraft()) state.apply(start, stop) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { leaveField() }
+    // 안드로이드는 자판만 내려도 칸의 커서가 남아 있어 따로 본다. 알림창·자판 고르기로 잠깐 내려간 것은 벗어난 것이 아니라
+    // 화면이 다시 앞에 온 뒤 1초 동안 자판이 안 돌아올 때만 적용한다. PC는 다른 창으로 가면 바로 적용한다.
+    // shortcut: 안드로이드 화면 분할에서 옆 앱으로 가면 돌아올 때 적용된다(덜 지우는 쪽), 문의가 오면 isInMultiWindowMode를 넘긴다.
+    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(typing, windowFocused) {
+        if (state.draftField == null || typing) return@LaunchedEffect
+        if (backupOnPc) { if (!windowFocused) leaveField() }
+        else if (windowFocused) { delay(1_000); leaveField() }
     }
     // 확인 간격·감시 시간은 칸을 벗어날 때 넘긴다(고치는 도중 값으로 돌지 않게).
     val commitTimes = Modifier.onFocusChanged { if (!it.isFocused && state.commitTimes()) state.apply(start, stop) }
@@ -541,29 +621,38 @@ fun CommentCleanerScreen(
     }
 
     val applied = state.applied
-    val hasRules = applied?.settings?.keywords?.isNotEmpty() == true
+    val hasRules = state.guarding
     val activity by CommentCleanerLog.state.collectAsState()
     val watching = running && hasRules && !activity.failing
     Column(modifier) {
-        DescriptionWithHelp("새로 쓴 내 글에 달린 차단할 댓글을 자동으로 지워요. 고친 내용은 바로 저장돼요",
+        DescriptionWithHelp("내 새 글에 달린 차단 댓글을 지워요",
             "comment-auto-delete", uiColors)
         Spacer(Modifier.height(8.dp))
         AppCard(uiColors) {
-            // 스위치 대신 그림과 큰 글자로 꺼짐·지켜보는 중·멈춤·오류를 같은 자리에 보인다(색을 못 가려도 알게 그림 모양도 다르다).
+            // 그림과 큰 글자로 꺼짐·지켜보는 중·멈춤·오류를 같은 자리에 보인다(색을 못 가려도 알게 그림 모양도 다르다).
             // 투범만 켰는데 아직 못 지키면 "꺼져 있어요"라고 하지 않는다(스위치는 켜져 있다).
-            val tubeomOnly = state.tubeomOn && state.tubeomList.isEmpty() && !hasRules
-            val tubeomMissing = state.tubeomOn && tubeomFailed
+            val tubeomOnly = state.switchedOn && state.tubeomOn && state.tubeomList.isEmpty() && !hasRules
+            val tubeomMissing = state.switchedOn && state.tubeomOn && tubeomFailed
+            val nothingToBlock = keywordCount + state.userCount + dcconCount == 0 && !state.tubeomOn
+            // 차단할 것이 없으면 켤 것도 없어 스위치를 두지 않는다. 꺼 둔 채 비웠으면 다시 켤 수 있게 남긴다.
+            val showSwitch = !nothingToBlock || !state.switchedOn
+            // 켜면 치던 줄도 같이 적용되므로 치는 중에도 누를 수 있다.
+            val canSwitch = !nothingToBlock || state.draftField != null
+            // 첫 단어를 치는 중이라 아직 지킬 것이 없다.
+            val writingFirst = state.switchedOn && !hasRules && state.draftField != null
             val on = MaterialTheme.colorScheme.onSurface
             val (status, statusColor) = when {
                 tubeomOnly && tubeomMissing -> "멈춰 있어요" to uiColors.warningText
                 tubeomOnly -> "투범 목록 받는 중…" to on
+                writingFirst -> "쓰는 중…" to on
                 !hasRules -> "꺼져 있어요" to on
                 // 확인이 연달아 실패하면(로그인 풀림이 가장 흔하다) 조용히 다시 하지 않고 알린다.
-                running && activity.failing -> "지우지 못하고 있어요" to uiColors.warningText
+                running && activity.failing -> "못 지우는 중" to uiColors.warningText
                 running -> "지켜보는 중" to on
                 else -> "멈춰 있어요" to uiColors.warningText
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(if (showSwitch) Modifier.toggleable(state.switchedOn, enabled = canSwitch, role = Role.Switch) { state.switchOn(it); state.apply(start, stop) } else Modifier,
+                verticalAlignment = Alignment.CenterVertically) {
                 IconChip(when {
                     hasRules && !running -> Icons.Filled.Pause
                     hasRules && activity.failing || tubeomOnly && tubeomMissing -> Icons.Outlined.ErrorOutline
@@ -578,12 +667,19 @@ fun CommentCleanerScreen(
                     Text("자동으로 지우기", style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
                     Text(status.keepWords(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = statusColor)
                 }
+                if (showSwitch) {
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.switchedOn, onCheckedChange = null, enabled = canSwitch, colors = dccleanerSwitchColors(uiColors))
+                }
             }
             val hint = when {
                 tubeomOnly -> null
+                !state.switchedOn -> if (nothingToBlock) "차단할 것을 넣고 켜 주세요" else "넣어 둔 것은 그대로 있어요"
+                writingFirst -> "다 쓰고 엔터를 누르면 시작해요"
                 !hasRules -> "차단할 것을 넣으면 바로 시작해요"
                 running && activity.failing -> "로그인이 풀렸을 수 있어요 · 다시 로그인해 주세요"
-                running -> null
+                running -> listOfNotNull(activity.lastCheckedAt?.let { "마지막 확인 ${clock(it)}" },
+                    applied?.settings?.let { "새 글마다 ${it.monitorMinutes}분 지켜봐요" }).joinToString(" · ")
                 else -> activity.stopReason
             }
             // 지키는 중이어도 건너뛰는 줄이 있으면 이 카드만 보는 사람도 알게 붙인다.
@@ -637,13 +733,14 @@ fun CommentCleanerScreen(
         AppCard(uiColors) {
             when (tab) {
                 0 -> {
-                    RuleField(state.keywords, state::editKeywords, "차단할 단어", "예) 광고\n홍보\n${COMMENT_CLEANER_REGEX_PREFIX}(광고|홍보)\\d+",
+                    RuleField(state.keywords, state::editKeywords, leaveField, "차단할 단어", "예) 광고\n홍보\n${COMMENT_CLEANER_REGEX_PREFIX}(광고|홍보)\\d+",
                         state.badKeyword != null, fieldColors)
                     // 틀린 줄이 있으면 이미 '정규식:'을 쓴 것이라 사용법 안내 대신 그 줄의 문제만 보인다.
                     // 정규식 도움말 링크는 늘 아래 따로 한 줄: 치는 동안 틀린 줄이 생겼다 사라져도 링크 자리가 그대로라 아래가 출렁이지 않고,
                     // 오류 끝에 붙어 오류의 일부로 읽히지도 않는다.
                     val bad = state.badKeyword
                     if (bad != null) BadLine(badKeywordMessage(bad).keepWords(), uiColors)
+                    else if (state.draftField != null) FieldHint(DRAFT_HINT.keepWords(), uiColors)
                     else FieldHint("고급: ‘${COMMENT_CLEANER_REGEX_PREFIX}’으로 시작하면 패턴으로 찾아요".keepWords(), uiColors)
                     HelpLinkLine("정규식 도움말 ›", helpPage("comment-auto-delete") + "#regex", uiColors)
                 }
@@ -653,8 +750,13 @@ fun CommentCleanerScreen(
                     Spacer(Modifier.height(12.dp))
                     val field = PERSON_FIELDS[personTab]
                     val bad = badPeople[personTab]
-                    RuleField(state.people[personTab], { state.editPerson(personTab, it) }, "차단할 ${field.label}", field.example, bad != null, fieldColors)
-                    bad?.let { BadLine("‘$it’ 줄은 알아볼 수 없어서 건너뛰어요", uiColors) }
+                    // 칸을 바꾸면 앞 칸을 벗어난 것으로 치게 칸마다 따로 둔다.
+                    key(personTab) {
+                        RuleField(state.people[personTab], { text, cursor -> state.editPerson(personTab, text, cursor) }, leaveField,
+                            "차단할 ${field.label}", field.example, bad != null, fieldColors)
+                    }
+                    if (bad != null) BadLine("‘$bad’ 줄은 알아볼 수 없어서 건너뛰어요", uiColors)
+                    else if (state.draftField != null) FieldHint(DRAFT_HINT.keepWords(), uiColors)
                     if (field.hint.isNotEmpty()) FieldHint(field.hint, uiColors)
                 }
                 else -> {
@@ -747,17 +849,12 @@ fun CommentCleanerScreen(
             if (pickBackupFile != null) AppRow(uiColors, "디시 앱에서 차단 목록 가져오기", onClick = { backupGuide = true })
             Spacer(Modifier.height(8.dp))
         }
-        // 기능이 도는 조건과 끄는 법(스위치가 없어서)은 차단할 것 바로 아래에 둔다(위에 두면 입력 칸이 첫 화면 밖으로 밀린다). 실패 중에는 고치는 법이 먼저라 끄는 법을 뺀다.
+        // 기능이 도는 조건은 차단할 것 바로 아래에 둔다(위에 두면 입력 칸이 첫 화면 밖으로 밀린다).
         if (watching || backupOnPc) Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // 폰 글은 "계속 지켜봐요"라 실제로 지켜볼 때만, PC 글은 도는 조건이라 늘 보인다.
             // 줄바꿈용 숨은 글자는 화면에만 넣고, 화면 읽기·기기 시험에는 원래 글을 준다.
             Text(platformNote.keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary,
                 modifier = Modifier.clearAndSetSemantics { text = AnnotatedString(platformNote) })
-            if (watching) Text(when {
-                state.tubeomOn && (applied?.let { it.words + it.people + it.dccons } ?: 0) == 0 -> "끄려면 투범 지우기를 꺼 주세요"
-                state.tubeomOn -> "끄려면 차단할 것을 비우고 투범 지우기도 꺼 주세요"
-                else -> "끄려면 차단할 것을 모두 지워 주세요"
-            }.keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
         }
 
         Spacer(Modifier.height(24.dp))
@@ -784,7 +881,7 @@ fun CommentCleanerScreen(
         } }
     }, onDismiss = { backupGuide = false })
     backupDialog?.let { pick ->
-        DcAppBackupDialog(pick.backup, uiColors, onImport = {
+        DcAppBackupDialog(pick.backup, state.switchedOn, uiColors, onImport = {
             pick.backup?.let { state.importBackup(it) }
             backupDialog = null
         }, onDismiss = { backupDialog = null })
@@ -799,6 +896,9 @@ internal val BLOCK_KINDS = listOf("단어" to Icons.Filled.TextFields, "사람" 
 
 /** 상태 카드에 처음 보이는 최근 지운 댓글 수. */
 private const val RECENT_SHOWN = 3
+
+/** 치고 있는 줄이 아직 적용되지 않았을 때 칸 아래 한 줄. */
+private const val DRAFT_HINT = "쓰던 줄은 엔터를 누르면 적용돼요"
 
 /** 이보다 큰 글씨에서는 디시콘을 한 줄에 덜 넣는다. */
 internal const val BIG_FONT_SCALE = 1.3f
@@ -864,15 +964,21 @@ private fun PersonTabs(selected: Int, counts: List<Int>, bad: List<Boolean>, uiC
 
 /** 한 줄에 하나씩 쓰는 칸. 줄이 많으면 칸 안에서 스크롤하고, 더 있는 게 보이게 마지막 줄이 반쯤 걸치는 높이에서 멈춘다. */
 @Composable
-private fun RuleField(value: String, onChange: (String) -> Unit, name: String, example: String, bad: Boolean, colors: TextFieldColors) {
+private fun RuleField(value: String, onChange: (String, Int) -> Unit, onLeave: () -> Unit, name: String, example: String, bad: Boolean, colors: TextFieldColors) {
     val style = MaterialTheme.typography.bodyLarge
     val maxHeight = with(LocalDensity.current) { (style.lineHeight * 5.5f).toDp() } + 32.dp // 32 = 칸 위아래 안쪽 여백
+    // 어느 줄을 치는지 알아야 해서 커서까지 든 값으로 다룬다.
+    var field by remember { mutableStateOf(TextFieldValue(value)) }
+    val shown = if (field.text == value) field else TextFieldValue(value, TextRange(value.length))
+    val leave by rememberUpdatedState(onLeave)
+    DisposableEffect(Unit) { onDispose { leave() } }
     OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
+        value = shown,
+        onValueChange = { field = it; onChange(it.text, it.selection.end) },
         textStyle = style,
         // 칸 이름이 화면에 따로 없어 화면 읽기 프로그램에만 알려 준다.
-        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = maxHeight).semantics { contentDescription = name },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = maxHeight).onFocusChanged { if (!it.isFocused) leave() }
+            .semantics { contentDescription = name },
         // 예시가 입력한 글자처럼 보이지 않게 흐리게 보여 준다.
         placeholder = { Text(example, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)) },
         isError = bad,

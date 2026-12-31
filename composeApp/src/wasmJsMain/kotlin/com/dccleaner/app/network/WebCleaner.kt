@@ -1,6 +1,10 @@
 package com.dccleaner.app.network
 
 import com.dccleaner.app.web.parseHtml
+import com.dccleaner.app.dm.DmAccount
+import com.dccleaner.app.dm.DmDcconPack
+import com.dccleaner.app.dm.DmPage
+import com.dccleaner.app.runtime.GallogBlocked
 import com.dccleaner.app.model.CollectedPost
 import com.dccleaner.app.model.DeleteResult
 import com.dccleaner.app.model.GallListResult
@@ -75,7 +79,12 @@ internal class WebCleaner(
     private val runLogRecheckMillis: Long = 1_500L,
     /** 이번 달(한국 시간) 연·월. */
     private val thisMonth: () -> Pair<Int, Int> = { today().let { it.year to it.month.ordinal + 1 } }
-) : CleanerPort {
+,
+    /** 게시판 사이트에 보내기(디시콘 목록). */
+    private val boardPost: suspend (String, String) -> WebReply = { url, form ->
+        webCrossRequest("POST", url, mapOf("Accept" to "*/*", "X-Requested-With" to "XMLHttpRequest", "Content-Type" to "application/x-www-form-urlencoded; charset=UTF-8"), form)
+    }
+) : CleanerPort, DmAccount {
     private val postList = ArrayDeque<String>()
     private val postUrlMap = mutableMapOf<String, String>()
     private val postDcconMap = mutableMapOf<String, Boolean>()
@@ -331,6 +340,44 @@ internal class WebCleaner(
         GuestbookSendResult.Unknown()
     }
 
+    // 디엠(앱 Cleaner의 readDmPage·writeDmMemo·deleteDmPost·myDccons와 같은 주소·판정). 풀린 로그인은 여기서 다시 하지 못한다.
+    override suspend fun readDmPage(owner: String, page: Int): DmPage? = try {
+        get("/$owner/guestbook" + if (page == 1) "" else "?p=$page").takeIf { it.status in 200..299 }?.let { parseDmPage(it.text, page) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (e is GallogBlocked) throw e
+        null
+    }
+
+    override suspend fun writeDmMemo(owner: String, memo: String): GuestbookSendResult {
+        throwIfBlocked()
+        return writeGuestbook(owner, memo, secret = true).also { if (it is GuestbookSendResult.Unknown) throwIfBlocked() }
+    }
+
+    override suspend fun deleteDmPost(owner: String, headnum: String): Boolean? {
+        throwIfBlocked()
+        val reply = requestGuestbookDelete(owner, headnum)?.takeIf { it.status != 0 } ?: return null
+        return when (judgeGuestbookWriteResponse(reply.status, reply.text)) {
+            GuestbookSendResult.Sent -> true
+            is GuestbookSendResult.Failed -> false
+            is GuestbookSendResult.Unknown -> null
+        }
+    }
+
+    private fun throwIfBlocked() { if (WebGallogGate.blockedLeftMillis() != null) throw WebGallogBlocked() }
+
+    override suspend fun myDccons(): List<DmDcconPack>? = dcconList("icon", ::parseMyDccons)
+    override suspend fun recentDccons(): List<String>? = dcconList("recent", ::parseRecentDccons)
+    private suspend fun <T> dcconList(target: String, parse: (String) -> T?): T? = try {
+        boardPost("https://gall.dcinside.com/dccon/lists", formBody(linkedMapOf("ci_t" to cookie("ci_c").orEmpty(), "target" to target, "page" to "0")))
+            .takeIf { it.status in 200..299 }?.let { parse(it.text) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
     /** 앱 Cleaner.recordCleanerRunGuestbookLog와 같은 흐름: 지난 기록에 더해 새로 쓰고, 올라간 것을 확인한 뒤 지난 기록을 지운다. */
     override suspend fun recordCleanerRunGuestbookLog(deletedPosts: Int, deletedComments: Int, onProgress: (String) -> Unit): Boolean {
         val targetUserId = userId
@@ -405,17 +452,21 @@ internal class WebCleaner(
         return entries
     }
 
-    /** 앱 Cleaner.deleteGuestbook과 같은 폼. ci_t나 번호가 없으면 보내지 않는다. 2xx면 지운 것으로 본다. */
-    private suspend fun deleteGuestbook(targetUserId: String, headnum: String): Boolean {
+    /** 2xx면 지운 것으로 본다. */
+    private suspend fun deleteGuestbook(targetUserId: String, headnum: String): Boolean =
+        requestGuestbookDelete(targetUserId, headnum)?.status in 200..299
+
+    /** 앱 Cleaner.requestGuestbookDelete와 같은 폼. ci_t나 번호가 없으면 보내지 않는다(null). */
+    private suspend fun requestGuestbookDelete(targetUserId: String, headnum: String): WebReply? {
         val ciT = cookie("ci_c").orEmpty()
-        if (ciT.isBlank() || headnum.isBlank()) return false
+        if (ciT.isBlank() || headnum.isBlank()) return null
         return try {
             postFrom("$GALLOG_URL/$targetUserId/ajax/guestbook_ajax/delete",
-                formBody(linkedMapOf("ci_t" to ciT, "headnum" to headnum)), "$GALLOG_URL/$targetUserId/guestbook").status in 200..299
+                formBody(linkedMapOf("ci_t" to ciT, "headnum" to headnum)), "$GALLOG_URL/$targetUserId/guestbook")
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            false
+            null
         }
     }
 

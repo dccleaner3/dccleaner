@@ -1,5 +1,12 @@
 package com.dccleaner.app.ui.screen
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -59,7 +66,32 @@ internal fun Modifier.sheetHeight(): Modifier {
 }
 
 /** 끌 수 없는 시트이므로 손잡이 대신 같은 높이의 여백만 둔다. */
-internal val SheetTopSpacer: @Composable () -> Unit = { Spacer(Modifier.height(20.dp)) }
+internal val SheetTopSpacer: @Composable () -> Unit = {
+    Spacer(Modifier.height(20.dp))
+    DisposableEffect(Unit) { onDispose { sheetClosedAt = TimeSource.Monotonic.markNow() } }
+}
+
+/** 마지막 시트가 닫힌 때. 모든 시트가 [SheetTopSpacer]를 쓴다. */
+private var sheetClosedAt: TimeMark? = null
+
+/**
+ * 시트의 "완료"·X를 두 번 누르면 둘째 누름이 뒤 화면의 탭·체크에 들어갔다(2026-12-25 아이폰·안드로이드).
+ * 뒤 화면에 달아, 시트가 닫힌 직후 시작한 누름은 뗄 때까지 받지 않는다.
+ */
+internal fun Modifier.ignoringPressAfterSheet(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        var skipping = false
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.type == PointerEventType.Press && !skipping)
+                skipping = sheetClosedAt?.let { it.elapsedNow() < SHEET_CLOSED_PAUSE } == true
+            if (skipping) event.changes.forEach { it.consume() }
+            if (event.changes.none { it.pressed }) skipping = false
+        }
+    }
+}
+
+private val SHEET_CLOSED_PAUSE = 500.milliseconds
 
 /** 시트들이 같이 쓰는 틀: 위 고정 영역, 스크롤 본문, 아래 고정 완료 바. */
 @Composable

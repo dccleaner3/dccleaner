@@ -13,6 +13,7 @@ import androidx.compose.ui.use
 import com.dccleaner.app.model.UserInfo
 import com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult
 import com.dccleaner.app.ui.theme.DccleanerTheme
+import com.dccleaner.app.ui.theme.EARLY_PRESS_MILLIS
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -28,7 +29,7 @@ class GuestbookSecretRetryTest {
     private val sends = mutableListOf<Boolean>()
     private var time = 0L
 
-    @Test fun retryFailedKeepsTheFirstChoice() = retryKeepsTheFirstChoice("다시 보내기", done = 2, failed = listOf("bbb"))
+    @Test fun retryFailedKeepsTheFirstChoice() = retryKeepsTheFirstChoice("다시 보낼", done = 2, failed = listOf("bbb"))
 
     @Test fun keepUnsentKeepsTheFirstChoice() = retryKeepsTheFirstChoice("받는 사람에 넣기", done = 1, failed = emptyList())
 
@@ -51,6 +52,7 @@ class GuestbookSecretRetryTest {
     /** 맨 위 창에서 [text]가 든 버튼을 누른다. */
     private fun ImageComposeScene.click(text: String) {
         settle()
+        Thread.sleep(EARLY_PRESS_MILLIS) // 창이 뜬 직후의 누름은 버려진다
         val node = semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }.last { n ->
             SemanticsActions.OnClick in n.config && n.config.getOrNull(SemanticsProperties.Text).orEmpty()
                 .any { text in it.text.replace("\u2060", "").replace('\u00A0', ' ') }

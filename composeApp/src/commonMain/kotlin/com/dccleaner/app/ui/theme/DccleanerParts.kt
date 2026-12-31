@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import kotlin.time.TimeSource
+import androidx.compose.runtime.remember
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -161,6 +163,19 @@ fun AppRow(
     }
 }
 
+/** 창이 뜬 직후의 누름을 버리는 시간. 그 전에는 무엇을 묻는지 읽고 누른 것일 수 없다. */
+internal const val EARLY_PRESS_MILLIS = 700L
+
+/**
+ * 창·시트의 되돌리기 어려운 버튼에 쓴다. 창은 누른 버튼과 같은 자리에 뜰 때가 있어, 두 번 누르면 보지도 않은 창의
+ * "삭제 시작"까지 눌렸다(2026-12-25 맥 앱). 뜬 직후의 누름은 버린다.
+ */
+@Composable
+internal fun ignoringEarlyPress(action: () -> Unit): () -> Unit {
+    val shownAt = remember { TimeSource.Monotonic.markNow() }
+    return { if (shownAt.elapsedNow().inWholeMilliseconds >= EARLY_PRESS_MILLIS) action() }
+}
+
 /**
  * 확인 창 아래 버튼 두 개(왼쪽 그만두기, 오른쪽 하기). AlertDialog의 confirmButton 자리에 통째로 넣는다. 좁거나 큰 글씨면 위아래로 쌓는다.
  * 창이 열린 채 버튼 글이 길어질 수 있으면 [longest]에 가장 긴 두 글의 글자 수 합을 준다(배치가 바뀌어 다른 버튼을 누르지 않게).
@@ -168,16 +183,18 @@ fun AppRow(
 @Composable
 fun DialogButtons(confirm: String, onConfirm: () -> Unit, dismiss: String? = null, onDismiss: () -> Unit = {}, danger: Boolean = false,
                   longest: Int = confirm.length + (dismiss?.length ?: 0)) {
+    val confirmed = ignoringEarlyPress(onConfirm)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 버튼이 하나면 닫기뿐이라 바로 받는다.
         if (dismiss == null) PrimaryButton(confirm, onConfirm, Modifier.fillMaxWidth(), danger = danger)
         else if (maxWidth / LocalDensity.current.fontScale >= 228.dp && maxOf(confirm.length, dismiss.length) <= 8 ||
             // 큰 글씨의 짧은 두 낱말처럼 글자 수로 보아 한 줄에 다 들어가면 나란히 둔다.
             longest * 17 * LocalDensity.current.fontScale <= maxWidth.value - 56) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SoftButton(dismiss, onDismiss, Modifier.weight(1f), tight = true)
             // 글이 더 긴 주 버튼("4명에게 보내기")은 넓게.
-            PrimaryButton(confirm, onConfirm, Modifier.weight(if (confirm.length > dismiss.length) 1.5f else 1f), danger = danger, tight = true)
+            PrimaryButton(confirm, confirmed, Modifier.weight(if (confirm.length > dismiss.length) 1.5f else 1f), danger = danger, tight = true)
         } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton(confirm, onConfirm, Modifier.fillMaxWidth(), danger = danger)
+            PrimaryButton(confirm, confirmed, Modifier.fillMaxWidth(), danger = danger)
             SoftButton(dismiss, onDismiss, Modifier.fillMaxWidth())
         }
     }

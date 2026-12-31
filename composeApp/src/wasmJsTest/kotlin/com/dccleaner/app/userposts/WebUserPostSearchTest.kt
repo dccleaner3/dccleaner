@@ -1,5 +1,6 @@
 package com.dccleaner.app.userposts
 
+import com.dccleaner.app.network.DC_WALL_MESSAGE
 import com.dccleaner.app.ranking.GalleryKind
 import com.dccleaner.app.ranking.RankingGallery
 import com.dccleaner.app.web.WebReply
@@ -14,6 +15,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private val TODAY = LocalDate(2026, 12, 14)
+private const val WALL = "<script>window._cf_chl_opt = {};</script>"
 
 /** 2026-12-14 실제 모바일 글쓴이 검색 페이지의 한 줄 모양(값만 바꿈). */
 private fun row(no: Long, nick: String, info: String, time: String, icon: String = "sp-lst-txt", title: String = "제목 $no",
@@ -136,8 +138,27 @@ class WebUserPostSearchTest {
         val source = WebUserPostSearchSource(board = { calls++; WebReply(200, "<script>alert('잠시 후')</script>", it) }, gallog = { error("x") },
             today = { TODAY })
         val e = assertFailsWith<UserPostSearchException> { source.searchPage(RankingGallery("programming", GalleryKind.MINOR, ""), "ㅇㅇ", "", 1) }
-        assertEquals("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요", e.message)
+        assertEquals("디시인사이드가 응답하지 않아요. 인터넷 연결을 확인하고 잠시 후 다시 시도해 주세요", e.message)
         assertEquals(3, calls)
+    }
+
+    @Test fun cloudflareWallIsNotAMissingGalleryOrInternetTrouble() = runTest {
+        val source = WebUserPostSearchSource(board = { WebReply(403, WALL, it) }, gallog = { WebReply(403, WALL, it) }, today = { TODAY })
+        assertEquals(DC_WALL_MESSAGE, assertFailsWith<UserPostSearchException> { source.resolveGallery("programming") }.message)
+        val e = assertFailsWith<UserPostSearchException> { source.searchPage(RankingGallery("programming", GalleryKind.MINOR, ""), "ㅇㅇ", "", 1) }
+        assertEquals(DC_WALL_MESSAGE to true, e.message to e.blocked)
+        assertEquals(DC_WALL_MESSAGE, assertFailsWith<UserPostSearchException> { source.gallogNickname("me1") }.message)
+        var calls = 0
+        val blip = WebUserPostSearchSource(board = { if (++calls == 1) WebReply(403, WALL, it) else WebReply(200, page(emptyList(), "<strong>1</strong>"), it) }, gallog = { error("x") }, today = { TODAY })
+        blip.searchPage(RankingGallery("programming", GalleryKind.MINOR, ""), "ㅇㅇ", "", 1)
+        assertEquals(2, calls)
+        // 막힘과 서버 오류가 섞여도 맞는 주소를 없는 갤러리라고 하지 않는다.
+        for (wallAt in 1..3) {
+            var turn = 0
+            val mixed = WebUserPostSearchSource(board = { if (++turn == wallAt) WebReply(403, WALL, it) else WebReply(503, "", it) }, gallog = { error("x") }, today = { TODAY })
+            val m = assertFailsWith<UserPostSearchException> { mixed.resolveGallery("https://m.dcinside.com/mini/programming") }
+            assertTrue("응답하지 않아요" in m.message.orEmpty() && !m.blocked, m.message)
+        }
     }
 
     @Test fun resolveAndNicknameUseTheMobileAndGallogPages() = runTest {
@@ -151,7 +172,7 @@ class WebUserPostSearchTest {
                 }
             },
             gallog = { path -> when (path) {
-                "/cling2258" -> WebReply(200, """<div class="galler_info"><strong class="nick_name"> 클링 </strong></div>""", path)
+                "/sample1234" -> WebReply(200, """<div class="galler_info"><strong class="nick_name"> 예시닉 </strong></div>""", path)
                 else -> WebReply(404, "", path)
             } },
             today = { TODAY }
@@ -159,7 +180,7 @@ class WebUserPostSearchTest {
         assertEquals(RankingGallery("programming", GalleryKind.MINOR, "프로그래밍 갤러리"), source.resolveGallery("programming"))
         assertEquals("갤러리를 찾지 못했어요. 주소나 ID를 확인해 주세요", assertFailsWith<UserPostSearchException> { source.resolveGallery("nogall") }.message)
         assertEquals(listOf("https://m.dcinside.com/board/programming", "https://m.dcinside.com/board/nogall", "https://m.dcinside.com/mini/nogall"), urls)
-        assertEquals("클링", source.gallogNickname("cling2258"))
+        assertEquals("예시닉", source.gallogNickname("sample1234"))
         assertEquals("이 식별코드의 갤로그를 찾지 못했어요. 식별코드가 틀렸거나 탈퇴한 계정이에요",
             assertFailsWith<UserPostSearchException> { source.gallogNickname("nobody") }.message)
     }

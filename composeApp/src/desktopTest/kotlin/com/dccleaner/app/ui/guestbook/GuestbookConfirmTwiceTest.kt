@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.use
 import com.dccleaner.app.model.dccleanerUiColors
+import com.dccleaner.app.ui.theme.EARLY_PRESS_MILLIS
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlin.test.Test
@@ -55,13 +56,13 @@ class GuestbookConfirmTwiceTest {
         s.settle()
         s.click(s.button("보내기")); s.settle()
         assertEquals(true, confirm)
-        val yes = s.button("보내기"); s.click(yes); s.click(yes); s.settle()
+        Thread.sleep(EARLY_PRESS_MILLIS); val yes = s.button("보내기"); s.click(yes); s.click(yes); s.settle()
         assertEquals(listOf(listOf("aaa", "bbb")), sends)
 
         sending = false
         s.settle()
         s.click(s.button("보내기")); s.settle()
-        s.click(s.button("보내기")); s.settle()
+        Thread.sleep(EARLY_PRESS_MILLIS); s.click(s.button("보내기")); s.settle()
         assertEquals(2, sends.size, "앞 보내기가 끝난 뒤 다시 보내지 못함")
     }
 

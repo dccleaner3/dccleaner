@@ -7,6 +7,8 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import com.dccleaner.app.dm.DmCheck
+import com.dccleaner.app.dm.DmWatchService
 import com.dccleaner.app.model.ProxyJob
 import com.dccleaner.app.proxy.SupabaseProxyCleanerBackend
 import com.dccleaner.app.runtime.NoticeScreen
@@ -137,6 +139,15 @@ class ProxyJobCheckService : JobService() {
         if (params.jobId == ChargeReminder.JOB_ID) {
             running[params.jobId] = scope.launch {
                 try { ChargeReminder.run(applicationContext, params.extras) }
+                catch (_: Exception) {}
+                finally { jobFinished(params, false) }
+            }
+            return true
+        }
+        if (params.jobId == DmCheck.JOB_ID) {
+            if (DmWatchService.justChecked()) return false
+            running[params.jobId] = scope.launch {
+                try { DmCheck.run(applicationContext) }
                 catch (_: Exception) {}
                 finally { jobFinished(params, false) }
             }

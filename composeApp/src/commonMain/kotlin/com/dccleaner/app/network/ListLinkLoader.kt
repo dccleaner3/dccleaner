@@ -14,7 +14,7 @@ internal const val LIST_LINK_GAP_MS = 2_000L
 internal val LIST_LINK_RETRY_MS = listOf(5_000L, 15_000L, 30_000L, 60_000L)
 /** 받아 둔 글을 다시 쓰는 시간. 지나면 새로 읽는다(그사이 명단에서 뺀 사람에게 보내지 않게). */
 internal const val LIST_LINK_KEEP_MS = 10 * 60_000L
-/** 이만큼 잇달아 막히면 사이트 전체가 막은 것으로 보고 그 바퀴를 멈춘다(더 보내면 더 오래 막힐 수 있다). */
+/** 이만큼 잇달아 막히거나 실패하면 사이트 전체나 인터넷 문제로 보고 그 바퀴를 멈춘다(더 보내면 더 오래 막힐 수 있다). */
 private const val BUSY_IN_A_ROW = 3
 
 /**
@@ -32,6 +32,7 @@ internal suspend fun loadListLinks(
 ): List<String> {
     val all = links.distinct()
     var pending = all.filter { it !in loaded }
+    val failed = mutableListOf<Pair<Int, String>>()
     onProgress(all.size - pending.size)
     for (round in 0..LIST_LINK_RETRY_MS.size) {
         if (pending.isEmpty()) break
@@ -56,17 +57,22 @@ internal suspend fun loadListLinks(
                 busy += url
                 inARow++
             } catch (e: Exception) {
-                error("${links.indexOf(url) + 1}번째 링크를 불러오지 못했어요: ${e.message?.takeIf { it.isNotBlank() } ?: "명단을 불러오지 못했어요"}")
+                // 나머지도 읽어 두고, 안 되는 링크를 한꺼번에 알린다.
+                failed += links.indexOf(url) + 1 to (e.message?.takeIf { it.isNotBlank() } ?: "명단을 불러오지 못했어요")
+                inARow++
             }
         }
+        if (failed.isNotEmpty()) error("${lineNumbers(failed.map { it.first })} 링크를 불러오지 못했어요: ${failed.first().second}")
         // 아직 안 해 본 링크를 앞에 둔다.
         pending = pending.drop(tried) + busy
     }
     if (pending.isNotEmpty()) {
         // 어느 줄인지 알아야 그 링크만 빼고 보낼 수도 있다.
-        val lines = pending.map { links.indexOf(it) + 1 }.sorted()
-        val which = lines.take(5).joinToString(", ") + "번째" + if (lines.size > 5) " 등 ${lines.size}개" else ""
+        val which = lineNumbers(pending.map { links.indexOf(it) + 1 }.sorted())
         error("사이트가 요청을 잠시 막아 $which 링크를 못 읽었어요. 조금 뒤 다시 누르면 남은 링크만 읽어요.")
     }
     return links.map(loaded::getValue)
 }
+
+private fun lineNumbers(lines: List<Int>): String =
+    lines.take(5).joinToString(", ") + "번째" + if (lines.size > 5) " 등 ${lines.size}개" else ""

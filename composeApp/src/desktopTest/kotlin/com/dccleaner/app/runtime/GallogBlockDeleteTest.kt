@@ -127,7 +127,7 @@ class GallogBlockDeleteTest {
         fun pace() = com.dccleaner.app.network.CommentListPace(gapMillis = 0, pauseMillis = 50, giveUpMillis = 2_000)
             .also { com.dccleaner.app.network.CommentListPace.boardPages = it }
         pace().blocked()
-        assertEquals(FAILURE_STREAK_PAUSE_MESSAGE to 3, reasonWhen { FakeDc.Reply(500, "") })
+        assertEquals(FAILURE_STREAK_PAUSE_MESSAGE to 2 * FAILURE_STREAK_MAX, reasonWhen { FakeDc.Reply(500, "") })
         pace()
         assertEquals(BOARD_BLOCKED_PAUSE_MESSAGE, reasonWhen { if (it == 1) FakeDc.ok("") else FakeDc.Reply(500, "") }.first)
         assertEquals(0, gallog.deleteCalls.size)

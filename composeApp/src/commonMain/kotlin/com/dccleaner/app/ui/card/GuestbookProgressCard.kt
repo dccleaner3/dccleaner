@@ -1,5 +1,8 @@
 package com.dccleaner.app.ui.card
 
+import com.dccleaner.app.runtime.guestbookOffline
+import com.dccleaner.app.runtime.reloggingIn
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Row
@@ -60,7 +63,7 @@ fun GuestbookProgressCard(
     onClose: () -> Unit,
     /** 그만 보내기. 보내던 요청까지만 마치고 멈춘다. */
     onStop: () -> Unit = {},
-    /** 그만둔 뒤 보내지 않은 사람(연달아 실패해 멈췄으면 실패한 사람도)만 받는 사람 칸에 남긴다. 보낸 명단을 모르면 null(버튼 없음). */
+    /** 그만둔 뒤 보내지 않은 사람(스스로 멈췄으면 실패한 사람도)만 받는 사람 칸에 남긴다. 보낸 명단을 모르면 null(버튼 없음). */
     onKeepUnsent: (() -> Unit)? = null,
     /** 끝난 뒤 다시 보낼 만한 실패 식별코드(막아 둔 사람 뺌). 다시 보내기·복사에 쓴다. */
     failedIds: List<String> = emptyList(),
@@ -68,9 +71,9 @@ fun GuestbookProgressCard(
     onRetryFailed: (() -> Unit)? = null,
     /** 실패 이유 → 사람 수. */
     failReasons: Map<String, Int> = emptyMap(),
-    /** 연달아 실패해 스스로 멈췄으면 그 이유. */
+    /** 스스로 멈췄으면 그 이유. */
     autoStopReason: String? = null,
-    /** [onKeepUnsent]가 받는 사람 칸에 남길 명단. 연달아 실패해 멈췄으면 이것을 복사한다. */
+    /** [onKeepUnsent]가 받는 사람 칸에 남길 명단. 스스로 멈췄으면 이것을 복사한다. */
     keepIds: List<String>? = null,
     /** 갤로그가 막혀 기다리는 중이면 남은 분. */
     gallogBlockedMinutes: Int? = gallogBlockedMinutes()
@@ -91,15 +94,15 @@ fun GuestbookProgressCard(
     val bigNumber = if (largeText) ProgressPercentStyle.copy(fontSize = 30.sp, lineHeight = 36.sp) else ProgressPercentStyle
     // 못 보낸 사람에게 할 일 가운데 가장 중요한 것 하나를 "확인"과 같이 아래에 고정한다(채운 단추는 이것 하나, "확인"은 옅은 바탕): 남은 사람 이어 보내기, 없으면 실패한 사람 다시 보내기.
     // 그만둔 뒤 명단을 안 보낸 사람만으로 줄여 이어 보내게 한다(보낸 기록이 못 적힌 경우에도 또 가지 않게).
-    // 연달아 실패해 멈췄으면 실패한 사람도 남긴다([com.dccleaner.app.ui.screen.guestbookKeepIds]).
+    // 스스로 멈췄으면 실패한 사람도 남긴다([com.dccleaner.app.ui.screen.guestbookKeepIds]).
     val keptFailed = if (autoStopReason != null) failedIds.size else 0
     val keep = onKeepUnsent?.takeIf { stopped }?.let {
         "${if (keptFailed > 0) "못 보낸" else "남은"} ${grouped((progressTotal - progressDone + keptFailed).toLong())}명 받는 사람에 넣기" to it
     }
     // 실패한 사람만 받는 사람 칸에 넣는다(보내기는 직접 누른다).
-    // 연달아 실패해 멈췄으면 실패한 사람만 다시 보내지 않고 "못 보낸 N명 받는 사람에 넣기"로 모은다(사용자 2026-12-15).
+    // 스스로 멈췄으면 실패한 사람만 다시 보내지 않고 "못 보낸 N명 받는 사람에 넣기"로 모은다(사용자 2026-12-15).
     val retry = onRetryFailed?.takeIf { !isSending && failedIds.isNotEmpty() && autoStopReason == null }?.let {
-        (if (failCount > failedIds.size) "막아 둔 사람 빼고 ${grouped((failedIds.size).toLong())}명 다시 보내기" else "실패한 ${grouped((failedIds.size).toLong())}명 다시 보내기") to it
+        "다시 보낼 ${grouped((failedIds.size).toLong())}명 받는 사람에 넣기" to it
     }
     val mainAction = keep ?: retry
 
@@ -112,6 +115,7 @@ fun GuestbookProgressCard(
             autoStopReason != null -> "보내기를 멈췄어요"
             stopped -> "보내기를 중단했어요"
             failCount == 0 -> "모두 보냈어요"
+            successCount == 0 -> "보내지 못했어요"
             else -> "${grouped((successCount).toLong())}명에게 보냈어요"
         }.keepWords(),
         // 보내는 중에도 닫을 수 있다(닫아도 계속 보낸다).
@@ -128,6 +132,8 @@ fun GuestbookProgressCard(
                 }
                 return@TaskProgressCard
             }
+            val offline by guestbookOffline.collectAsState()
+            val relogin by reloggingIn.collectAsState()
             // 막힘 안내는 삭제 진행 카드처럼 맨 위에 점과 함께 둔다.
             val blockNote = when {
                 isSending && !stopping -> gallogBlockedMinutes?.let { "디시가 갤로그를 잠시 막았어요\n약 ${it}분 뒤 이어서 보내요" }
@@ -166,21 +172,26 @@ fun GuestbookProgressCard(
             }
             if (stopped) Text(
                 (if (autoStopReason == GuestbookExecutionRunner.GALLOG_BLOCKED_REASON) "남은 ${grouped((progressTotal - progressDone).toLong())}명에게는 안 보냈어요"
-                else if (autoStopReason != null) "연달아 실패해 남은 ${grouped((progressTotal - progressDone).toLong())}명에게는 안 보냈어요"
+                else if (autoStopReason == GuestbookExecutionRunner.NO_ANSWER_REASON) "디시에 연결되지 않아 ${grouped((progressTotal - progressDone + keptFailed).toLong())}명에게 못 보냈어요"
+                else if (autoStopReason != null) "로그인이 풀려 ${grouped((progressTotal - progressDone + keptFailed).toLong())}명에게 못 보냈어요"
                 else "남은 ${grouped((progressTotal - progressDone).toLong())}명에게는 보내지 않았어요").keepWordsTail(),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 20.dp)
             )
+            if (finished && successCount == 0 && failedIds.isNotEmpty()) Text("잠시 뒤에 다시 보내 주세요".keepWordsTail(),
+                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 20.dp))
             if (autoStopReason != null && !isSending && blockNote == null) Text(
-                "로그인과 인터넷 연결을 확인해 주세요".keepWordsTail(),
+                (if (autoStopReason == GuestbookExecutionRunner.NO_ANSWER_REASON) "인터넷 연결을 확인해 주세요" else "다시 로그인한 뒤 보내 주세요").keepWordsTail(),
                 style = MaterialTheme.typography.bodyMedium,
                 color = uiColors.danger,
                 modifier = Modifier.padding(top = 4.dp)
             )
+            // 끊김은 금방 이어지기도 해서 위 숫자가 밀리지 않게 이 줄만 바꾼다.
+            val waiting = (offline || relogin) && !stopping && blockNote == null
             if (isSending) Text(
-                "닫아도 계속 보내요",
+                if (waiting && relogin) "로그인이 풀려 다시 로그인하는 중" else if (waiting) "디시에 연결되면 이어서 보내요" else "닫아도 계속 보내요",
                 style = MaterialTheme.typography.bodySmall,
-                color = uiColors.textSecondary,
+                color = if (waiting) uiColors.warningText else uiColors.textSecondary,
                 modifier = Modifier.padding(top = 20.dp)
             )
             // 사파리판은 페이지가 보내므로 삭제 진행 카드와 같은 주황 경고를 한 줄 더 둔다.
@@ -250,7 +261,7 @@ private fun String.keepWordsTail(): String = keepWords().let { s ->
 }
 
 /**
- * "다시 보낼 목록 복사"의 명단. 연달아 실패해 멈췄으면([autoStopped]) "못 보낸 N명 받는 사람에 넣기"와 같은 [keepIds]
+ * "다시 보낼 목록 복사"의 명단. 스스로 멈췄으면([autoStopped]) "못 보낸 N명 받는 사람에 넣기"와 같은 [keepIds]
  * (안 보낸 사람 + 실패한 사람, 막아 둔 사람 뺌), 명단을 잊었거나 직접 그만뒀거나 끝까지 보냈으면 실패한 사람.
  */
 internal fun guestbookCopyIds(failedIds: List<String>, keepIds: List<String>?, autoStopped: Boolean): List<String> =

@@ -111,14 +111,14 @@ internal const val EMPTY_BACKUP_TEXT = "디시 앱의 전체 갤러리 차단 �
 
 /** 백업 파일을 고른 뒤의 창. 읽지 못했으면 [backup]이 null. */
 @Composable
-internal fun DcAppBackupDialog(backup: DcAppBackup?, uiColors: UiColors, onImport: () -> Unit, onDismiss: () -> Unit) {
+internal fun DcAppBackupDialog(backup: DcAppBackup?, switchedOn: Boolean, uiColors: UiColors, onImport: () -> Unit, onDismiss: () -> Unit) {
     if (backup == null || backup.isEmpty) {
         BackupAlert(if (backup == null) NOT_BACKUP_TITLE else EMPTY_BACKUP_TITLE, uiColors, "확인", onDismiss, null, onDismiss) {
             Text((if (backup == null) NOT_BACKUP_TEXT else EMPTY_BACKUP_TEXT).keepWords(), style = MaterialTheme.typography.bodyMedium)
         }
         return
     }
-    BackupAlert("디시 앱 차단 목록 넣기", uiColors, "넣기", onImport, "취소", onDismiss) { DcAppBackupBody(backup, uiColors) }
+    BackupAlert("디시 앱 차단 목록 넣기", uiColors, "넣기", onImport, "취소", onDismiss) { DcAppBackupBody(backup, uiColors, switchedOn) }
 }
 
 /** 이 파일의 창들이 같이 쓰는 틀. 본문은 큰 글씨에서 버튼을 밀어내지 않게 스크롤한다. */
@@ -136,7 +136,7 @@ private fun BackupAlert(title: String, uiColors: UiColors, confirm: String, onCo
 
 /** 넣기 창의 본문(화면 점검 캡처에서도 쓴다). 개수가 이 창의 핵심이라 크게 보인다. */
 @Composable
-internal fun DcAppBackupBody(backup: DcAppBackup, uiColors: UiColors) {
+internal fun DcAppBackupBody(backup: DcAppBackup, uiColors: UiColors, switchedOn: Boolean = true) {
     val small = MaterialTheme.typography.bodySmall
     val people = backup.ids.size + backup.ips.size + backup.nicks.size
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -158,7 +158,7 @@ internal fun DcAppBackupBody(backup: DcAppBackup, uiColors: UiColors) {
             }
         }
         if (backup.skipped > 0) Text("알아볼 수 없는 항목 ${backup.skipped}개는 뺐어요".keepWords(), style = small, color = uiColors.textSecondary)
-        Text("전체 갤러리 차단만 가져와 지금 목록에 더해요. 넣는 즉시 맞는 댓글을 지우기 시작하고, 지운 댓글은 되돌릴 수 없어요.".keepWords(),
+        Text("전체 갤러리 차단만 가져와 지금 목록에 더해요. ${if (switchedOn) "넣는 즉시 맞는 댓글을 지우기 시작하고" else "자동으로 지우기를 켜면 맞는 댓글을 지우고"}, 지운 댓글은 되돌릴 수 없어요.".keepWords(),
             style = MaterialTheme.typography.bodyMedium, color = uiColors.warningText)
     }
 }

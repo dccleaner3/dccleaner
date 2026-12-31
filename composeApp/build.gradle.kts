@@ -80,6 +80,10 @@ kotlin {
         val wasmJsMain by getting {
             dependencies {
                 implementation(project(":re2kt"))
+                // 아이폰 디엠의 암호(X25519·AES-GCM·SHA-256). 판을 올릴 때는 DmCryptoVectorsTest가 앱과 같은 바이트인지 본다.
+                implementation(npm("@noble/curves", "2.5.2"))
+                implementation(npm("@noble/ciphers", "2.5.0"))
+                implementation(npm("@noble/hashes", "2.5.1"))
             }
         }
         // 웹 삭제 요청·엔진 시험이 기다림(10초 재시도·2Captcha 확인)을 가상 시간으로 돈다.
@@ -178,6 +182,16 @@ compose.desktop {
                 bundleID = "com.dccleaner.app"
                 // 실행 중 Dock·메뉴 막대 이름. Finder의 .app 이름은 업데이트가 덮어쓰는 이름이라 그대로 둔다.
                 dockName = desktopDisplayName
+                // 디엠 초대 링크(dccleaner://dm/식별코드)를 누르면 앱이 열린다.
+                infoPlist {
+                    extraKeysRawXml = """
+                        <key>CFBundleURLTypes</key>
+                        <array><dict>
+                            <key>CFBundleURLName</key><string>com.dccleaner.app.dm</string>
+                            <key>CFBundleURLSchemes</key><array><string>dccleaner</string></array>
+                        </dict></array>
+                    """
+                }
                 if (macIconFile.exists()) {
                     iconFile.set(macIconFile)
                 }

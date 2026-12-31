@@ -86,7 +86,8 @@ class RestrictedPostDecisions {
         val undone = saved.keys.filter { answerOf(it) == true }
         if (undone.isEmpty()) return
         undone.forEach(answers::remove)
-        if (answers[RESTRICTED_ALL_GALLERIES] == true) answers.remove(RESTRICTED_ALL_GALLERIES)
+        // "모든 갤러리 건너뛰기"도 지운다. 남기면 갤러리 답 대신 적용돼 다시 묻지 않는다(건너뛴 갤러리는 저장분이 없어 다시 뜨지 않는다).
+        answers.remove(RESTRICTED_ALL_GALLERIES)
         publish()
     }
 

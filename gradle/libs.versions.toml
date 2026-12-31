@@ -55,6 +55,7 @@ kotlinx-datetime = { group = "org.jetbrains.kotlinx", name = "kotlinx-datetime",
 kotlin-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+tink-android = { group = "com.google.crypto.tink", name = "tink-android", version = "1.8.0" }
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 
 [plugins]

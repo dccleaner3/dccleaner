@@ -1,9 +1,13 @@
 package com.dccleaner.app.network
 
+import com.dccleaner.app.runtime.GallogBlocked
 import com.dccleaner.app.runtime.GallogSlow
 import kotlinx.browser.localStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.dccleaner.app.web.WebReply
@@ -16,7 +20,7 @@ import com.dccleaner.app.web.webNow
 // 앱의 갤로그 문(GallogWork)과 같은 간격·막힘 규칙을 사파리 탭 전체에서 지킨다(탭이 여럿이어도 앱 한 대처럼).
 
 /** 갤로그가 막혀 보내지 않았거나 방금 막혔다(앱의 GallogBlockedException). */
-private class WebGallogBlocked : Exception("갤로그 막힘")
+internal class WebGallogBlocked : Exception("갤로그 막힘"), GallogBlocked
 
 /**
  * 다음 요청을 보낼 시각: 지난 시작([lastStart], 다른 탭이 미리 잡은 앞날 시각일 수 있음)부터 [gap] 뒤, 이미 지났으면 지금.
@@ -48,6 +52,9 @@ internal object WebGallogGate {
     private const val STORE = "dcc-gallog-gate"
     private const val LAST_START = "dcc-gallog-last"
     private val mutex = Mutex()
+    /** 문을 쥐지 않고 답을 기다리는 방명록 쓰기 수. 다른 요청은 그 답까지 기다린다(앱 RequestGate와 같음). */
+    private val overlapping = MutableStateFlow(0)
+    suspend fun awaitTurn() = mutex.withLock {}
     // 저장소에 못 적어도(가득 참 등) 이 탭의 간격은 지킨다.
     private var lastStart: Double? = null
     /** 이 탭의 앞 요청이 끝난 시각(벽시계). */
@@ -58,6 +65,7 @@ internal object WebGallogGate {
     private var runSlow = GallogSlow()
     private fun wall() = webNow().toLong()
     private val slow: GallogSlow get() = if (savedSlow.step(wall()) > 0) savedSlow else runSlow
+    val slowed: Boolean get() = slow.step(wall()) > 0
     val currentGapMillis: Long get() = slow.startGap(wall(), START_GAP)
     private var blockedUntil: Double? = null
 
@@ -96,23 +104,36 @@ internal object WebGallogGate {
     private suspend fun raw(url: String, xhr: Boolean): WebReply = webGet(url, xhr)
 
     suspend fun get(url: String, xhr: Boolean = false): WebReply = mutex.withLock {
+        overlapping.first { it == 0 }
         try { send(url, xhr) } finally { lastDone = webNow() }
     }
 
     /**
      * 갤로그 쓰기(삭제). 앱 GallogWork.send의 POST와 같다: 앞 요청 시작 뒤 1.3초(막힐 때마다 두 배)와 앞 응답 뒤 0.9초를 지키고,
      * 막힘(200 + 빈 본문)은 보지 않는다(삭제는 빈 응답을 그 글만 "제외"로 다룬다). 막힌 동안에도 거절하지 않는다(앱과 같음).
-     * [unspaced](방명록 쓰기)는 간격 없이 바로 보내고, 막히면 1초부터 두 배씩 늦춘다(앱과 같음).
+     * [unspaced](방명록 쓰기)는 앞 응답도 기다리지 않고 바로 보내고(간격은 GuestbookExecutionRunner), 막히면 한 줄로 1초부터 두 배씩 늦춘다(앱과 같음).
      */
-    suspend fun post(url: String, form: String, referrer: String? = null, unspaced: Boolean = false): WebReply = mutex.withLock {
-        load()
+    suspend fun post(url: String, form: String, referrer: String? = null, unspaced: Boolean = false): WebReply {
+        mutex.withLock {
+            load()
+            if (!unspaced || slowed || otherTabAhead()) return spacedPost(url, form, referrer, unspaced)
+            spaced(0)
+            overlapping.update { it + 1 }
+        }
+        return try { webPost(url, form, referrer) } finally { lastDone = webNow(); overlapping.update { it - 1 } }
+    }
+
+    private fun otherTabAhead() =
+        runCatching { localStorage.getItem(LAST_START)?.toDoubleOrNull() }.getOrNull()?.let { it > webNow() } == true
+
+    private suspend fun spacedPost(url: String, form: String, referrer: String?, unspaced: Boolean): WebReply {
+        overlapping.first { it == 0 }
         // 다른 탭이 뒷자리를 잡아 뒀으면 그 요청과 겹치지 않게 간격을 지킨다.
-        val ahead = runCatching { localStorage.getItem(LAST_START)?.toDoubleOrNull() }.getOrNull()?.let { it > webNow() } == true
-        val free = unspaced && !ahead
+        val free = unspaced && !otherTabAhead()
         // 앞 응답 뒤 0.9초를 먼저 기다리고 시작 자리를 잡는다: 잡은 시각이 실제 시작이라야 다음 요청의 1.3초가 맞다(앱은 둘의 최댓값 뒤 시작을 적는다).
         if (!free) lastDone?.let { (it + DONE_GAP - webNow()).toLong().takeIf { w -> w > 0 }?.let { w -> delay(w) } }
         spaced(if (free) slow.guestbookGap(wall(), GallogSlow.GUESTBOOK_GAP_MILLIS) else currentGapMillis)
-        try { webPost(url, form, referrer) } finally { lastDone = webNow() }
+        return try { webPost(url, form, referrer) } finally { lastDone = webNow() }
     }
 
     private suspend fun send(url: String, xhr: Boolean): WebReply {

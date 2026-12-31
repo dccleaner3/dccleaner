@@ -1,5 +1,7 @@
 package com.dccleaner.app.network
 
+import com.dccleaner.app.runtime.GuestbookExecutionRunner
+import com.dccleaner.app.runtime.reloggingIn
 import com.dccleaner.app.model.*
 import okhttp3.*
 import org.jsoup.Jsoup
@@ -14,6 +16,10 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import com.twocaptcha.captcha.ReCaptcha
 import com.twocaptcha.TwoCaptcha
+import com.dccleaner.app.dm.DmAccount
+import com.dccleaner.app.dm.DmDcconPack
+import com.dccleaner.app.dm.DmPage
+import com.dccleaner.app.dm.parseDmPage
 import java.net.CookieManager
 import java.net.CookiePolicy
 import java.net.HttpCookie
@@ -246,7 +252,7 @@ class Cleaner private constructor(
     private val loginBoxUrl: String,
     private val loginSubmitUrl: String,
     private val mobileLoginUrl: String = MOBILE_LOGIN_URL
-) : CleanerPort, CommentMonitorPort {
+) : CleanerPort, CommentMonitorPort, DmAccount {
     companion object {
 
         private const val USER_AGENT =
@@ -255,6 +261,15 @@ class Cleaner private constructor(
             "6LcJyr4UAAAAAOy9Q_e9sDWPSHJ_aXus4UnYLfgL"
 
 
+        /** 다시 로그인한 뒤 이 안에 또 풀리면 되풀이하지 않는다(다른 기기와 서로 밀어내는 경우 등). */
+        internal const val RELOGIN_GAP_MILLIS = 10 * 60_000L
+        private const val LOGIN_SEEN_MILLIS = 10_000L
+        /** 다시 로그인하다 비밀번호를 보내기 전에 연결이 안 됐으면 이만큼 쉰다(보낸 뒤면 [RELOGIN_UNKNOWN_MILLIS]). */
+        internal const val RELOGIN_RETRY_MILLIS = 10_000L
+        /** 비밀번호를 보냈는데 결과를 모르면 이만큼 쉰다. 삭제가 연결을 기다리는 시간(약 5분 반)보다 짧아야 그 안에 한 번 더 해 본다. */
+        internal const val RELOGIN_UNKNOWN_MILLIS = 4 * 60_000L
+        /** 비밀번호를 보냈는데 결과를 모르는 것이 잇달아 이만큼이면 더 보내지 않는다(계정 잠김). */
+        internal const val RELOGIN_MAX_UNKNOWN = 3
         const val POST_REQUEST_DELAY = com.dccleaner.app.runtime.POST_REQUEST_DELAY_MILLIS // 글 요청 간 최소 1초 딜레이
         /** 큰 움직이는 디시콘은 1~2MB라 넉넉히 둔다. */
         private const val DCCON_IMAGE_MAX_BYTES = 4L * 1024 * 1024
@@ -299,6 +314,29 @@ class Cleaner private constructor(
 
     private val client = createHttpClient(cookieManager)
     private val loginMutex = Mutex()
+
+    private class Credential(val id: String, val password: String, @Volatile var mobile: Boolean)
+    /** 로그인에 성공한 계정. 풀리면 알아서 다시 로그인하려고 앱이 켜져 있는 동안 메모리에만 둔다(사용자 2026-12-24). 로그아웃하면 지운다. */
+    @Volatile private var credential: Credential? = null
+    /** 로그인할 때마다 는다. 요청하는 사이 다른 요청이 이미 다시 로그인했는지 안다. */
+    @Volatile override var loginGeneration = 0
+        private set
+    private var lastRelogin: Long? = null
+    /** 연결이 안 돼 못 한 뒤 다시 해 볼 때(부터 쉰 시각, 쉴 시간). */
+    private var reloginRest: Pair<Long, Long>? = null
+    private var reloginUnknowns = 0
+    /** 방명록이 거절된 뒤 로그인이 살아 있는 것을 마지막으로 본 때. */
+    private var loginSeenAt: Long? = null
+    /** 마지막 [signIn]이 비밀번호를 보냈는지, 그 답이 거절이었는지. */
+    private var passwordSent = false
+    private var passwordRefused = false
+    /** 마지막 [signIn]이 PC 로그인을 거절당해 모바일로 됐는지. 다음부터 바로 모바일로 한다(비밀번호를 한 번만 보내게). */
+    private var signedInOnMobile = false
+    /** 테스트가 바꾸는 시계(ms). 기기가 잠든 동안에도 흘러야 해서 벽시계를 쓴다. */
+    internal var reloginClock: () -> Long = System::currentTimeMillis
+
+    /** [since]부터 [millis]가 안 지났는지. 시계가 뒤로 갔으면 지난 것으로 본다. */
+    private fun within(since: Long, millis: Long) = reloginClock() - since in 0 until millis
 
     private var userId: String = ""
     private val postList = ArrayDeque<String>()
@@ -546,12 +584,65 @@ class Cleaner private constructor(
     }
 
     fun clearSession() {
+        credential = null
         GalleryKinds.stop()
         clearAuthenticationState()
         clearPostData()
     }
 
-    suspend fun checkLoginSession(): Boolean? = loginMutex.withLock {
+    /**
+     * 풀린 로그인을 다시 한다. true면 됐으니 같은 요청을 한 번 더 보내고, false면 안 되니 로그인 화면으로, null이면 디시에 연결하지 못한 것이다.
+     * 디시가 거절하면 비밀번호를 잊어 다시 보내지 않고(계정 잠김), [RELOGIN_GAP_MILLIS] 안에 또 풀리면 되풀이하지 않는다. [seen]은 요청 전 [loginGeneration].
+     */
+    private suspend fun relogin(seen: Int): Boolean? = loginMutex.withLock {
+        if (loginGeneration != seen) return@withLock true
+        val account = credential ?: return@withLock false
+        if (lastRelogin?.let { within(it, RELOGIN_GAP_MILLIS) } == true) return@withLock false
+        if (reloginRest?.let { (since, millis) -> within(since, millis) } == true) return@withLock null
+        logSink?.addLog("Cleaner", "로그인이 풀려 다시 로그인")
+        reloggingIn.value = true
+        val success = try {
+            withContext(Dispatchers.IO) { signIn(account.id, account.password, account.mobile) }
+        } finally { reloggingIn.value = false }
+        when {
+            // 그사이 로그아웃했다.
+            credential !== account -> { cookieManager.cookieStore.removeAll(); false }
+            success -> { if (signedInOnMobile) account.mobile = true; loginGeneration++; lastRelogin = reloginClock(); reloginRest = null; reloginUnknowns = 0; true }
+            lastLoginUnreachable && !passwordRefused && (!passwordSent || ++reloginUnknowns < RELOGIN_MAX_UNKNOWN) -> {
+                reloginRest = reloginClock() to if (passwordSent) RELOGIN_UNKNOWN_MILLIS else RELOGIN_RETRY_MILLIS
+                null
+            }
+            else -> { credential = null; false }
+        }
+    }
+
+    /** [request]의 답이 로그인 풀림이면([loggedOut]) 다시 로그인하고 한 번 더 보낸다. 연결을 못 했으면 [unreachable]. 계정이 바뀌었으면 다시 보내지 않는다. */
+    private suspend fun <T> withRelogin(loggedOut: (T) -> Boolean, unreachable: T, request: suspend () -> T): T {
+        awaitLogin()
+        val seen = loginGeneration
+        val account = userId
+        val result = request()
+        if (!loggedOut(result)) return result
+        val again = relogin(seen)
+        return when {
+            userId != account -> result
+            again == true -> request()
+            again == null -> unreachable
+            else -> result
+        }
+    }
+
+    /** 다른 요청이 다시 로그인하는 중이면 끝나기를 기다린다(쿠키가 빈 사이에 보내지 않게). */
+    private suspend fun awaitLogin() = loginMutex.withLock { }
+
+    /** 로그인이 살아 있는지. 풀렸으면 다시 로그인해 보고 그 결과를 준다(null은 모름). */
+    suspend fun checkLoginSession(): Boolean? {
+        val seen = loginGeneration
+        val alive = readLoginSession()
+        return if (alive == false && userId.isNotBlank()) relogin(seen) else alive
+    }
+
+    private suspend fun readLoginSession(): Boolean? = loginMutex.withLock {
         withContext(Dispatchers.IO) {
             if (userId.isBlank()) return@withContext false
             try {
@@ -597,8 +688,9 @@ class Cleaner private constructor(
         val returnUrl = page.selectFirst("#r_url")?.attr("value")?.ifBlank { null } ?: MOBILE_RETURN_URL
         val formToken = page.selectFirst("input[name=_token]")?.attr("value").orEmpty()
         if (csrfToken.isBlank() || conKey.isBlank()) {
+            // 점검 안내 등이다. 비밀번호 탓이 아니다.
             logSink?.addLog("Cleaner", "모바일 로그인 페이지에서 토큰을 찾지 못함")
-            return null
+            throw IOException()
         }
 
         val access = FormBody.Builder()
@@ -622,6 +714,7 @@ class Cleaner private constructor(
             .add("code", userId).add("password", userPw).add("loginCash", "on")
             .add("conKey", conKey).add("r_url", returnUrl).add("_token", formToken.ifBlank { csrfToken })
             .build()
+        passwordSent = true
         // 성공하면 m.dcinside.com으로 넘어가며(307은 같은 본문으로 다시 보낸다) OkHttp가 따라간다. 넘어가지 않고 200이면 실패다.
         val redirected = execute(buildRequest(mobileLoginUrl, htmlHeaders + mapOf(
             "Origin" to mobileLoginUrl.substringBefore("/login"),
@@ -659,84 +752,105 @@ class Cleaner private constructor(
     suspend fun login(userId: String, userPw: String, mobile: Boolean = false): Boolean =
         loginMutex.withLock {
             withContext(Dispatchers.IO) {
-                lastLoginUnreachable = false
                 val trimmedUserId = userId.trim()
-                val normalizedUserId = trimmedUserId.lowercase()
                 clearSession()
-                logSink?.addLog("Cleaner", "로그인 시작: ${maskIdForLog(trimmedUserId)}${if (mobile) " (모바일)" else ""}")
-
-                try {
-                    var submitBody = ""
-                    var submitCode = 0 // 모바일 로그인은 0
-                    if (mobile) {
-                        val sessionId = mobileLoginSessionId(trimmedUserId, userPw) ?: run {
-                            clearAuthenticationState()
-                            return@withContext false
-                        }
-                        useMobileSession(sessionId)
-                    } else {
-                        val request = buildRequest(loginBoxUrl, createLoginBoxHeaders())
-                        val response = execute(request)
-
-                        val html = response.body.string()
-                        failIfBroken("로그인 상자", response.code, html)
-                        val doc = Jsoup.parse(html)
-                        val inputElements = doc.select("#login_process input[type=hidden]")
-
-                        val loginData = serializeForm(inputElements)
-                        loginData["user_id"] = trimmedUserId
-                        loginData["pw"] = userPw
-                        loginData["ci_t"] = ciToken().orEmpty()
-
-                        val formBody = FormBody.Builder().apply {
-                            loginData.forEach { (k, v) -> add(k, v) }
-                        }.build()
-
-                        val loginRequest = buildRequest(
-                            loginSubmitUrl,
-                            createLoginBoxHeaders(),
-                            formBody
-                        )
-                        submitBody = execute(loginRequest).use { submitCode = it.code; it.body.string() }
-                    }
-
-                    val checkRequest = buildRequest(loginBoxUrl, createLoginBoxHeaders())
-                    val checkResponse = execute(checkRequest)
-                    val checkHtml = checkResponse.body.string()
-                    var loginSuccess = loginBoxShowsLoggedIn(checkHtml)
-                    // 로그인됐으면 앞 응답이 이상했어도 성공이다. 거절 문구가 왔으면 비밀번호 탓이니 연결 실패로 보지 않는다.
-                    if (!loginSuccess && loginSubmitAlert(submitBody) == null) {
-                        failIfBroken("제출", submitCode, submitBody)
-                        failIfBroken("확인", checkResponse.code, checkHtml)
-                    }
-                    if (!loginSuccess && !mobile && loginMayWorkOnMobile(submitBody)) {
-                        logSink?.addLog("Cleaner", "PC 로그인이 거절돼 모바일 로그인으로 한 번 더 시도")
-                        cookieManager.cookieStore.removeAll()
-                        loginSuccess = mobileLoginSessionId(trimmedUserId, userPw)?.let { sessionId ->
-                            useMobileSession(sessionId)
-                            loginBoxShowsLoggedIn(execute(buildRequest(loginBoxUrl, createLoginBoxHeaders())).use { r ->
-                                r.body.string().also { failIfBroken("확인", r.code, it) }
-                            })
-                        } ?: false
-                    }
-                    if (loginSuccess) {
-                        this@Cleaner.userId = normalizedUserId
-                    } else {
-                        clearAuthenticationState()
-                    }
-                    logSink?.addLog("Cleaner", "로그인 결과: ${if (loginSuccess) "성공" else "실패"}")
-                    return@withContext loginSuccess
-                } catch (e: CancellationException) {
-                    clearAuthenticationState()
-                    throw e
-                } catch (e: Exception) {
-                    clearAuthenticationState()
-                    lastLoginUnreachable = e is IOException
-                    logSink?.addLog("Cleaner", "로그인 예외: ${e.message}")
-                    return@withContext false
+                val success = signIn(trimmedUserId, userPw, mobile)
+                if (success) {
+                    this@Cleaner.userId = trimmedUserId.lowercase()
+                    credential = Credential(trimmedUserId, userPw, mobile || signedInOnMobile)
+                    loginGeneration++
+                    lastRelogin = null
+                    reloginRest = null
+                    reloginUnknowns = 0
                 }
+                success
             }
         }
+
+    /** 쿠키를 비우고 로그인한다. 아이디([userId])·지울 목록은 건드리지 않는다. 실패하면 쿠키만 비운다. */
+    private suspend fun signIn(trimmedUserId: String, userPw: String, mobile: Boolean): Boolean {
+        lastLoginUnreachable = false
+        passwordSent = false
+        passwordRefused = false
+        signedInOnMobile = false
+        cookieManager.cookieStore.removeAll()
+        logSink?.addLog("Cleaner", "로그인 시작: ${maskIdForLog(trimmedUserId)}${if (mobile) " (모바일)" else ""}")
+
+        try {
+            var submitBody = ""
+            var submitCode = 0 // 모바일 로그인은 0
+            if (mobile) {
+                val sessionId = mobileLoginSessionId(trimmedUserId, userPw) ?: run {
+                    cookieManager.cookieStore.removeAll()
+                    return false
+                }
+                useMobileSession(sessionId)
+            } else {
+                val request = buildRequest(loginBoxUrl, createLoginBoxHeaders())
+                val response = execute(request)
+
+                val html = response.body.string()
+                failIfBroken("로그인 상자", response.code, html)
+                val doc = Jsoup.parse(html)
+                // 로그인 상자가 아닌 답(점검 안내 등)에는 비밀번호를 보내지 않는다([readLoginSession]과 같은 기준).
+                if (doc.selectFirst("#login_box, #login_process") == null) {
+                    logSink?.addLog("Cleaner", "로그인 상자가 아닌 답")
+                    throw IOException()
+                }
+                val inputElements = doc.select("#login_process input[type=hidden]")
+
+                val loginData = serializeForm(inputElements)
+                loginData["user_id"] = trimmedUserId
+                loginData["pw"] = userPw
+                loginData["ci_t"] = ciToken().orEmpty()
+
+                val formBody = FormBody.Builder().apply {
+                    loginData.forEach { (k, v) -> add(k, v) }
+                }.build()
+
+                val loginRequest = buildRequest(
+                    loginSubmitUrl,
+                    createLoginBoxHeaders(),
+                    formBody
+                )
+                passwordSent = true
+                submitBody = execute(loginRequest).use { submitCode = it.code; it.body.string() }
+                passwordRefused = loginSubmitAlert(submitBody) != null
+            }
+
+            val checkRequest = buildRequest(loginBoxUrl, createLoginBoxHeaders())
+            val checkResponse = execute(checkRequest)
+            val checkHtml = checkResponse.body.string()
+            var loginSuccess = loginBoxShowsLoggedIn(checkHtml)
+            // 로그인됐으면 앞 응답이 이상했어도 성공이다. 거절 문구가 왔으면 비밀번호 탓이니 연결 실패로 보지 않는다.
+            if (!loginSuccess && loginSubmitAlert(submitBody) == null) {
+                failIfBroken("제출", submitCode, submitBody)
+                failIfBroken("확인", checkResponse.code, checkHtml)
+            }
+            if (!loginSuccess && !mobile && loginMayWorkOnMobile(submitBody)) {
+                logSink?.addLog("Cleaner", "PC 로그인이 거절돼 모바일 로그인으로 한 번 더 시도")
+                cookieManager.cookieStore.removeAll()
+                loginSuccess = mobileLoginSessionId(trimmedUserId, userPw)?.let { sessionId ->
+                    useMobileSession(sessionId)
+                    loginBoxShowsLoggedIn(execute(buildRequest(loginBoxUrl, createLoginBoxHeaders())).use { r ->
+                        r.body.string().also { failIfBroken("확인", r.code, it) }
+                    })
+                } ?: false
+                signedInOnMobile = loginSuccess
+            }
+            if (!loginSuccess) cookieManager.cookieStore.removeAll()
+            logSink?.addLog("Cleaner", "로그인 결과: ${if (loginSuccess) "성공" else "실패"}")
+            return loginSuccess
+        } catch (e: CancellationException) {
+            cookieManager.cookieStore.removeAll()
+            throw e
+        } catch (e: Exception) {
+            cookieManager.cookieStore.removeAll()
+            lastLoginUnreachable = e is IOException
+            logSink?.addLog("Cleaner", "로그인 예외: ${e.message}")
+            return false
+        }
+    }
 
     /** 마지막으로 읽은 (아이디, 내 글 수). 글 수를 못 읽었으면 남기지 않는다. */
     @Volatile private var lastPostCount: Pair<String, Int>? = null
@@ -774,6 +888,16 @@ class Cleaner private constructor(
 
     /** [retryOnFailure]가 false면 실패(네트워크·HTTP 오류·실패 응답) 뒤 10초 재시도 없이 그 결과를 돌려준다. */
     private suspend fun deletePost(
+        postNo: String,
+        postType: String,
+        solveCaptcha: Boolean,
+        deleteQuestionPosts: Boolean,
+        retryOnFailure: Boolean
+    ): DeleteResult = withRelogin({ it is DeleteResult.Error && "로그인" in it.message }, DeleteResult.Failed) {
+        deletePostWhileLoggedIn(postNo, postType, solveCaptcha, deleteQuestionPosts, retryOnFailure)
+    }
+
+    private suspend fun deletePostWhileLoggedIn(
         postNo: String,
         postType: String,
         solveCaptcha: Boolean,
@@ -947,6 +1071,9 @@ class Cleaner private constructor(
     }
 
     override suspend fun getPageCount(gno: String, postType: String): Int =
+        withRelogin({ it == PAGE_COUNT_LOGGED_OUT }, -1) { readPageCount(gno, postType) }
+
+    private suspend fun readPageCount(gno: String, postType: String): Int =
         withContext(Dispatchers.IO) {
             val gallogUrl =
                 "$GALLOG_URL/$userId/$postType/index?" +
@@ -986,6 +1113,15 @@ class Cleaner private constructor(
 
     /** [getPostList]와 같고, 못 받은 까닭([GallogListRead.failure])도 함께 준다. */
     internal suspend fun readGallogList(
+        gno: String,
+        postType: String,
+        page: Int,
+        cachePostData: Boolean
+    ): GallogListRead = withRelogin(GallogListRead::loggedOut, GallogListRead(PostListResult.Failed, "다시 로그인하려다 통신 오류")) {
+        readGallogListOnce(gno, postType, page, cachePostData)
+    }
+
+    private suspend fun readGallogListOnce(
         gno: String,
         postType: String,
         page: Int,
@@ -1075,7 +1211,15 @@ class Cleaner private constructor(
         }
     }
 
-    override suspend fun getRecentWrittenPosts(page: Int): List<MonitoredWrittenPost>? =
+    override suspend fun getRecentWrittenPosts(page: Int): List<MonitoredWrittenPost>? {
+        var loggedOut = false
+        return withRelogin({ loggedOut }, null) {
+            loggedOut = false
+            readRecentWrittenPosts(page) { loggedOut = true }
+        }
+    }
+
+    private suspend fun readRecentWrittenPosts(page: Int, onLoggedOut: () -> Unit): List<MonitoredWrittenPost>? =
         withContext(Dispatchers.IO) {
             try {
                 val request = buildRequest("$GALLOG_URL/$userId/posting/index?p=$page")
@@ -1088,7 +1232,10 @@ class Cleaner private constructor(
                         GallogListPage.LIST -> Unit
                         // 뒤쪽은 끝을 넘은 것이라 정말 글이 없다. "못 받음"과 섞으면 감시가 기준을 못 올린다.
                         GallogListPage.PAST_END -> return@withContext if (page > 1) emptyList() else null
-                        GallogListPage.UNREADABLE -> return@withContext null
+                        GallogListPage.UNREADABLE -> {
+                            if (gallogLoggedOut(doc)) onLoggedOut()
+                            return@withContext null
+                        }
                     }
                     doc.select(".cont_listbox > li").mapNotNull { item ->
                         val gallogNo = item.attr("data-no").toLongOrNull() ?: return@mapNotNull null
@@ -1197,6 +1344,24 @@ class Cleaner private constructor(
         }
     }
 
+    /** 내가 쓸 수 있는 디시콘 묶음(디시 웹의 디시콘 창과 같은 요청, 한 번에 다 온다). 못 받으면 null. */
+    override suspend fun myDccons(): List<DmDcconPack>? = dcconList("icon", ::parseMyDccons)
+    /** 디시 글·댓글에서 최근에 쓴 디시콘. 못 받으면 null. */
+    override suspend fun recentDccons(): List<String>? = dcconList("recent", ::parseRecentDccons)
+
+    private suspend fun <T> dcconList(target: String, parse: (String) -> T?): T? = withContext(Dispatchers.IO) {
+        try {
+            awaitLogin()
+            val body = FormBody.Builder().add("ci_t", ciToken().orEmpty()).add("target", target).add("page", "0").build()
+            val headers = mapOf("Accept" to "*/*", "X-Requested-With" to "XMLHttpRequest", "Origin" to GALL_BASE_URL, "Referer" to "$GALL_BASE_URL/")
+            execute(buildRequest("$GALL_BASE_URL/dccon/lists", headers, body)).use { if (it.isSuccessful) parse(it.body.string()) else null }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** 디시콘 그림(gif·png, 움직이는 콘은 첫 장면용). 디시 주소를 Referer로 붙여야 받아진다. 너무 크거나 못 받으면 null. */
     suspend fun dcconImage(path: String): ByteArray? = withContext(Dispatchers.IO) {
         try {
@@ -1214,7 +1379,17 @@ class Cleaner private constructor(
     override suspend fun deleteMonitoredPostComment(
         post: MonitoredWrittenPost,
         commentId: String
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean {
+        awaitLogin()
+        val seen = loginGeneration
+        val account = userId
+        if (deleteMonitoredOnce(post, commentId)) return true
+        // 풀림은 갤로그 목록으로 알아채는데, 갤로그가 막힌 동안에는 그 요청이 안 나간다.
+        if (!GallogWork.isBlocked || checkLoginSession() != true || loginGeneration == seen || userId != account) return false
+        return deleteMonitoredOnce(post, commentId)
+    }
+
+    private suspend fun deleteMonitoredOnce(post: MonitoredWrittenPost, commentId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val ciToken = ciToken().orEmpty()
             if (ciToken.isBlank()) return@withContext false
@@ -1364,7 +1539,14 @@ class Cleaner private constructor(
         }
     }
 
-    suspend fun getGallList(postType: String): GallListResult =
+    suspend fun getGallList(postType: String): GallListResult {
+        val account = userId
+        val result = withRelogin({ it is GallListResult.SessionExpired }, GallListResult.Blocked) { readGallList(postType) }
+        if (result is GallListResult.SessionExpired && userId == account) clearAuthenticationState()
+        return result
+    }
+
+    private suspend fun readGallList(postType: String): GallListResult =
         withContext(Dispatchers.IO) {
             try {
                 val request =
@@ -1376,10 +1558,7 @@ class Cleaner private constructor(
                 }
                 val doc = Jsoup.parse(html)
 
-                if (gallogLoggedOut(doc)) {
-                    clearAuthenticationState()
-                    return@withContext GallListResult.SessionExpired
-                }
+                if (gallogLoggedOut(doc)) return@withContext GallListResult.SessionExpired
                 if (gallogListPage(doc, html) != GallogListPage.LIST) return@withContext GallListResult.Blocked
 
                 val gallListElements =
@@ -1465,7 +1644,25 @@ class Cleaner private constructor(
     /**
      * 방명록 작성. HTTP 200이어도 디시가 본문으로 실패를 알려서 본문으로 판정한다([judgeGuestbookWriteResponse]).
      */
-    suspend fun writeGuestbook(targetUserId: String, content: String, secret: Boolean = false): GuestbookSendResult =
+    suspend fun writeGuestbook(targetUserId: String, content: String, secret: Boolean = false): GuestbookSendResult {
+        val seen = loginGeneration
+        val account = userId
+        val result = postGuestbook(targetUserId, content, secret)
+        // 디시가 거절한 것만 다시 보낸다(보냈는지 모르는 사람에게 두 번 가지 않게). 로그인이 풀린 답의 글자를 몰라 로그인 상자로 확인한다.
+        if (result !is GuestbookSendResult.Failed || result.recipientRefused || credential == null) return result
+        // 방금 살아 있던 로그인은 거절당할 때마다 다시 묻지 않는다. 로그인 서버가 안 되면(null) GuestbookExecutionRunner가 한 번에 기다린다.
+        if (loginSeenAt?.let { within(it, LOGIN_SEEN_MILLIS) } == true) return result
+        val alive = checkLoginSession()
+        if (alive == true && loginGeneration == seen) loginSeenAt = reloginClock()
+        return when {
+            userId != account -> result
+            alive == false -> GuestbookSendResult.Failed(GuestbookExecutionRunner.LOGIN_LOST_REASON)
+            alive == true && loginGeneration != seen -> postGuestbook(targetUserId, content, secret)
+            else -> result
+        }
+    }
+
+    private suspend fun postGuestbook(targetUserId: String, content: String, secret: Boolean): GuestbookSendResult =
         withContext(Dispatchers.IO) {
             try {
                 val phpSessId = cookieManager.cookieStore.cookies
@@ -1510,6 +1707,54 @@ class Cleaner private constructor(
                 GuestbookSendResult.Unknown()
             }
         }
+
+    /** 디엠: 방명록 한 쪽. 못 읽었으면 null, 갤로그가 막혔으면 [GallogBlockedException]. */
+    override suspend fun readDmPage(owner: String, page: Int): DmPage? {
+        awaitLogin()
+        val seen = loginGeneration
+        val account = userId
+        val read = fetchDmPage(owner, page)
+        // 내 방명록인데 내가 아니라고 나오면 로그인이 풀렸을 수 있다. 화면에서 이름만 못 읽은 것일 수도 있어 로그인 상자로 확인한 뒤에만 다시 로그인한다.
+        if (read == null || !owner.equals(account, ignoreCase = true) || owner.equals(read.viewer, ignoreCase = true)) return read
+        val alive = checkLoginSession()
+        return when {
+            userId != account -> read
+            alive == null -> null
+            alive && loginGeneration != seen -> fetchDmPage(owner, page)
+            else -> read
+        }
+    }
+
+    private suspend fun fetchDmPage(owner: String, page: Int): DmPage? = withContext(Dispatchers.IO) {
+        val url = "$guestbookBaseUrl/$owner/guestbook" + if (page == 1) "" else "?p=$page"
+        try {
+            execute(buildRequest(url, mapOf("Referer" to "$guestbookBaseUrl/$owner"))).use { if (it.isSuccessful) parseDmPage(it.body.string(), page) else null }
+        } catch (e: GallogBlockedException) {
+            throw e
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /** 디엠: 비밀글로 쓴다. 갤로그가 막힌 동안에는 보내지 않는다. */
+    override suspend fun writeDmMemo(owner: String, memo: String): GuestbookSendResult {
+        GallogWork.blockedLeftMillis()?.let { throw GallogBlockedException(it) }
+        return writeGuestbook(owner, memo, secret = true).also { result ->
+            if (result is GuestbookSendResult.Unknown) GallogWork.blockedLeftMillis()?.let { throw GallogBlockedException(it) }
+        }
+    }
+
+    /** 앱 화면 없이 디엠을 확인할 때 쓸 로그인 쿠키. 안전 저장소에만 둔다. */
+    fun exportSession(): String = cookieManager.cookieStore.cookies.filter { it.domain.orEmpty().endsWith("dcinside.com") }
+        .joinToString("\n") { listOf(it.name, it.value, it.domain, it.path ?: "/").joinToString("\t") }
+
+    fun restoreSession(userId: String, session: String) {
+        clearAuthenticationState()
+        session.lines().map { it.split('\t') }.filter { it.size == 4 }.forEach { (name, value, domain, path) ->
+            cookieManager.cookieStore.add(URI(BASE_URL), HttpCookie(name, value).apply { this.domain = domain; this.path = path; version = 0 })
+        }
+        this.userId = userId
+    }
 
     override suspend fun recordCleanerRunGuestbookLog(
         deletedPosts: Int,
@@ -1607,6 +1852,8 @@ class Cleaner private constructor(
             if (page > 1 && "data-headnum" !in html) return null
 
             val doc = Jsoup.parse(html)
+            // 로그인이 풀리면 비공개 갤로그의 기록이 안 보여 "기록 없음"으로 읽힌다.
+            if (gallogLoggedOut(doc)) return null
             // 1쪽이 방명록 화면이 아니면(점검 안내 등) 조회 실패다. 글이 없는 방명록에는 #gb_comments가 없다.
             if (page == 1 && doc.selectFirst("#gb_comments, .gallog_empty, .cmt_write_box") == null) return null
             // 다음 쪽 링크가 없으면 마지막 쪽이다(한 쪽뿐이면 쪽 칸이 <em>1</em>뿐). 없는 쪽을 5쪽까지 읽지 않는다.
@@ -1634,12 +1881,27 @@ class Cleaner private constructor(
     }
 
     private suspend fun deleteGuestbook(targetUserId: String, headnum: String): Boolean =
+        requestGuestbookDelete(targetUserId, headnum)?.let { (code, _) -> code in 200..299 } == true
+
+    /** 디엠: 방명록 글 하나를 지운다. 디시가 거절하면 false, 답을 못 받았으면 null. */
+    override suspend fun deleteDmPost(owner: String, headnum: String): Boolean? {
+        GallogWork.blockedLeftMillis()?.let { throw GallogBlockedException(it) }
+        val (code, text) = requestGuestbookDelete(owner, headnum) ?: return null
+        return when (judgeGuestbookWriteResponse(code, text)) {
+            GuestbookSendResult.Sent -> true
+            is GuestbookSendResult.Failed -> false
+            is GuestbookSendResult.Unknown -> null
+        }
+    }
+
+    /** 답의 상태 번호와 본문. 못 보냈으면 null. */
+    private suspend fun requestGuestbookDelete(targetUserId: String, headnum: String): Pair<Int, String>? =
         withContext(Dispatchers.IO) {
             val phpSessId = cookieManager.cookieStore.cookies
                 .find { it.name == "PHPSESSID" }
                 ?.value.orEmpty()
             val ciT = ciToken().orEmpty()
-            if (ciT.isBlank() || headnum.isBlank()) return@withContext false
+            if (ciT.isBlank() || headnum.isBlank()) return@withContext null
 
             val formBody = FormBody.Builder()
                 .add("ci_t", ciT)
@@ -1659,12 +1921,13 @@ class Cleaner private constructor(
                 headers = headers,
                 body = formBody
             )
-            runCatching {
-                execute(request).use { response ->
-                    val responseText = response.body.string()
-                    response.isSuccessful
-                }
-            }.getOrDefault(false)
+            try {
+                execute(request).use { response -> response.code to response.body.string() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
     }
 
     private fun memoTextWithLineBreaks(element: Element): String {

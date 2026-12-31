@@ -52,8 +52,65 @@ class ListReadRetryTest {
         Run { req, _ -> if (req.url.queryParameter("p") == "2") FakeDc.Reply(503, "") else null }.use { run ->
             run.run(newest = false)
             assertFalse(run.controller.isCompleted.value)
-            assertTrue("2페이지를 불러오지 못했어요" in run.controller.stopReason.value.orEmpty(), "${run.controller.stopReason.value}")
+            assertTrue("2페이지를 불러오지 못했어요.$CHECK_CONNECTION_HINT" in run.controller.stopReason.value.orEmpty(), "${run.controller.stopReason.value}")
             assertEquals(1 + LIST_READ_RETRIES, run.listRequests(2))
+        }
+    }
+
+    /** 갤러리 하나의 목록만 서버 오류로 안 읽히면 그 갤러리만 건너뛴다. */
+    @Test fun aGalleryWhoseListKeepsFailingIsSkipped() = runBlocking {
+        for (newest in listOf(false, true)) {
+            Run { req, _ -> if (req.url.queryParameter("cno") == "22") FakeDc.Reply(503, "") else null }.use { run ->
+                run.run(newest, galleries = listOf("22", "13"))
+                assertTrue(run.controller.isCompleted.value, "newest=$newest ${run.controller.stopReason.value}")
+                assertTrue(run.gallog.live("posting").all { it.cno == "22" })
+                assertEquals(45, run.gallog.live("posting").size)
+                assertEquals(1, run.controller.runResult.value?.unreadGalleries)
+            }
+        }
+    }
+
+    /** 오래 끊겼다 이어져도 멀쩡한 갤러리를 "못 읽음"으로 건너뛰고 완료로 끝내지 않는다. */
+    @Test fun aLongOutageStopsInsteadOfSkippingAHealthyGallery() = runBlocking {
+        for (newest in listOf(false, true)) {
+            var failed = 0
+            Run { req, _ -> if ((req.url.queryParameter("cno") == "22" || failed in 1..12) && failed < 13) { failed++; FakeDc.Reply(503, "") } else null }.use { run ->
+                run.run(newest, galleries = listOf("22", "13"))
+                assertFalse(run.controller.isCompleted.value, "newest=$newest")
+                assertEquals(52, run.gallog.live("posting").size)
+            }
+        }
+    }
+
+    /** 마지막 시도 바로 뒤에 연결이 이어지면 건너뛰지 않고 그 갤러리를 지운다. */
+    @Test fun aGalleryIsReadOnceMoreBeforeItIsSkipped() = runBlocking {
+        for (newest in listOf(false, true)) {
+            var failed = 0
+            Run { req, _ -> if (req.url.queryParameter("cno") == "22" && failed < 1 + LIST_READ_RETRIES) { failed++; FakeDc.Reply(503, "") } else null }.use { run ->
+                run.run(newest, galleries = listOf("22", "13"))
+                assertTrue(run.controller.isCompleted.value, "newest=$newest ${run.controller.stopReason.value}")
+                assertEquals(0, run.gallog.live("posting").size, "newest=$newest")
+                assertEquals(0, run.controller.runResult.value?.unreadGalleries)
+            }
+        }
+    }
+
+    /** 글이 남았는데 어느 쪽이든 한 번 빈 목록이 와도 끝난 것으로 보지 않는다. */
+    @Test fun aMomentarilyEmptyListIsNotTheEnd() = runBlocking {
+        for (newest in listOf(false, true)) for (recent in listOf(false, true)) for (nth in 2..4) {
+            var lists = 0
+            var emptied = false
+            Run { req, reply -> if (req.url.queryParameter("cno") == "22" && ++lists == nth) {
+                emptied = true
+                FakeDc.Reply(reply.code, reply.body.replace(Regex("<li[^>]*data-no.*?</li>", RegexOption.DOT_MATCHES_ALL), ""))
+            } else null }.use { run ->
+                assertTrue(run.controller.startDeletion(listOf("22"), "posting", mapOf("22" to "프로그래밍"), recordGuestbookLog = false,
+                    deleteNewestFirst = newest, minPostAgeDaysToDelete = if (recent) 30 else -1, dateRecentOnly = recent))
+                withTimeout(20_000) { delay(30); while (run.controller.isDeleting.value) delay(5) }
+                val label = "newest=$newest recent=$recent nth=$nth ${run.controller.stopReason.value}"
+                assertTrue(emptied && run.controller.isCompleted.value, label)
+                assertEquals(7, run.gallog.live("posting").size, label)
+            }
         }
     }
 

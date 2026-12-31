@@ -79,8 +79,8 @@ object GallogWork {
      * 차단기는 GET에만 둔다: POST(삭제·방명록)는 막힌 동안에도 거절하지 않고, 빈 응답도 막힘으로 세지 않는다(예전 그대로 — 삭제는 빈 응답을
      * 그 글만 "제외"로 다룬다, 사용자 2026-12-11 범위 결정).
      * 간격: 모든 요청은 앞 요청 시작 뒤 [startGapMillis](막힐 때마다 두 배, [GallogSlow]), POST는 앞 응답 뒤 [gapMillis]도
-     * (삭제 POST는 자체 1초 간격이라 더 기다리지 않는다). [unspaced](방명록 쓰기)는 2.12.0까지처럼 간격 없이 앞 응답 뒤 바로 나간다
-     * (사용자 2026-12-22). 막히면 앞 시작 뒤 1초부터 두 배씩 늦춘다.
+     * (삭제 POST는 자체 1초 간격이라 더 기다리지 않는다). [unspaced](방명록 쓰기)는 여기서 간격을 두지 않고 앞 응답도 기다리지 않는다
+     * (간격은 GuestbookExecutionRunner가 정함, 사용자 2026-12-24). 막히면 한 줄로 서서 앞 시작 뒤 1초부터 두 배씩 늦춘다.
      */
     internal suspend fun <T> send(
         get: Boolean, blank: (T) -> Boolean?, close: (T) -> Unit = {},
@@ -92,7 +92,8 @@ object GallogWork {
         // 줄을 서는 사이 막힐 수 있어 규칙은 차례가 왔을 때 고른다.
         // 방명록 쓰기([unspaced]) 말고 모든 갤로그 요청은 앞 요청 시작 뒤 1.3초(막힐 때마다 두 배)를 지키고, 쓰기(POST)는 거기에 앞 응답 뒤 0.9초도 지킨다(2.12.1과 같음).
         gate.pass(startGap = { if (unspaced) slow.guestbookGap(clock(), guestbookGapMillis) else currentGapMillis },
-            doneGap = { if (get || unspaced) 0L else gapMillis }) {
+            doneGap = { if (get || unspaced) 0L else gapMillis },
+            overlap = { unspaced && !slowed }) {
             if (!get) return@pass block()
             blockedLeftMillis()?.let { throw GallogBlockedException(it) }
             val result = block()
@@ -191,7 +192,7 @@ object GallogWork {
 }
 
 /** 갤로그가 막혀 요청을 보내지 않았다(또는 방금 막혔다). [leftMillis]는 남은 막힘. 연결 오류처럼 다뤄지게 IOException이다. */
-class GallogBlockedException(val leftMillis: Long) : IOException("갤로그 막힘")
+class GallogBlockedException(val leftMillis: Long) : IOException("갤로그 막힘"), GallogBlocked
 
 /** 남은 막힘 [leftMillis]를 분으로(올림, 최소 1). */
 fun blockedMinutes(leftMillis: Long): Int = ((leftMillis + 59_999) / 60_000).toInt().coerceAtLeast(1)
@@ -206,16 +207,30 @@ internal class RequestGate(
 ) {
     private val mutex = Mutex()
     private var lastStart: Long? = null
-    private var lastDone: Long? = null
+    @Volatile private var lastDone: Long? = null
+    /** 문을 쥐지 않고 답을 기다리는 요청 수. */
+    private val overlapping = MutableStateFlow(0)
+
+    suspend fun awaitTurn() = mutex.withLock {}
 
     suspend fun <T> pass(block: suspend () -> T): T = pass(startGap = { 0L }, doneGap = gapMillis, block = block)
 
-    /** 앞 요청 시작 뒤 [startGap]와 앞 요청 끝 뒤 [doneGap]이 둘 다 지나야 [block]을 시작한다. */
-    suspend fun <T> pass(startGap: () -> Long, doneGap: () -> Long, block: suspend () -> T): T = mutex.withLock {
+    /** 앞 요청 시작 뒤 [startGap]와 앞 요청 끝 뒤 [doneGap]이 둘 다 지나야 [block]을 시작한다. [overlap]이면 차례만 지나고 문을 쥐지 않은 채 보낸다(겹치지 않는 요청은 그 답까지 기다린다). */
+    suspend fun <T> pass(startGap: () -> Long, doneGap: () -> Long, overlap: () -> Boolean = { false }, block: suspend () -> T): T {
+        mutex.withLock {
+            if (!overlap()) return spaced(startGap, doneGap, block)
+            lastStart = now()
+            overlapping.update { it + 1 }
+        }
+        return try { block() } finally { lastDone = now(); overlapping.update { it - 1 } }
+    }
+
+    private suspend fun <T> spaced(startGap: () -> Long, doneGap: () -> Long, block: suspend () -> T): T {
+        overlapping.first { it == 0 }
         val ready = maxOf(lastStart?.plus(startGap()) ?: 0L, lastDone?.plus(doneGap()) ?: 0L)
         (ready - now()).takeIf { it > 0 }?.let { delay(it) }
         lastStart = now()
-        try {
+        return try {
             block()
         } finally {
             lastDone = now()

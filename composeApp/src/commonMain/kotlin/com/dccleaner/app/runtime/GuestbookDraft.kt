@@ -44,10 +44,10 @@ object GuestbookDrafts {
         }.toString())
     }
 
-    /** 끝까지 보냈으면 저장된 명단만 비운다([clearsUsersAfterSend]). 앱 화면이 없을 때(안드로이드 서비스만 살아 있을 때)도 맞게. */
+    /** 끝까지 보냈으면 저장된 명단에 실패한 사람만 남긴다([usersAfterSend]). 앱 화면이 없을 때(안드로이드 서비스만 살아 있을 때)도 맞게. */
     fun afterSend(userId: String, progress: GuestbookExecutionProgress) {
-        if (userId.isBlank() || !clearsUsersAfterSend(progress)) return
-        load(userId)?.let { save(userId, it.copy(users = "")) }
+        val users = usersAfterSend(progress) ?: return
+        if (userId.isNotBlank()) load(userId)?.let { save(userId, it.copy(users = users)) }
     }
 
     /** 로그아웃 때 모든 계정의 초안을 지운다. */
@@ -55,11 +55,11 @@ object GuestbookDrafts {
 }
 
 /**
- * 다 보낸 뒤 명단을 비울지. 끝까지 보냈을 때만(그만 보내기·연달아 실패로 멈췄으면 남겨 이어서 보내게).
+ * 다 보낸 뒤 받는 사람 칸에 둘 명단: 다시 보낼 만한 실패한 사람만(탈퇴·막아 둔 사람 뺌, 사용자 2026-12-24). 끝까지 못 갔으면 그대로 두라는 null(이어서 보내게).
  * 메시지는 남긴다: 다음에 다른 사람에게 같은 인사를 보내는 일이 많고, 명단은 보낸 기록이 이미 있어 다시 보내도 건너뛴다.
  */
-fun clearsUsersAfterSend(progress: GuestbookExecutionProgress): Boolean =
-    progress.total > 0 && progress.done >= progress.total && progress.autoStopReason == null
+fun usersAfterSend(progress: GuestbookExecutionProgress): String? =
+    if (progress.total > 0 && progress.done >= progress.total && progress.autoStopReason == null) progress.failedIds.joinToString("\n") else null
 
 /**
  * 로그인했을 때 방명록 칸에 둘 것. 같은 계정으로 이미 불러왔거나 앱을 켠 뒤 처음인데 화면에 써 둔 게 있으면(화면만 다시 그려진 경우) 그대로,

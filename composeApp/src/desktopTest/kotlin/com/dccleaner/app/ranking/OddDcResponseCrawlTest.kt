@@ -1,6 +1,7 @@
 package com.dccleaner.app.ranking
 
 import com.dccleaner.app.network.CommentListPace
+import com.dccleaner.app.network.DC_WALL_MESSAGE
 import com.dccleaner.app.network.FakeDc
 import com.dccleaner.app.userposts.UserPostSearchCrawler
 import com.dccleaner.app.userposts.UserPostSearchException
@@ -274,6 +275,51 @@ class OddDcResponseCrawlTest {
             val search = com.dccleaner.app.userposts.UserPostSearchCrawler(blockedDc.client)
             assertFailsWith<com.dccleaner.app.userposts.UserPostSearchException> { withTimeout(5_000) { search.resolveGallery("nogallery") } }
         } finally { FakeDc.close(dc); FakeDc.close(blockedDc) }
+    }
+
+    /** 디시 방어망(Cloudflare)의 403: 순위는 댓글을 빼고 끝내지 않고 멈추며, 주소·인터넷 탓으로 알리지 않는다. 한 번 튄 것은 넘어간다. */
+    @Test fun cloudflareWallStopsInsteadOfDroppingComments(): Unit = runBlocking {
+        val wall = FakeDc.Reply(403, """<title>Just a moment...</title><script>window._cf_chl_opt = {};</script>""")
+        val gallery = RankingGallery("g", GalleryKind.MAJOR, "테스트")
+        val base = rankingDc()
+        suspend fun comments(walls: Int, reply: FakeDc.Reply): Pair<Int, Int> {
+            val left = java.util.concurrent.atomic.AtomicInteger(walls)
+            val dc = FakeDc { if (it.url.encodedPath == "/board/comment/" && left.getAndDecrement() > 0) reply else base.route(it) }
+            val targets = CommentTargets().apply { add(1250, 1); close(1) }
+            var got = 0
+            try { withTimeout(20_000) { GalleryRankingCrawler(dc.client).collectComments(gallery, targets, { _, _ -> got++ }, {}) } } finally { FakeDc.close(dc) }
+            return got to dc.requests.size
+        }
+        val walled = FakeDc { wall }
+        try {
+            assertEquals(DC_WALL_MESSAGE, assertFailsWith<GalleryRankingException> { comments(99, wall) }.message)
+            assertEquals(1 to 2, comments(1, wall))
+            assertEquals(0 to 3, comments(99, FakeDc.Reply(403, """<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>""")), "디시가 스스로 준 403은 예전처럼 그 쪽만 뺀다")
+            val crawler = GalleryRankingCrawler(walled.client)
+            val today = kstToday()
+            val wrong = assertFailsWith<GalleryRankingException> { crawler.resolve("gg") }
+            assertEquals(DC_WALL_MESSAGE to false, wrong.message to wrong.badInput)
+            assertEquals(DC_WALL_MESSAGE, assertFailsWith<GalleryRankingException> { crawler.defaultNick(gallery) }.message)
+            assertEquals(DC_WALL_MESSAGE, assertFailsWith<GalleryRankingException> {
+                withTimeout(20_000) { crawler.collectPosts(gallery, today..today, CommentTargets(), {}, {}) }
+            }.message)
+            val search = assertFailsWith<UserPostSearchException> { UserPostSearchCrawler(walled.client).searchPage(gallery, "닉", "", 1) }
+            assertEquals(DC_WALL_MESSAGE to true, search.message to search.blocked)
+            assertEquals(DC_WALL_MESSAGE, assertFailsWith<UserPostSearchException> { UserPostSearchCrawler(walled.client).gallogNickname("me1") }.message)
+            // 한 번 튄 것은 다시 받아 이어 간다. 앞선 서버 오류 두 번은 방어망 횟수에 섞지 않는다.
+            var asked = 0
+            val blip = FakeDc { asked++; if (asked == 1) wall else FakeDc.ok(listPage("테스트", listOf(Row(1, "a", "u", "", kstNow())))) }
+            assertEquals(1, UserPostSearchCrawler(blip.client).searchPage(gallery, "닉", "", 1).posts.size)
+            FakeDc.close(blip)
+            // 서버 오류 뒤 한 번 막힌 것은 막힘이 아니다('처음 글까지'가 쉬었다 이어 간다).
+            var turn = 0
+            val late = FakeDc { if (++turn < 3) FakeDc.Reply(503, "") else wall }
+            assertEquals(false, assertFailsWith<UserPostSearchException> { UserPostSearchCrawler(late.client).searchPage(gallery, "닉", "", 1) }.blocked)
+            FakeDc.close(late)
+            var tries = 0
+            val mixed = rankingDc { page -> if (page != 2) null else when (++tries) { 1, 2 -> FakeDc.Reply(503, ""); 3 -> wall; else -> null } }
+            assertEquals(250, collect(mixed))
+        } finally { FakeDc.close(walled); FakeDc.close(base) }
     }
 
     /** 글 목록과 댓글이 함께 막혔다 풀려도 글·댓글 수는 막히지 않았을 때와 같다. */

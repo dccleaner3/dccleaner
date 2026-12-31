@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import com.dccleaner.app.network.CommentListPace
 import com.dccleaner.app.runtime.DeleteWait
 import com.dccleaner.app.runtime.deleteWait
+import com.dccleaner.app.runtime.reloggingIn
 import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.ui.ranking.blockedMinutes
 import com.dccleaner.app.ui.theme.tabularNums
@@ -63,6 +64,7 @@ private fun deleteBlockedNote(): String? {
     return when (wait) {
         DeleteWait.GALLOG -> gallog?.let { "디시가 갤로그를 잠시 막았어요\n약 ${it}분 뒤 이어서 지워요" }
         DeleteWait.POST -> post?.let { "디시가 막았어요 · ${it}분째\n풀리면 이어서 지워요" }
+        DeleteWait.OFFLINE -> "디시 연결을 기다리고 있어요\n연결되면 이어서 지워요"
         DeleteWait.NONE -> null
     }
 }
@@ -148,11 +150,18 @@ fun DeleteProgressCard(
     val closeX = if (isCompleted && !proxyMode) onComplete else onClose
     // 일반 삭제는 로그 맨 아래 줄이 없어서, 그 줄에서만 보이던 2Captcha 재시도·방명록 기록을 상태 줄에 올린다.
     val liveNote = if (!proxyMode && isDeleting && !waitingCaptcha) deleteLog.deleteLiveNote() else null
+    val relogin by reloggingIn.collectAsState()
     val blockedNote = blockedWait.takeIf { isDeleting && !proxyMode }
     // 상태 줄 하나: 모든 경우 같은 자리·모양(점 + 글자)이고 색과 문구만 바뀐다. 할 말이 없으면 줄을 두지 않는다.
+    val notices = listOfNotNull(
+        runResult?.unreadGalleries?.takeIf { it > 0 }?.let(::unreadGalleriesLine),
+        runResult?.uncheckedKept?.takeIf { it > 0 }?.let(::uncheckedKeptLine)
+    )
+    val extraNotices = if (isCompleted && (resultCounts?.failed ?: 0) > 0) notices else emptyList()
     val status: Pair<Color, AnnotatedString>? = when {
         statusOverride != null -> statusOverride.first to AnnotatedString(statusOverride.second)
         waitingCaptcha -> uiColors.warning to AnnotatedString("캡챠를 풀면 이어서 지워요")
+        relogin && isDeleting && !proxyMode -> uiColors.warning to AnnotatedString("로그인이 풀려 다시 로그인하는 중".keepWords())
         blockedNote != null -> uiColors.warning to AnnotatedString(blockedNote.keepWords())
         isDeleting && proxyMode -> uiColors.success to AnnotatedString("초고속으로 지우는 중")
         liveNote != null -> (if (liveNote.warning) uiColors.warning else uiColors.success) to AnnotatedString(liveNote.text)
@@ -187,9 +196,9 @@ fun DeleteProgressCard(
             }
         }
         resultCounts == null -> null
-        // 목록을 읽지 못해 건너뛴 갤러리가 있으면 "모두 처리했어요" 대신 주황 글로 알리고, 못 지움이 있으면 그 아래 줄에 붙인다.
-        resultCounts.failed <= 0 && (runResult?.unreadGalleries ?: 0) > 0 ->
-            uiColors.warning to buildAnnotatedString { withStyle(SpanStyle(color = uiColors.warningText)) { append(unreadGalleriesLine(runResult!!.unreadGalleries)) } }
+        // 조건을 확인할 수 없어 남긴 글이나 목록을 읽지 못해 건너뛴 갤러리가 있으면 "모두 처리했어요" 대신 주황 글로 알리고, 못 지움이 있으면 그 아래 줄에 붙인다.
+        resultCounts.failed <= 0 && notices.isNotEmpty() ->
+            uiColors.warning to buildAnnotatedString { withStyle(SpanStyle(color = uiColors.warningText)) { append(notices.joinToString("\n")) } }
         resultCounts.failed > 0 -> uiColors.danger to buildAnnotatedString {
             append("못 지움 ${formatCompactNumber(resultCounts.failed)}개".keepWords())
             // 이유는 다음 줄에 숫자만 둔다("네트워크 12 · 디시 거절 7"). 한 줄에 이으면 줄 끝 "·"·외톨이 "7개"가 생겼다.
@@ -197,10 +206,6 @@ fun DeleteProgressCard(
                 append("\n")
                 append(listOf("네트워크" to f.network, "디시 거절" to f.refused, "캡챠" to f.captcha)
                     .filter { it.second > 0 }.joinToString(" ·\u00A0") { "${it.first} ${formatCompactNumber(it.second)}".keepWords() })
-            }
-            runResult?.unreadGalleries?.takeIf { it > 0 }?.let {
-                append("\n")
-                withStyle(SpanStyle(color = uiColors.warningText)) { append(unreadGalleriesLine(it)) }
             }
         }
         else -> uiColors.success to AnnotatedString("모두 처리했어요")
@@ -232,11 +237,11 @@ fun DeleteProgressCard(
                             Row(
                                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = if (isDeleting) 10.dp else 20.dp, bottom = if (isDeleting) 8.dp else 12.dp),
                                 // 한 줄뿐인 "모두 처리했어요"는 체크 표시와 가운데를 맞춘다.
-                                verticalAlignment = if (isDeleting || text.contains('\n')) Alignment.Top else Alignment.CenterVertically
+                                verticalAlignment = if (isDeleting || text.contains('\n') || extraNotices.isNotEmpty()) Alignment.Top else Alignment.CenterVertically
                             ) {
                                 // 점은 첫 줄 가운데에 맞춘다(문구가 두 줄이 될 수 있다).
                                 // 끝난 화면의 안내가 한 줄뿐이면 점이 목록 머리표처럼 보여 뺀다(여러 줄이면 둔다).
-                                val showDot = isDeleting || text.contains('\n')
+                                val showDot = isDeleting || text.contains('\n') || extraNotices.isNotEmpty()
                                 // 다 지운 결과는 이 화면에서 가장 먼저 읽을 말이라 체크 표시와 함께 크게 둔다.
                                 val allDone = !showDot && dot == uiColors.success
                                 if (allDone) {
@@ -258,6 +263,14 @@ fun DeleteProgressCard(
                                     color = if (dot == uiColors.danger && !proxyMode) uiColors.danger else if (stopNote != null || liveNote?.warning == true || blockedNote != null && !waitingCaptcha) uiColors.warningText
                                         // 점을 뺀 "모두 처리했어요"는 초록 점 대신 글자를 초록으로.
                                         else if (allDone) uiColors.success else Color.Unspecified)
+                            }
+                            // 못 지움과 다른 일이라 점을 따로 둔다.
+                            extraNotices.forEach {
+                                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp)) {
+                                    Box(Modifier.padding(top = 7.dp).size(8.dp).background(uiColors.warning, CircleShape))
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(it, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = uiColors.warningText)
+                                }
                             }
                         }
                     }
@@ -599,4 +612,6 @@ private fun formatCompactNumber(value: Int): String =
     value.toString().reversed().chunked(3).joinToString(",").reversed()
 
 /** 끝 화면 맨 위 줄의 건너뛴 갤러리 안내(알림·로그는 [com.dccleaner.app.model.unreadGalleriesNote]). */
-private fun unreadGalleriesLine(count: Int): String = "갤러리 ${count}개는 목록을 못 읽어 건너뛰었어요".keepWords()
+private fun unreadGalleriesLine(count: Int): String = "갤러리 ${count}개는 못 읽어 건너뛰었어요".keepWords()
+
+private fun uncheckedKeptLine(count: Int): String = "확인 못 한 글 ${formatCompactNumber(count)}개는 남겼어요".keepWords()

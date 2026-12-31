@@ -208,6 +208,35 @@ class CaptchaResumeFlowVerifyTest {
         }
     }
 
+    /** 캡챠를 기다리는 중 로그인이 풀려 안 돌아오면 캡챠를 풀어도 못 이어 간다: 그 말로 멈춘다. 잠깐 풀린 것은 계속 기다린다. */
+    @Test fun aLostLoginWhileWaitingForTheCaptchaStopsAndSaysSo() = runBlocking {
+        val loggedOut = DeleteResult.Error("""{"result":"fail","msg":"로그인 후 이용해 주세요."}""")
+        ScreenInView.foreground = false
+        val gone = Dc(nos(3), comment = false, captchaPost = "02", script = listOf(captcha) + List(9) { loggedOut })
+        val c = controllerFor(gone)
+        try {
+            assertTrue(c.start(comment = false, newest = true))
+            awaitCaptcha(c)
+            repeat(2) { returnToApp(gone); assertTrue(c.showCaptchaDialog.value) }
+            returnToApp(gone)
+            awaitFinished(c)
+            assertFalse(c.showCaptchaDialog.value)
+            assertFalse(c.isCompleted.value)
+            assertEquals(LOGIN_LOST_STOP_MESSAGE, c.stopReason.value)
+            assertEquals(listOf("03"), gone.successes.toList())
+        } finally { c.close() }
+        val back = Dc(nos(3), comment = false, captchaPost = "02", script = listOf(captcha, loggedOut, loggedOut, captcha, loggedOut, loggedOut))
+        val c2 = controllerFor(back)
+        try {
+            assertTrue(c2.start(comment = false, newest = true))
+            awaitCaptcha(c2)
+            repeat(6) { returnToApp(back) }
+            awaitFinished(c2)
+            assertTrue(c2.isCompleted.value)
+            assertEquals(nos(3), back.successes.sorted())
+        } finally { c2.close() }
+    }
+
     /** 캡챠마다 다른 회차 값을 낸다(화면이 "닫아 둔 캡챠"를 그 캡챠 하나에만 묶는다. 풀린 순간을 못 봐도 다음 캡챠는 다시 뜬다). */
     @Test fun eachCaptchaGetsItsOwnEpisode() = runBlocking {
         ScreenInView.foreground = false

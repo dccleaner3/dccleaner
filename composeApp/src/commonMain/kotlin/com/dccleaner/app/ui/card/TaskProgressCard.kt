@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.card
 
+import com.dccleaner.app.platform.FullScreenDialogWindow
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -42,9 +43,11 @@ fun TaskProgressDialog(
             dismissOnBackPress = onBack != null,
             dismissOnClickOutside = false,
             usePlatformDefaultWidth = false
-        ),
-        content = content
-    )
+        )
+    ) {
+        FullScreenDialogWindow()
+        content()
+    }
 }
 
 /** 진행 창 틀: 제목과 닫기, 스크롤되는 카드 하나, 아래 고정 단추. */

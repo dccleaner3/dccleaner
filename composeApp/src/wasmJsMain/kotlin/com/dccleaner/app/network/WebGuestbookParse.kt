@@ -1,6 +1,11 @@
 package com.dccleaner.app.network
 
+import com.dccleaner.app.dm.DmEntry
+import com.dccleaner.app.dm.DmPage
 import com.dccleaner.app.web.parseHtml
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.UtcOffset
+import kotlinx.datetime.toInstant
 import org.w3c.dom.Element
 import org.w3c.dom.asList
 
@@ -90,4 +95,32 @@ internal fun guestbookWriteForm(ciT: String, memo: String, secret: Boolean = fal
 internal fun extractUserListText(response: String): String {
     val source = parseHtml(response).querySelector("pre")?.textContent ?: response
     return source.lines().map { it.trim() }.filter { it.isNotBlank() }.joinToString("\n")
+}
+
+private val DM_DATE = Regex("""(\d{4})\.(\d{2})\.(\d{2}) (\d{2}:\d{2}:\d{2})""")
+
+/** 앱 parseDmPage와 같은 답. 방명록 화면이 아니면 null. */
+internal fun parseDmPage(html: String, page: Int): DmPage? {
+    val doc = parseHtml(html)
+    val items = doc.querySelectorAll("#gb_comments li[data-no]").asList().filterIsInstance<Element>()
+    if (doc.querySelector(".cmt_write_box") == null && items.isEmpty() && doc.querySelector(".gallog_empty, #gb_comments") == null) return null
+    fun idOf(href: String) = href.trim('/').substringBefore('/').substringBefore('?').lowercase()
+    fun numberOf(item: Element) = item.getAttribute("data-no")?.toLongOrNull()
+    val form = doc.querySelector("form#gb_form")
+    return DmPage(
+        entries = items.mapNotNull { li ->
+            val no = numberOf(li) ?: return@mapNotNull null
+            val writer = idOf(li.querySelector(".user_data_list a[href]")?.getAttribute("href").orEmpty())
+            if (writer.isEmpty()) return@mapNotNull null
+            val memo = li.querySelector(".txt.memo") ?: li.querySelector(".memo") ?: return@mapNotNull null
+            val at = DM_DATE.matchEntire(li.querySelector(".date")?.jsoupText().orEmpty())?.destructured?.let { (y, m, d, time) ->
+                runCatching { LocalDateTime.parse("$y-$m-${d}T$time").toInstant(UtcOffset(hours = 9)).toEpochMilliseconds() }.getOrNull()
+            } ?: 0L
+            DmEntry(no, writer, li.querySelector(".nickname")?.jsoupText().orEmpty(), memo.jsoupText(), at, li.getAttribute("data-headnum").orEmpty())
+        },
+        hasNext = doc.querySelectorAll(".bottom_paging_box a").asList().filterIsInstance<Element>().any { it.jsoupText() == "${page + 1}" || it.classList.contains("page_next") },
+        viewer = form?.querySelector("a.writer_info[href]")?.getAttribute("href")?.let(::idOf)?.ifEmpty { null },
+        writable = form != null,
+        numbers = items.mapNotNull(::numberOf)
+    )
 }

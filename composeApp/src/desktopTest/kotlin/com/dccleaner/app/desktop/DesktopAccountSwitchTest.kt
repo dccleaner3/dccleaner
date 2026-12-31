@@ -41,6 +41,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -169,6 +170,51 @@ class DesktopAccountSwitchTest {
             FakeDc.attach(CommentDccons.cleaner!!, dc.fake, "")
             block(Screen(scene), dc)
         } finally { scene.close(); FakeDc.close(dc.fake) }
+    }
+
+    /** 제목 줄 닉네임 → 계정 목록. */
+    private suspend fun Screen.openAccounts(nickname: String) {
+        until("닉네임을 못 누름") { runCatching { click(nickname) }.isSuccess }
+        until("계정 목록이 안 뜸") { "계정" in texts() && "다른 계정으로 로그인" in texts() }
+    }
+
+    @Test fun pickingASavedAccountFromTheHeaderSwitchesToIt() = withApp { screen, _ ->
+        screen.login("a"); screen.logout(); screen.login("b")
+        screen.openAccounts("닉네임b")
+        screen.click("a")
+        screen.until("a로 안 바뀜") { "닉네임a" in screen.texts() && "저장된 계정" !in screen.texts() && "계정" !in screen.texts() }
+        assertFalse("닉네임b" in screen.texts(), "앞 계정이 남음")
+        // 바꾼 뒤 그냥 로그아웃하면 저절로 로그인하지 않는다.
+        screen.logout(); screen.rest(500)
+        assertTrue("저장된 계정" in screen.texts(), "로그인 화면이 아님: ${screen.texts()}")
+    }
+
+    @Test fun otherAccountFromTheHeaderOpensEmptyLoginFields() = withApp { screen, _ ->
+        screen.login("a")
+        screen.openAccounts("닉네임a")
+        screen.click("다른 계정으로 로그인")
+        screen.until("로그인 칸이 안 열림") { screen.fields().size == 2 }
+        assertEquals(listOf("", ""), listOf(screen.typed(0), screen.typed(1)))
+        assertFalse("닉네임a" in screen.texts() && "저장된 계정" !in screen.texts(), "로그아웃되지 않음")
+    }
+
+    @Test fun switchingAsksFirstWhenADraftWouldBeLost() = withApp { screen, _ ->
+        screen.login("a"); screen.logout(); screen.login("b")
+        screen.click("더보기"); screen.until("방명록 줄 없음") { screen.texts().any { it == "방명록" } }
+        screen.click("방명록"); screen.until("방명록 칸 없음") { screen.fields().isNotEmpty() }
+        screen.type(0, "someone"); screen.rest(100)
+        screen.openAccounts("닉네임b")
+        screen.click("a")
+        screen.until("확인 창이 안 뜸") { "계정을 바꿀까요?" in screen.texts() }
+        screen.rest(800)
+        screen.click("취소"); screen.rest(300)
+        assertTrue("닉네임b" in screen.texts() && "계정을 바꿀까요?" !in screen.texts(), "취소했는데 바뀜")
+        screen.openAccounts("닉네임b")
+        screen.click("a")
+        screen.until("확인 창이 안 뜸") { "계정을 바꿀까요?" in screen.texts() }
+        screen.rest(800)
+        screen.click("바꾸기")
+        screen.until("a로 안 바뀜") { "닉네임a" in screen.texts() && "닉네임b" !in screen.texts() }
     }
 
     /** a의 마지막 목록이 오기 전에 로그아웃해도, 그 목록이 로그아웃된 화면과 b의 저장 선택에 들어가지 않는다. */

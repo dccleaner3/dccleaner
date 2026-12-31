@@ -6,6 +6,7 @@
     <exclude domain="sharedpref" path="twocaptcha_key_encrypted.xml" />
     <exclude domain="sharedpref" path="delete_task_secrets_encrypted.xml" />
     <exclude domain="sharedpref" path="proxy_cleaner_encrypted.xml" />
+    <exclude domain="sharedpref" path="dm_encrypted.xml" />
     <!-- 기기에만 두는 계정별 기록(PRIVACY.md). 로그·방명록 보낸 사람 기록은 noBackupFilesDir라 따로 적지 않는다. -->
     <exclude domain="file" path="kept_posts.tsv" />
     <exclude domain="file" path="gallery_kinds.tsv" />

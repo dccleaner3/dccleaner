@@ -1,5 +1,6 @@
 package com.dccleaner.app.userposts
 
+import com.dccleaner.app.network.CommentListPace
 import com.dccleaner.app.ranking.GalleryKind
 import com.dccleaner.app.ranking.RankingGallery
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +15,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import java.time.LocalDateTime
 import kotlinx.datetime.toKotlinLocalDateTime
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -23,6 +26,11 @@ import kotlin.test.assertTrue
 
 /** 2026-10 실제 디시 PC 검색 결과의 구조(행·페이지 칸·다음 검색 링크)를 본뜬 가짜 페이지로 확인한다. */
 class UserPostSearchTest {
+    // 요청 간격은 앱 전체가 나눠 쓰는 값이라, 다른 시험이 바꿔 둔 값에 기대지 않게 여기서 0으로 맞춘다.
+    private val usualPages = CommentListPace.boardPages
+    @BeforeTest fun noPageGap() { CommentListPace.boardPages = CommentListPace(gapMillis = 0, pauseMillis = 20, giveUpMillis = 1_000) }
+    @AfterTest fun restorePageGap() { CommentListPace.boardPages = usualPages }
+
     private val gallery = RankingGallery("g", GalleryKind.MAJOR, "테스트 갤러리")
 
     private fun row(no: Long, nick: String, uid: String = "", ip: String = "", type: String = "icon_txt",
@@ -100,12 +108,12 @@ class UserPostSearchTest {
         assertNull(UserPostInput.normalizeIp("118.235.1"))
         assertEquals("fila_12", UserPostInput.normalizeUid(" fila_12 "))
         // 휴대폰 키보드가 첫 글자를 대문자로 바꿔도 디시 식별코드(소문자)로 맞춘다.
-        assertEquals("cling2258", UserPostInput.normalizeUid("Cling2258"))
+        assertEquals("sample1234", UserPostInput.normalizeUid("Sample1234"))
         // PC·모바일 갤로그 주소를 붙여 넣어도 식별코드만 꺼낸다.
-        assertEquals("cling2258", UserPostInput.normalizeUid("https://gallog.dcinside.com/cling2258"))
-        assertEquals("cling2258", UserPostInput.normalizeUid("gallog.dcinside.com/Cling2258/posting?cno=2"))
-        assertEquals("cling2258", UserPostInput.normalizeUid(" https://m.dcinside.com/gallog/cling2258 "))
-        assertEquals("cling2258", UserPostInput.normalizeUid("http://m.dcinside.com/gallog/cling2258/home#top"))
+        assertEquals("sample1234", UserPostInput.normalizeUid("https://gallog.dcinside.com/sample1234"))
+        assertEquals("sample1234", UserPostInput.normalizeUid("gallog.dcinside.com/Sample1234/posting?cno=2"))
+        assertEquals("sample1234", UserPostInput.normalizeUid(" https://m.dcinside.com/gallog/sample1234 "))
+        assertEquals("sample1234", UserPostInput.normalizeUid("http://m.dcinside.com/gallog/sample1234/home#top"))
         assertNull(UserPostInput.normalizeUid("https://gall.dcinside.com/board/lists/?id=programming"))
         assertNull(UserPostInput.normalizeUid("https://gallog.dcinside.com/"))
         // 디시는 검색어의 '.'을 '%'로 바꿔 한 번 더 풀기 때문에, 모든 바이트를 '.XX'로 보낸다.
@@ -357,10 +365,10 @@ class UserPostSearchTest {
             val missing = "nobody" in chain.request().url.encodedPath
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                 .code(if (missing) 404 else 200).message(if (missing) "Not Found" else "OK")
-                .body((if (missing) "" else """<div class="gallog_top"><strong class="nick_name">아이똘</strong></div>""").toResponseBody()).build()
+                .body((if (missing) "" else """<div class="gallog_top"><strong class="nick_name">예시닉</strong></div>""").toResponseBody()).build()
         }.build()
         val crawler = UserPostSearchCrawler(client)
-        assertEquals("아이똘", crawler.gallogNickname("cling2258"))
+        assertEquals("예시닉", crawler.gallogNickname("sample1234"))
         val e = assertFailsWith<UserPostSearchException> { crawler.gallogNickname("nobody") }
         assertTrue("식별코드" in e.message.orEmpty())
     }
@@ -378,13 +386,13 @@ class UserPostSearchTest {
             val body = when {
                 home -> "<html>갤로그</html>"
                 nickRequests.incrementAndGet() == 1 -> ""
-                else -> """<div class="gallog_top"><strong class="nick_name">아이똘</strong></div>"""
+                else -> """<div class="gallog_top"><strong class="nick_name">예시닉</strong></div>"""
             }
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toResponseBody()).build()
         }.build()
         try {
-            assertEquals("아이똘", UserPostSearchCrawler(client).gallogNickname("cling2258"))
+            assertEquals("예시닉", UserPostSearchCrawler(client).gallogNickname("sample1234"))
             assertEquals(2, nickRequests.get())
             assertFalse(com.dccleaner.app.runtime.GallogWork.isBlocked)
         } finally {

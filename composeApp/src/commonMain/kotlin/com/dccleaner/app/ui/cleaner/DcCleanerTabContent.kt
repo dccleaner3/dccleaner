@@ -106,6 +106,8 @@ fun DcCleanerTabContent(
     commentFirst: Boolean = true,
     onCommentFirstChange: (Boolean) -> Unit = {},
     otherSelectedCount: Int = 0,
+    /** 설정 중이 아닌 종류에서 갤러리를 하나만 골랐으면 그 이름. */
+    otherOnlyGallery: String? = null,
     /** 시트 밖 요약 줄에 쓰는 종류별 적용 조건. */
     activeFilters: List<String> = emptyList(),
     otherActiveFilters: List<String> = emptyList(),
@@ -150,7 +152,8 @@ fun DcCleanerTabContent(
         return DeleteTargetSummary(
             selectedCount = if (editing) selectedGallList.size else otherSelectedCount,
             totalCount = gallListOf(type).size,
-            conditions = if (editing) activeFilters else otherActiveFilters
+            conditions = if (editing) activeFilters else otherActiveFilters,
+            onlyGallery = if (editing) selectedGallList.singleOrNull()?.let(gallListOf(type)::get) else otherOnlyGallery
         )
     }
     if (lockedMethod != null) {

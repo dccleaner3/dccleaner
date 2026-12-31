@@ -74,7 +74,7 @@ class WebGuestbookTest {
         assertEquals(GuestbookSendResult.Sent, judge(WebReply(200, """{"result":"success"}""", "")))
         assertEquals(GuestbookSendResult.Failed(GuestbookSendResult.RECIPIENT_REFUSED_REASON, recipientRefused = true),
             judge(WebReply(200, """{"result":"fail","msg":"허용된 사용자만 방명록을 작성할 수 있습니다."}""", "")))
-        assertEquals(GuestbookSendResult.Failed("로그인 후 이용해 주세요."), judge(WebReply(200, """{"result":"fail","msg":"로그인 후 이용해 주세요."}""", "")))
+        assertEquals(GuestbookSendResult.Failed("디시 답: 로그인 후 이용해 주세요."), judge(WebReply(200, """{"result":"fail","msg":"로그인 후 이용해 주세요."}""", "")))
         assertEquals(GuestbookSendResult.Failed(GuestbookSendResult.FAILED_WITHOUT_MESSAGE), judge(WebReply(200, """{"result":"fail"}""", "")))
         // result:"success"만 성공: 이상한 답·HTML·서버 오류·연결 안 됨은 확인 못 함.
         assertEquals(GuestbookSendResult.Unknown(), judge(WebReply(200, """{"result":"ok"}""", "")))
@@ -111,15 +111,15 @@ class WebGuestbookTest {
         assertEquals(emptySet(), cache.load("me1"))
     }
 
-    @Test fun tenFailuresInARowStopLikeTheApp() = runTest {
+    @Test fun aLostLoginStopsLikeTheApp() = runTest {
         val fake = FakeGuestbook { id ->
             if (id == "first") WebReply(200, """{"result":"success"}""", "") else WebReply(200, """{"result":"fail","msg":"로그인 후 이용해 주세요."}""", "")
         }
         val cleaner = fake.cleaner()
-        val result = GuestbookExecutionRunner.run(userIds = listOf("first") + (1..50).map { "u$it" }, message = "안녕", send = cleaner::writeGuestbook)
-        assertEquals(11, fake.sent.size)
-        assertEquals("로그인 후 이용해 주세요.", result.autoStopReason)
-        assertEquals(11, result.done)
+        val result = GuestbookExecutionRunner.run(userIds = listOf("first") + (1..50).map { "u$it" }, message = "안녕", send = cleaner::writeGuestbook, loginAlive = { false })
+        assertEquals(fake.sent.size, result.done)
+        assertEquals(GuestbookExecutionRunner.LOGIN_LOST_REASON, result.autoStopReason)
+        assertTrue(result.done <= 9)
     }
 
     @Test fun alreadySentPeopleAreSkipped() = runTest {

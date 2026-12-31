@@ -55,10 +55,11 @@ class GuestbookDraftTest {
     }
 
     @Test fun finishingClearsOnlyTheUserList() {
-        assertTrue(clearsUsersAfterSend(progress(3, 3)))
-        assertFalse(clearsUsersAfterSend(progress(1, 3)))           // 그만 보내기·앱이 꺼짐
-        assertFalse(clearsUsersAfterSend(progress(2, 3, "실패")))    // 연달아 실패로 멈춤
-        assertFalse(clearsUsersAfterSend(progress(0, 0)))
+        assertEquals("", usersAfterSend(progress(3, 3)))
+        assertEquals("b\nc", usersAfterSend(progress(3, 3).copy(failedIds = listOf("b", "c"))))
+        assertNull(usersAfterSend(progress(1, 3)))           // 그만 보내기·앱이 꺼짐
+        assertNull(usersAfterSend(progress(2, 3, "실패")))    // 스스로 멈춤
+        assertNull(usersAfterSend(progress(0, 0)))
 
         GuestbookDrafts.save("tester", GuestbookDraft("a\nb", "인사"))
         GuestbookDrafts.afterSend("tester", progress(1, 2))

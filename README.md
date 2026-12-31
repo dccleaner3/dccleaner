@@ -58,6 +58,9 @@ Android, iOS, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에
 ### 💬 방명록 한 번에 보내기
 여러 사람의 방명록에 같은 글을 한 번에 남겨요. 갤창랭킹에서 뽑은 식별코드를 받는 사람으로 바로 넣을 수 있고, 이미 보낸 사람은 자동으로 빠져요. ([사용법](https://dccleaner3.github.io/dccleaner/guestbook.html))
 
+### 🔐 디엠
+상대 식별코드로 1:1 대화를 해요. 글은 방명록에 비밀글로 오가요. 답장·수정·이모지 반응·디시콘·사진·자동 삭제가 되고, 초대 링크로 바로 대화를 시작할 수 있어요. 둘 다 디시클리너에서 디엠을 켜야 해요. (iPhone은 열어 둔 동안에만 확인해요)
+
 ### 🏆 갤창랭킹
 갤러리에서 누가 제일 활발했는지 기간별 순위를 만들어 이미지나 텍스트로 공유해요. 받은 댓글·개념글·디시콘·무플 글·글댓비 등 순위, 갤 대문, 갤 요약, 부문별 1위, 인기글, 키워드 구름도 넣을 수 있어요. ([디시 갤창랭킹 만들기](https://dccleaner3.github.io/dccleaner/gallery-ranking.html))
 
@@ -71,7 +74,7 @@ Android, iOS, Windows, macOS에서 쓰는 무료 오픈소스 프로그램이에
 ➡️ [디시클리너 공식 홈페이지 및 사용 방법](https://dccleaner3.github.io/dccleaner/)
 
 - [도움말](https://dccleaner3.github.io/dccleaner/help.html): 로그인·캡챠·초고속 삭제·방명록 문제 해결
-- [기능 총정리](https://dccleaner3.github.io/dccleaner/features.html): 댓글 자동 정리·방명록·갤창랭킹·반고닉 글 찾기
+- [기능 총정리](https://dccleaner3.github.io/dccleaner/features.html): 댓글 자동 정리·방명록·디엠·갤창랭킹·반고닉 글 찾기
 - [버그 신고 및 기능 제안](https://github.com/dccleaner3/dccleaner/issues)
 
 ---

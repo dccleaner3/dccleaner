@@ -38,7 +38,7 @@ class CommentMonitorStateTest {
         // 틀린 패턴 줄만 빼고 나머지로 지킨다.
         assertEquals("정규식:[", state.badKeyword)
         assertEquals(Triple(listOf("광고", "정규식:홍보\\d+"), 30, 10), dc.started)
-        assertEquals(AppliedCommentCleaner(loadSavedCommentMonitor(prefs), 2, 0, 0), state.applied)
+        assertEquals(AppliedCommentCleaner(loadSavedCommentMonitor(prefs)), state.applied)
         // 다시 로그인해도 같은 규칙으로 켜진다.
         assertEquals(listOf("광고", "정규식:홍보\\d+"), loadSavedCommentMonitor(prefs).keywords)
 
@@ -46,6 +46,60 @@ class CommentMonitorStateTest {
         state.apply(dc.start, dc.stop)
         assertNull(dc.started)
         assertEquals(emptyList(), loadSavedCommentMonitor(prefs).keywords)
+    }
+
+    @Test fun theLineBeingTypedWaitsForEnterOrLeavingTheField() {
+        val prefs = MemoryStore()
+        val state = CommentMonitorState(prefs)
+        fun rules() = loadSavedCommentMonitor(prefs).keywords
+        fun type(text: String, cursor: Int = text.length) = state.editKeywords(text, cursor)
+        type("광고\n")
+        assertEquals(listOf("광고"), rules())
+        type("광고\n대")
+        assertEquals(listOf("광고"), rules())
+        assertEquals(1, state.keywordCount)
+        // 커서만 움직여 다른 줄로 가면 다 쓴 것이다.
+        type("광고\n대", 1)
+        assertEquals(listOf("광고", "대"), rules())
+        type("광고\n대출")
+        assertEquals(listOf("광고"), rules()) // 고치는 중인 줄은 옛 글자로도 지우지 않는다
+        type("광고\n대출\n")
+        assertEquals(listOf("광고", "대출"), rules())
+        // 빼기는 바로, 지우다 만 줄("대")은 적용하지 않는다.
+        type("광고\n대")
+        assertEquals(listOf("광고"), rules())
+        assertTrue(state.settleDraft())
+        assertEquals(listOf("광고", "대"), rules())
+        assertFalse(state.settleDraft())
+        // 사람 칸도 같고, 다른 칸을 치면 앞 칸 줄은 적용된다.
+        state.editPerson(2, "봇", 1)
+        assertEquals(listOf("광고", "대"), rules())
+        type("광고\n대\n홍", 6)
+        assertEquals(listOf("광고", "대", "닉:봇"), rules())
+        // 화면을 새로 열면 치던 줄이 아니다. 글자는 늘 저장돼 있다.
+        assertEquals("광고\n대\n홍", CommentMonitorState(prefs).keywords)
+        assertEquals(listOf("광고", "대", "홍", "닉:봇"), rules())
+    }
+
+    @Test fun switchingOffKeepsTheListAndStaysOffAfterLogin() {
+        val prefs = MemoryStore()
+        val state = CommentMonitorState(prefs)
+        val dc = Recorder()
+        state.editKeywords("광고")
+        state.apply(dc.start, dc.stop)
+        assertEquals(listOf("광고"), dc.started?.first)
+        state.switchOn(false)
+        state.apply(dc.start, dc.stop)
+        assertNull(dc.started)
+        assertTrue(loadSavedCommentMonitor(prefs).keywords.isEmpty())
+        val reopened = CommentMonitorState(prefs)
+        assertFalse(reopened.switchedOn)
+        assertEquals("광고", reopened.keywords)
+        reopened.editKeywords("광고\n홍보") // 꺼 둔 채 더해도 켜지지 않는다
+        assertTrue(loadSavedCommentMonitor(prefs).keywords.isEmpty())
+        reopened.switchOn(true)
+        reopened.apply(dc.start, dc.stop)
+        assertEquals(listOf("광고", "홍보"), dc.started?.first)
     }
 
     @Test fun numbersSaveOnlyWhenLeavingTheFieldAndOnlyGoodOnes() {
@@ -108,7 +162,7 @@ class CommentMonitorStateTest {
         assertEquals(rules, loadSavedCommentMonitor(prefs).keywords)
         assertEquals(state.packs, CommentMonitorState(prefs).packs)
         assertEquals(state.dccons, CommentMonitorState(prefs).dccons)
-        assertEquals(AppliedCommentCleaner(loadSavedCommentMonitor(prefs), 0, 4, 2), state.applied)
+        assertEquals(AppliedCommentCleaner(loadSavedCommentMonitor(prefs)), state.applied)
     }
 
     @Test fun wordLinesWithRulePrefixesStayWords() {

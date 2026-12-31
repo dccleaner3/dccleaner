@@ -35,7 +35,7 @@ class PinnedBottomBarRefreshTest {
 
     private fun base(dark: Boolean) = DccleanerScreenState(
         uiColors = dccleanerUiColors(dark), isDarkTheme = dark, id = "", pw = "",
-        loginInfo = UserInfo("롤토장인", "3812", "15204", "cling2258"),
+        loginInfo = UserInfo("롤토장인", "3812", "15204", "sample1234"),
         saveLogin = true, savedAccounts = emptyList(), isLoggingIn = false, sessionExpired = false,
         deleteUiActive = false, runningLoginId = "", displayedGallery = "", displayedProgress = 0f, displayedDeletedCount = 0,
         displayedTotalCount = 0, displayedDeleteLog = emptyList(), selectedTab = 0, developerMode = false,
@@ -116,7 +116,7 @@ class PinnedBottomBarRefreshTest {
         // 로그인 직후: 목록이 비었고 불러오는 중. 잔고 확인은 화면이 알아서 한다.
         compose.runOnIdle {
             loading = true
-            st = st.copy(loginInfo = UserInfo("롤토장인", "3812", "15204", "cling2258"),
+            st = st.copy(loginInfo = UserInfo("롤토장인", "3812", "15204", "sample1234"),
                 postingGallList = emptyMap(), commentGallList = emptyMap(), selectedGallList = emptyList(), otherSelectedGallList = emptyList())
         }
         compose.waitForIdle()

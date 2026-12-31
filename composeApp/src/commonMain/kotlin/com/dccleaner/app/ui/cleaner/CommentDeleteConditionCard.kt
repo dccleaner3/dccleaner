@@ -98,7 +98,7 @@ internal fun commentConditionHeadline(options: List<DeleteFilterOption>, myPostF
  */
 internal fun commentKeepNote(options: List<DeleteFilterOption>): String? {
     val regex = options.firstOrNull { it.type == DeleteFilterType.COMMENT_CONTENT_REGEX } ?: return null
-    return "남겨요 · " + (if (regex.leavesLongComments()) "180자 이상인 긴 댓글, " else "") + "글자 없는 디시콘 댓글"
+    return "남겨요 · " + (if (regex.leavesLongComments()) "180자 이상인 긴 댓글, " else "") + "디시콘만 단 댓글"
 }
 
 internal fun commentDeleteConditionSummary(
@@ -111,7 +111,7 @@ internal fun commentDeleteConditionSummary(
     val regex = options.firstOrNull { it.type == DeleteFilterType.COMMENT_CONTENT_REGEX }
     val firstStage = buildList {
         if (age != null) add(agePhrase(age, joined = regex != null))
-        if (regex != null) add("내용이 ‘${regex.value}’ 정규식과 ${if (regex.negate) "맞지\u00A0않는" else "맞는"}")
+        if (regex != null) add(com.dccleaner.app.model.regexPhrase("내용", regex.value, regex.negate))
     }
     val secondStage = buildList {
         if (myPostFilterEnabled) add("내 글에 단 댓글")

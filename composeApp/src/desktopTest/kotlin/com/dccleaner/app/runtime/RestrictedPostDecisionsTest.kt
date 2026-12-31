@@ -64,6 +64,21 @@ class RestrictedPostDecisionsTest {
         assertFalse(d.allows("a"))
     }
 
+    /** "이 갤러리는 삭제" + "모든 갤러리 건너뛰기"로 답하고 못 지운 채 끝나면, 삭제로 답한 갤러리만 다시 묻는다. */
+    @Test
+    fun undoneDeleteIsAskedAgainEvenAfterSkipAll() {
+        val d = RestrictedPostDecisions()
+        d.record("a", "에이", "1")
+        d.record("b", "비", "2")
+        d.answer("a", delete = true)
+        d.answer(RESTRICTED_ALL_GALLERIES, delete = false)
+        assertTrue(d.pending.value.isEmpty())
+        d.reopenUndone()
+        assertEquals(listOf("a"), d.pending.value.map { it.key })
+        assertFalse(d.allows("a"))
+        assertFalse(d.allows("b"))
+    }
+
     @Test
     fun restoreBringsBackSavedQuestionsOnlyWhenEmpty() {
         val d = RestrictedPostDecisions()

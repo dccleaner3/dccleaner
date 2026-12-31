@@ -136,6 +136,7 @@ import com.dccleaner.app.ui.theme.BusyIndicator
 import com.dccleaner.app.ui.theme.DialogButtons
 import com.dccleaner.app.ui.theme.IconChip
 import com.dccleaner.app.ui.theme.PrimaryButton
+import com.dccleaner.app.ui.theme.ignoringEarlyPress
 import com.dccleaner.app.ui.theme.SoftButton
 import com.dccleaner.app.ui.theme.dccleanerOutlinedTextFieldColors
 import com.dccleaner.app.ui.theme.tabularNums
@@ -903,11 +904,11 @@ internal fun FastChargeSheetContent(
         // 키보드로 낮아졌을 때는 입력 칸·합계가 먼저라 결제 안내는 본문 끝으로 보내고, 적은 개수에 최소 금액이 붙는 까닭만 고정한다.
         if (!(editing && tight)) payNote() else if (bonusPinned) Box(Modifier.padding(bottom = 8.dp)) { bonusLine(true) }
         // 누르면 신청을 만들고(휴대폰은 메시지 복사 + 카카오톡 열기까지) 신청 창이 남는다. 돈은 송금할 때 나간다(위 줄).
-        if (primary == FastSheetPrimary.START_DELETE && onStartDelete != null) PrimaryButton("삭제 시작하기", modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = onStartDelete)
+        if (primary == FastSheetPrimary.START_DELETE && onStartDelete != null) PrimaryButton("삭제 시작하기", modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = ignoringEarlyPress(onStartDelete))
         // 아이폰 사파리판은 이 버튼이 카카오톡을 바로 열지 않는다(신청 창의 "카카오톡 열기"가 연다).
         else PrimaryButton(if (busy) "금액 확인 중…" else if (count > 0) ((if (inBrowser) "" else "카카오톡으로 ") + "${formatWon(quote.finalPrice.toDouble())} 충전하기")
             else if (inBrowser) "충전하기" else "카카오톡으로 충전하기", modifier = Modifier.fillMaxWidth(),
-            enabled = !busy && count > 0, onClick = { onCharge(quote.totalCount, quote.finalPrice) })
+            enabled = !busy && count > 0, onClick = ignoringEarlyPress { onCharge(quote.totalCount, quote.finalPrice) })
         if (!low) closeButton()
     } }
     }

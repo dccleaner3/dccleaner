@@ -205,7 +205,7 @@ class DcCleanerService : Service() {
         notifier = DcCleanerNotifier(applicationContext)
         guestbookTraces = guestbookStopTraceStore(applicationContext)
         commentCleanerTraces = commentCleanerStopTraceStore(applicationContext)
-        // 화면 없이 서비스만 살아나도 방명록 초안(다 보낸 뒤 명단 비우기)을 쓸 수 있게 화면과 같은 폴더를 정한다.
+        // 화면 없이 서비스만 살아나도 방명록 초안(다 보낸 뒤 실패한 사람만 남기기)을 쓸 수 있게 화면과 같은 폴더를 정한다.
         if (ResultFiles.dir == null) ResultFiles.dir = java.io.File(applicationContext.noBackupFilesDir, "results")
         wakeLockManager = WakeLockManager(applicationContext)
         notifier.createNotificationChannel()
@@ -514,6 +514,8 @@ class DcCleanerService : Service() {
                     message = message,
                     send = { id, text -> cleaner.writeGuestbook(id, text, secret) },
                     checkOpen = cleaner::checkGallogOpen,
+                    connected = { cleaner.fetchUserInfo() != null },
+                    loginAlive = cleaner::checkLoginSession,
                     onResult = sentRecorder::record,
                     // 로그인이 풀리거나 다른 계정으로 바뀌면 멈춘다(PC·웹과 같다). 남은 사람에게 새 계정 이름으로 나가지 않게.
                     shouldStop = { guestbookStopRequested || cleaner.getUserId() != senderId }

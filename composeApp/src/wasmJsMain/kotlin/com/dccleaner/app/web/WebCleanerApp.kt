@@ -43,7 +43,13 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.dccleaner.app.dm.DmCenter
+import com.dccleaner.app.ui.card.AccountSwitch
+import com.dccleaner.app.dm.LocalDm
+import com.dccleaner.app.dm.WebDm
 import com.dccleaner.app.model.UiColors
+import com.dccleaner.app.ui.dm.DmNav
+import com.dccleaner.app.ui.screen.DM_TAB
 import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.model.DeleteConditions
 import com.dccleaner.app.model.DeletePhase
@@ -94,7 +100,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.w3c.dom.HTMLElement
 
 // 아이폰 사파리(유저스크립트): 앱 화면을 같은 코드로 갤로그 페이지 위에 띄운다.
@@ -113,9 +121,29 @@ private data class TypeSettings(
 )
 
 /** 디시 로그인 화면(아이폰에 맞는 모바일 로그인)으로 간다. 로그인하면 이 갤로그로 돌아와 로더가 클리너를 연다. */
-internal fun goLogin() {
+internal fun goLogin() = webGo(loginUrl())
+/** 로그인하고 이 갤로그로 돌아오는 주소. */
+private fun loginUrl(): String {
     webMarkLoginReturn(pageUid().orEmpty())
-    webGo("https://msign.dcinside.com/login?r_url=" + webEncodeUri(window.location.href.substringBefore('#')))
+    return "https://msign.dcinside.com/login?r_url=" + webEncodeUri(window.location.href.substringBefore('#'))
+}
+
+// 초대 링크(docs/dm.html)는 초대한 사람의 갤로그를 #dcc-dm으로 연다. 로그인하러 다녀오면 주소의 #이 사라져 이 탭에 적어 둔다.
+// 새로고침할 때마다 대화가 다시 열리지 않게 주소에서는 지운다.
+@JsFun("""(uid) => { try {
+  if (location.hash === '#dcc-dm') { sessionStorage.setItem('dcc-dm-invite', JSON.stringify({ t: Date.now(), uid: uid })); history.replaceState(null, '', location.pathname + location.search); }
+  const v = JSON.parse(sessionStorage.getItem('dcc-dm-invite') || 'null');
+  return v && Date.now() - v.t < 3600000 ? v.uid : null;
+} catch (e) { return null } }""")
+private external fun jsDmInvite(uid: String): String?
+@JsFun("() => { try { sessionStorage.removeItem('dcc-dm-invite') } catch (e) {} }") private external fun jsForgetDmInvite()
+
+/** 초대 링크로 왔고 디엠을 쓸 수 있으면([ready]) 그 대화를 열라고 적어 두고 true. */
+private fun takeDmInvite(ready: Boolean): Boolean {
+    val peer = jsDmInvite(pageUid().orEmpty())?.takeIf { it.isNotEmpty() && ready } ?: return false
+    jsForgetDmInvite()
+    DmNav.invited = DmNav.Invite(peer)
+    return true
 }
 
 /** 앱 로그아웃처럼 만들던 갤창랭킹·찾던 글과 그 결과(이 사이트 저장소), 방명록 초안을 지운다. */
@@ -187,10 +215,24 @@ internal fun WebCleanerApp(me: String?, loginNotice: String? = null) {
         coroutine.launch {
             guestbookTraces.clear()
             clearAccountResults()
-            webGo("https://sign.dcinside.com/logout?s_url=" + webEncodeUri(window.location.href.substringBefore('#')))
+            // 계정 목록에서 "다른 계정으로 로그인"을 눌렀으면 로그아웃한 뒤 바로 디시 로그인 화면으로 간다.
+            webGo("https://sign.dcinside.com/logout?s_url=" + webEncodeUri(if (AccountSwitch.take() != null) loginUrl() else window.location.href.substringBefore('#')))
         }
     }
     LaunchedEffect(cleaner) { cleaner?.let(controller::setCleaner) }
+    // 디엠: 대화와 키를 디시 페이지가 못 읽는 Userscripts 저장소에 둘 수 있을 때(권한 모드)만.
+    val dm = remember(cleaner) { DmCenter.takeIf { cleaner != null && webHasGm() } }
+    LaunchedEffect(dm) { if (dm != null) cleaner?.let(WebDm::attach) }
+    LaunchedEffect(dm) {
+        WebDm.sending = { guestbook.isSending }
+        while (dm != null) {
+            // 클리너가 먼저다: 다른 탭이 삭제하거나 방명록을 보내는 동안에도 디엠은 쉰다.
+            val on = dm.state.value.enabled
+            WebDm.otherTabWork = on &&
+                (deletingInOtherTab(stopTraces.read(), stopTraces.last, currentTimeMillis(), me) || deletingInOtherTab(guestbookTraces.read(), guestbookTraces.last, currentTimeMillis(), me))
+            withTimeoutOrNull(TRACE_BEAT_MS) { dm.state.first { it.enabled != on } }
+        }
+    }
     // 삭제 제한 말머리 질문을 Userscripts 저장소에 남겨 다시 열면 되살린다(앱 restricted_pending.json과 같음, 작업 id를 같이 둔다).
     // 조건으로 남긴 글 기억도 이때 읽어 둔다(엔진은 바로 묻는다).
     LaunchedEffect(controller) {
@@ -313,7 +355,8 @@ internal fun WebCleanerApp(me: String?, loginNotice: String? = null) {
         }
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    // 디엠 초대 링크로 왔으면 그 사람과의 대화를 연다. 로그인하고 돌아온 뒤에도 이어진다.
+    var selectedTab by remember { mutableIntStateOf(if (takeDmInvite(ready = dm != null)) DM_TAB else 0) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var isCheckingDeletionSession by remember { mutableStateOf(false) }
     var deletionSessionCheckJob by remember { mutableStateOf<Job?>(null) }
@@ -751,7 +794,8 @@ internal fun WebCleanerApp(me: String?, loginNotice: String? = null) {
             keepOpenNote = "X로 닫아도 계속돼요", inBrowser = true,
             keepOpenWarning = if (awakeOk) "사파리를 나가거나 화면을 끄면 멈춰요" else "화면이 꺼지거나 사파리를 나가면 멈춰요",
             fastMethodDetail = "캡챠 자동 · 꺼도 계속",
-            reloadPage = ::webReload,
+            reloadPage = ::webReload, relogin = ::goLogin,
+            pageDcconImage = { path, description, modifier -> PageDcconImage(path, description, modifier) },
             loginPrompt = { LoginPrompt(uiColors, notice = notice, expired = loginExpired) }
         )
     }
@@ -759,6 +803,7 @@ internal fun WebCleanerApp(me: String?, loginNotice: String? = null) {
     DccleanerTheme(darkTheme = darkTheme) {
         CompositionLocalProvider(
             LocalScreenFeatures provides features,
+            LocalDm provides dm,
             LocalClipboardManager provides WebClipboard,
             LocalUriHandler provides WebUriHandler,
             LocalGalleryListReload provides GalleryListReload(

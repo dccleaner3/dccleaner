@@ -74,7 +74,9 @@ class DeleteConditionSentenceTest {
         val first = """(?:(작성 후 (\d+)일 지[난났]고?|최근 (\d+)일 안에 [쓴썼]고?) ?)?(?:${field}이 (?:‘.+?’ )?정규식과 (맞는|맞지 않는) ?)?"""
         val second = if (posting) """(?:(?:추천 (\d+)개 미만)?(?:이고 )?(?:댓글 (\d+)개 미만)?(?:이고 )?(?:조회 (\d+)회 미만)?인 글)?"""
             else """(내 글에 단 댓글)?( 또는 )?(디시콘 댓글)?"""
-        val match = assertNotNull(Regex("^$first(?:$item 중 )?$second(?:$item)?만 지워요$").find(sentence.replace('\u00A0', ' ')), "읽을 수 없는 문장: $sentence")
+        val match = assertNotNull(Regex("^$first(?:$item 중 )?$second(?:$item)?만 지워요$").find(sentence.replace('\u00A0', ' ')
+            // 기호 없는 말은 다른 문장으로 보인다. 뜻은 같아야 한다.
+            .replace(Regex("에 ‘.+?’ 글자가 (?:하나도 )?안 들어간"), "이 정규식과 맞지 않는").replace(Regex("에 ‘.+?’ 글자가 들어간"), "이 정규식과 맞는")), "읽을 수 없는 문장: $sentence")
         val g = match.groupValues
         return { i ->
             (g[2].isEmpty() || i.age != null && i.age >= g[2].toLong()) && (g[3].isEmpty() || i.age != null && i.age < g[3].toLong()) &&
@@ -90,7 +92,8 @@ class DeleteConditionSentenceTest {
         val items = if (posting) posts else comments
         val item = if (posting) "글" else "댓글"
         // 정규식은 줄에 있는 것을 쓴다(문장에서는 길면 빠진다).
-        val regex = rows.firstOrNull { '\n' in it }?.substringAfter('\n').orEmpty()
+        val regex = rows.firstOrNull { '\n' in it }?.substringAfter('\n')
+            ?: rows.firstNotNullOfOrNull { row -> Regex("‘(.+?)’").findAll(row).map { it.groupValues[1] }.toList().takeIf { it.isNotEmpty() }?.joinToString("|") }.orEmpty()
         val counted = headline?.let { Regex("^조건 (\\d+)개에 모두 맞는 ${item}만 지워요$|^조건 (\\d+)개에 모두 맞고\n(.+)이면 지워요$").find(it) }
         val tests = when {
             headline == null -> emptyList()
@@ -105,7 +108,7 @@ class DeleteConditionSentenceTest {
         return items.filter { i ->
             tests.all { it(i) } && note?.removePrefix("남겨요 · ")?.split(", ").orEmpty().none { when (it) {
                 "180자 이상인 긴 댓글" -> i.text.length >= 180
-                "글자 없는 디시콘 댓글" -> i.text.isEmpty()
+                "디시콘만 단 댓글" -> i.text.isEmpty()
                 else -> error("모르는 줄: $it")
             } }
         }.map { it.no }.toSet()
@@ -115,7 +118,7 @@ class DeleteConditionSentenceTest {
         val onOff = listOf(false, true)
         var run = 0
         for (posting in onOff) for (recent in listOf(null, false, true)) for (negate in listOf(null, false, true))
-            for (regex in if (negate == null) listOf("") else listOf("광고", "광고$", LONG_REGEX))
+            for (regex in if (negate == null) listOf("") else listOf("광고", "홍보|광고", "광고$", LONG_REGEX))
                 for (a in onOff) for (b in onOff) for (c in if (posting) onOff else listOf(false)) {
                     // a·b·c: 글은 추천·댓글·조회, 댓글은 내 글·디시콘.
                     val options = buildList {
@@ -149,7 +152,7 @@ class DeleteConditionSentenceTest {
                         assertEquals(selectedBy(headline, rows, switches, note, posting), synchronized(dc) { dc.deleted.toSet() }, "문장: $headline, 줄: $rows $switches $note")
                     } finally { controller.close() }
                 }
-        assertEquals(3 * 7 * 8 + 3 * 7 * 4, run)
+        assertEquals(3 * 9 * 8 + 3 * 9 * 4, run)
     }
 
     @Test fun longRegexIsLeftOutWholeNotCut() {

@@ -1,7 +1,10 @@
 package com.dccleaner.app.runtime
 
+import com.dccleaner.app.model.DeleteItemCounts
+import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
 import com.dccleaner.app.model.RESTRICTED_JOB_NAME
 import com.dccleaner.app.network.FakeDc
+import com.dccleaner.app.model.retryTask
 import com.dccleaner.app.runtime.DccleanerTaskController
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
@@ -11,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** QA: 삭제 제한 말머리 저장분 작업·목록 읽기 실패 뒤 다시 시작. 진짜 Cleaner + 진짜 엔진, 디시만 FakeGallog. */
@@ -32,14 +36,56 @@ class RestrictedAndListFlowQaTest {
         }
     }
 
-    private fun DccleanerTaskController.startRestrictedOnly() {
+    private fun DccleanerTaskController.startRestrictedOnly(answer: String? = null) {
         val targets = restrictedPending.value
         assertTrue(targets.isNotEmpty(), "물을 갤러리가 없음")
-        assertTrue(answerRestricted(targets.first().key, true))
+        assertTrue(answerRestricted(answer ?: targets.first().key, true))
         assertTrue(startDeletion(
             selectedGalleries = targets.map { it.key }, deleteType = "posting", galleryMap = targets.associate { it.key to it.name },
             deleteQuestionPosts = true, recordGuestbookLog = false, restrictedPostNumbers = targets.flatMap { it.postNumbers }
         ))
+    }
+
+    /** 끝난 뒤 "모두 삭제"로 답해도, 묻지 않은 갤러리의 제한 글은 "못 지운 것 다시 시도"에서 확인 값과 함께 지우지 않는다. */
+    @Test fun deleteAllAfterTheJobEndedDoesNotReachGalleriesThatWereNotAsked() = runBlocking {
+        QaRun { add("posting", "22", "프로그래밍", "programming", 2); add("posting", "33", "야구", "baseball", 1) }.use { run ->
+            val refused = mutableSetOf("3")
+            run.dcRules(restricted = setOf("2", "3"), refused = refused)
+            assertTrue(run.controller.startDeletion(listOf("22", "33"), "posting", mapOf("22" to "프로그래밍", "33" to "야구"), recordGuestbookLog = false))
+            run.awaitStopped("first")
+            run.controller.startRestrictedOnly(RESTRICTED_ALL_GALLERIES)
+            run.awaitStopped("restricted-only")
+            assertEquals(listOf("3"), run.gallog.live("posting").map { it.no.toString() })
+            refused.clear()
+            run.controller.startTask(assertNotNull(run.controller.runResult.value?.retryTask("")))
+            run.awaitStopped("retry")
+            assertTrue("confirm:3" in run.gallog.deleteCalls, "다시 시도가 요청하지 않음: ${run.gallog.deleteCalls}")
+            assertEquals(listOf("3"), run.gallog.live("posting").map { it.no.toString() }, run.log)
+        }
+    }
+
+    /** 위와 같은데, 한 갤러리의 저장분을 지우는 중에 다음 갤러리 질문에서 "모두 삭제"를 누른 경우. */
+    @Test fun deleteAllDuringTheFollowUpJobDoesNotReachGalleriesThatWereNotAsked() = runBlocking {
+        QaRun { add("posting", "22", "프로그래밍", "programming", 1); add("posting", "33", "야구", "baseball", 1); add("posting", "44", "축구", "soccer", 1) }.use { run ->
+            val refused = mutableSetOf("3"); val held = CountDownLatch(1); val release = CountDownLatch(1); var hold = false
+            run.dcRules(restricted = setOf("1", "2", "3"), refused = refused) { if (hold) { held.countDown(); release.await(20, TimeUnit.SECONDS) } }
+            assertTrue(run.controller.startDeletion(listOf("22", "33", "44"), "posting", mapOf("22" to "프로그래밍", "33" to "야구", "44" to "축구"), recordGuestbookLog = false))
+            run.awaitStopped("first")
+            val first = run.controller.restrictedPending.value.first(); hold = true
+            assertTrue(run.controller.answerRestricted(first.key, true))
+            assertTrue(run.controller.startDeletion(selectedGalleries = listOf(first.key), deleteType = "posting", galleryMap = mapOf(first.key to first.name),
+                deleteQuestionPosts = true, recordGuestbookLog = false, restrictedPostNumbers = first.postNumbers))
+            assertTrue(held.await(20, TimeUnit.SECONDS))
+            assertTrue(run.controller.answerRestricted(RESTRICTED_ALL_GALLERIES, true))
+            hold = false; release.countDown()
+            run.awaitStopped("restricted-only")
+            assertEquals(listOf("3"), run.gallog.live("posting").map { it.no.toString() }, run.log)
+            refused.clear()
+            run.controller.startTask(assertNotNull(run.controller.runResult.value?.retryTask("")))
+            run.awaitStopped("retry")
+            assertTrue("confirm:3" in run.gallog.deleteCalls, "다시 시도가 요청하지 않음: ${run.gallog.deleteCalls}")
+            assertEquals(listOf("3"), run.gallog.live("posting").map { it.no.toString() }, run.log)
+        }
     }
 
     /** 1. 앞 작업 마지막 갤러리에 못 지운 글이 있으면, 끝난 뒤 저장분만 지우는 작업의 결과 줄에 그 "못 지움"이 따라온다. */
@@ -54,7 +100,7 @@ class RestrictedAndListFlowQaTest {
             run.awaitStopped("restricted-only")
             assertTrue(run.controller.isCompleted.value, run.log)
             assertEquals(listOf("4"), run.gallog.live("posting").map { it.no.toString() })
-            val line = run.controller.deleteLog.value.last { "$RESTRICTED_JOB_NAME 글 삭제 완료" in it }
+            val line = run.controller.deleteLog.value.last { "$RESTRICTED_JOB_NAME 삭제 완료" in it }
             assertFalse("못 지움" in line, "저장분 작업은 1개를 지우고 실패가 없는데 결과 줄: $line")
         }
     }
@@ -70,7 +116,7 @@ class RestrictedAndListFlowQaTest {
             run.dcRules(restricted = setOf("2"), refused = setOf("3"))
             run.controller.startRestrictedOnly()
             run.awaitStopped("restricted-only")
-            val line = run.controller.deleteLog.value.last { "$RESTRICTED_JOB_NAME 글 삭제 완료" in it }
+            val line = run.controller.deleteLog.value.last { "$RESTRICTED_JOB_NAME 삭제 완료" in it }
             assertTrue("못 지움 1개" in line && "남김" !in line, "저장분 1개 실패의 결과 줄: $line")
         }
     }
@@ -100,6 +146,11 @@ class RestrictedAndListFlowQaTest {
             val leftRestricted = left intersect restricted
             assertTrue(leftRestricted.isNotEmpty(), "시험 전제: 남은 제한 글이 있어야 함 (남은 $left)")
             assertEquals(leftRestricted, asked intersect leftRestricted, "멈춘 뒤 남은 제한 글 $leftRestricted 중 다시 묻는 것: $asked")
+            // 다시 답해 끝내면 처음 작업과 멈춘 작업에서 지운 것까지 모두 더해 보인다.
+            run.controller.startRestrictedOnly()
+            run.awaitStopped("again")
+            assertEquals(emptySet(), run.gallog.live("posting").map { it.no.toString() }.toSet() intersect restricted, run.log)
+            assertEquals(DeleteItemCounts(deleted = 6 - run.gallog.live("posting").size, skipped = run.gallog.live("posting").size), run.controller.runResult.value?.counts)
         }
     }
 
@@ -130,7 +181,7 @@ class RestrictedAndListFlowQaTest {
             for (i in 1..70) add("posting", "22", "프로그래밍", "programming", 1, text = if (i % 7 == 0) "남길 글$i" else "지울 글$i")
         }.use { run ->
             val listCalls = AtomicInteger()
-            run.gallog.beforeList = { _, _, _ -> if (listCalls.incrementAndGet() in 3..6) FakeDc.Reply(500, "") else null }
+            run.gallog.beforeList = { _, _, _ -> if (listCalls.incrementAndGet() in 3..3 + LIST_READ_RETRIES) FakeDc.Reply(500, "") else null }
             assertTrue(run.controller.startDeletion(listOf("22"), "posting", mapOf("22" to "프로그래밍"), recordGuestbookLog = false,
                 deleteNewestFirst = newest, postContentFilterEnabled = true, postContentRegex = "지울"))
             run.awaitStopped("fail")

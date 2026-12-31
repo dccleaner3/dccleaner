@@ -245,7 +245,7 @@ class GalleryRankingRunnerTest {
         down = true
         assertTrue(GalleryRankingRunner.start(request))
         val failed = assertIs<GalleryRankingState.Failed>(awaitState { it !is GalleryRankingState.Running })
-        assertEquals("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요", failed.message)
+        assertEquals("디시인사이드가 응답하지 않아요. 인터넷 연결을 확인하고 잠시 후 다시 시도해 주세요", failed.message)
         assertFalse(failed.badInput, "맞는 주소를 틀렸다고 하지 않는다")
         assertReleasedAwake()
         down = false // 디시가 돌아오면 같은 조건으로 다시 만들 수 있다
@@ -350,7 +350,7 @@ class GalleryRankingRunnerTest {
             // 목록 실패까지 약 9초. 댓글 요청을 기다렸다면 1분 넘게 걸린다(awaitState는 15초에 멈춘다).
             val failed = assertIs<GalleryRankingState.Failed>(awaitState { it !is GalleryRankingState.Running })
             val took = System.currentTimeMillis() - begun
-            assertEquals("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요", failed.message)
+            assertEquals("디시인사이드가 응답하지 않아요. 인터넷 연결을 확인하고 잠시 후 다시 시도해 주세요", failed.message)
             assertTrue(maxComments.get() > 0, "목록이 실패할 때 받던 댓글 요청이 없었음")
             assertTrue(took < 12_000, "실패를 ${took}ms 뒤에 알림")
             val until = System.currentTimeMillis() + 2_000

@@ -2,6 +2,7 @@ package com.dccleaner.app.ranking
 
 import com.dccleaner.app.userposts.isPersonGalleryAddress
 import com.dccleaner.app.network.CommentListPace
+import com.dccleaner.app.network.DC_WALL_MESSAGE
 import com.dccleaner.app.util.JvmSync
 import com.dccleaner.app.runtime.deleteEngineDispatcher
 import androidx.collection.MutableIntList
@@ -216,7 +217,7 @@ internal class GalleryRankingCrawler(
     private val http: RankingHttp,
     private val ownPace: CommentListPace? = null,
     /** 글 목록 한 쪽을 계속 못 받을 때 랭킹 전체를 그만두기까지 기다리는 시간. 디시가 막았으면(200·빈 본문) [pages]가 따로 기다린다. */
-    private val listGiveUpMillis: Long = 3 * 60_000L,
+    private val listGiveUpMillis: Long = MAX_BLOCK_MILLIS,
     private val ownPages: CommentListPace? = null,
     /** 댓글 한 쪽이 통신 실패·서버 오류로 이만큼 계속 못 받으면 그 쪽만 빼고 간다. */
     private val commentOutageGiveUpMillis: Long = MAX_BLOCK_MILLIS,
@@ -249,7 +250,7 @@ internal class GalleryRankingCrawler(
         // 디시가 답하지 않아 못 받았으면 멈춘다([get]이 던진다). 모른 채 가면 기본 닉 유동이 한 사람처럼 순위에 섞인다.
         // 그 밖의 까닭(아이폰에서 모바일 화면으로 돌려보냄 등)이면 기본 닉 없이 간다.
         val html = try { get("https://gall.dcinside.com/${gallery.kind.listPath}/write/?id=${gallery.id}") }
-            catch (e: GalleryRankingException) { if (e.message == NO_ANSWER_MESSAGE) throw e else null }
+            catch (e: GalleryRankingException) { if (e.message == NO_ANSWER_MESSAGE || e.message == DC_WALL_MESSAGE) throw e else null }
             ?: return@withContext null
         runCatching { RankingHtml.defaultNick(html) ?: galleryInfoNick(html, gallery.id) }.getOrNull()
     }
@@ -388,12 +389,19 @@ internal class GalleryRankingCrawler(
         var failingSince: Long? = null
         var firstFailed: Long? = null
         var attempt = 0
+        var walls = 0
         while (true) {
             val asked = crawlNanos()
             // 빈 본문은 끝이 아니라 막힘이다(예전엔 끝으로 보고 조용히 글이 적은 결과를 냈다).
             val reply = pages.whenOpen(blank = { CommentListPace.blankPage(it.code, it.body) }) {
                 http.get(url) ?: RankingHttp.Reply(0, "", url)
             } ?: throw GalleryRankingException(NO_ANSWER_MESSAGE)
+            // 방어망에 막힌 것은 기다려도 풀리지 않는다: 한 번 튄 것인지만 몇 번 보고 멈춘다.
+            if (CommentListPace.walled(reply.code, reply.body)) {
+                if (++walls >= RETRIES) throw GalleryRankingException(DC_WALL_MESSAGE)
+                delay(1_500L * walls)
+                continue
+            }
             val text = when {
                 !reply.ok -> null
                 // 끝을 넘은 쪽은 마지막 쪽으로 돌려보내진다: 빈 글자로 끝을 알린다.
@@ -437,6 +445,7 @@ internal class GalleryRankingCrawler(
         val headers = mapOf("X-Requested-With" to "XMLHttpRequest", "Origin" to "https://gall.dcinside.com",
             "Referer" to "https://gall.dcinside.com/${gallery.kind.listPath}/view/?id=${gallery.id}&no=$no")
         var failures = 0
+        var walls = 0
         var outageSince: Long? = null
         var outageWaits = 0
         while (true) {
@@ -445,10 +454,14 @@ internal class GalleryRankingCrawler(
             if (!pace.await(maxAheadMillis = 1_000, giveUpMillis = MAX_BLOCK_MILLIS)) return null
             var answered = false
             var serverTrouble = false
+            var walled = false
             // 본문까지 다 받은 뒤에야 '응답을 받았다'로 친다(본문을 읽다 끊기면 통신 실패다, 그때 null).
             val text = http.post(COMMENT_URL, form, headers)?.let { response ->
                 answered = true
-                if (response.ok) response.body else null.also { serverTrouble = response.code == 429 || response.code >= 500 }
+                if (response.ok) response.body else null.also {
+                    serverTrouble = response.code == 429 || response.code >= 500
+                    walled = CommentListPace.walled(response.code, response.body)
+                }
             }
             // 통신 실패(와이파이 끊김 등)·디시 서버 오류는 풀릴 때까지 쉬며 다시 받는다(1.5초씩 늘려 최대 1분, [commentOutageGiveUpMillis]까지).
             // 예전엔 4.5초 안에 3번 실패하면 그 쪽 댓글을 조용히 버려, 몇 분 끊기면 수천 쪽이 빠진 결과가 나왔다.
@@ -472,6 +485,12 @@ internal class GalleryRankingCrawler(
                 pace.blocked()
                 continue
             }
+            // 방어망에 막혔으면 나머지 쪽도 다 막힌다: 댓글이 빠진 순위를 내지 않고 멈춘다.
+            if (walled) {
+                if (++walls >= RETRIES) throw GalleryRankingException(DC_WALL_MESSAGE)
+                delay(1_500L * walls)
+                continue
+            }
             // JSON이 아닌 200(안내 페이지 등)·실패는 잠깐 쉬고 다시 받는다. 댓글 한 페이지를 못 받아도 전체를 버리지 않는다.
             if (++failures >= RETRIES) return null
             delay(1_500L * failures)
@@ -486,7 +505,7 @@ internal class GalleryRankingCrawler(
         /** 겹친 글을 거르려고 번호를 기억하는 최근 쪽 수. 번호 1만 개(약 160KB)라 가볍다. */
         private const val RECENT_PAGES = 100
         private const val RETRIES = 3
-        private const val NO_ANSWER_MESSAGE = "디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요"
+        private const val NO_ANSWER_MESSAGE = "디시인사이드가 응답하지 않아요. 인터넷 연결을 확인하고 잠시 후 다시 시도해 주세요"
         /** 댓글 목록 막힘을 기다리는 최대 시간(막힘은 보통 8~11분). 넘으면 남은 댓글 쪽은 빼고 끝낸다. */
         internal const val MAX_BLOCK_MILLIS = CommentListPace.GIVE_UP_MILLIS
         /** 위쪽 경계를 모를 때 한 번에 건너뛰는 최대 페이지 수. */

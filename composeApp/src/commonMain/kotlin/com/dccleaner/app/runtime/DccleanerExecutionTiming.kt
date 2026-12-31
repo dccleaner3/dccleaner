@@ -7,13 +7,16 @@ const val CONFIRM_RESEND_DELAY_MILLIS = 1000L
 /** 갤로그 목록 한 쪽 요청 전 간격. Cleaner.PAGE_REQUEST_DELAY와 같은 값. */
 const val PAGE_REQUEST_DELAY_MILLIS = 900L
 
+/** 연결이 끊긴 것 같을 때 [attempt]번째(0부터) 다시 하기 전 쉬는 시간: [base]부터 두 배씩, 길어야 1분. */
+internal fun outageDelayMillis(attempt: Int, base: Long = 3_000L): Long = minOf(base shl minOf(attempt, 10), 60_000L)
+
 data class DccleanerExecutionTiming(
     val pageRequestDelayMillis: Long = PAGE_REQUEST_DELAY_MILLIS,
     val postRequestDelayMillis: Long = POST_REQUEST_DELAY_MILLIS,
     val captchaRetryDelayMillis: Long = 3_000L,
     val captchaSettleDelayMillis: Long = 2_000L,
     val captchaPollDelayMillis: Long = 1_000L,
-    /** 갤로그 목록 한 쪽(쪽 수 포함)을 못 받았을 때 다시 받기 전 쉬는 시간. */
+    /** 갤로그 목록 한 쪽(쪽 수 포함)을 못 받았을 때 다시 받기 전 쉬는 시간의 시작값([outageDelayMillis]). */
     val listRetryDelayMillis: Long = 3_000L
 ) {
     companion object {

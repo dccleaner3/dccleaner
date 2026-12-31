@@ -14,6 +14,8 @@ import java.awt.Dimension
 import org.jetbrains.skia.Image
 import java.awt.event.WindowEvent
 import java.awt.event.WindowAdapter
+import com.dccleaner.app.dm.dmInviteId
+import com.dccleaner.app.ui.dm.DmNav
 import com.dccleaner.app.runtime.KeepAwake
 import com.dccleaner.app.runtime.ScreenInView
 import androidx.compose.runtime.DisposableEffect
@@ -31,17 +33,21 @@ fun main(args: Array<String>) {
         return
     }
 
+    // 윈도우는 초대 링크를 누르면 주소를 붙여 앱을 새로 실행한다.
+    val link = args.firstOrNull { dmInviteId(it) != null }?.take(100)
     val instanceLock = DesktopSingleInstanceLock.tryAcquire()
     if (instanceLock == null) {
         // 이미 켜진 앱의 창을 앞으로 가져오고 끝낸다.
-        if (!DesktopSingleInstanceLock.signalRunningInstance()) System.err.println("DCCleaner Mobile is already running.")
+        if (!DesktopSingleInstanceLock.signalRunningInstance(link = link)) System.err.println("DCCleaner Mobile is already running.")
         return
     }
     // 삭제·갤창랭킹이 도는 동안 PC가 잠들지 않게 한다.
     KeepAwake.platform = ::desktopKeepAwake
     // 두 번째 실행이 보낸 "앞으로" 요청. 창이 뜨기 전에 와도 잃지 않게 횟수로 센다.
     val activations = MutableStateFlow(0)
-    instanceLock.listenForActivation { activations.update { it + 1 } }
+    instanceLock.listenForActivation { received -> received?.let(DmNav::invite); activations.update { it + 1 } }
+    link?.let(DmNav::invite)
+    registerInviteLinks()
     instanceLock.use {
         application {
             val appIcon = remember {
@@ -60,6 +66,9 @@ fun main(args: Array<String>) {
             var closeRequested by remember { mutableStateOf(false) }
             var pendingQuit by remember { mutableStateOf<QuitResponse?>(null) }
             DisposableEffect(Unit) {
+                // 맥은 초대 링크를 누르면 앱을 새로 켜지 않고 주소를 알려 준다.
+                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.APP_OPEN_URI))
+                    Desktop.getDesktop().setOpenURIHandler { event -> if (DmNav.invite(event.uri.toString())) activations.update { it + 1 } }
                 val desktop = if (Desktop.isDesktopSupported()) Desktop.getDesktop().takeIf { it.isSupported(Desktop.Action.APP_QUIT_HANDLER) } else null
                 desktop?.setQuitHandler { _, response ->
                     pendingQuit?.cancelQuit()
@@ -72,6 +81,7 @@ fun main(args: Array<String>) {
                 state = windowState,
                 onCloseRequest = { closeRequested = true },
                 title = "디시클리너",
+                onPreviewKeyEvent = DmNav::onKey,
                 icon = appIcon
             ) {
                 LaunchedEffect(Unit) {
@@ -100,7 +110,8 @@ fun main(args: Array<String>) {
                     // 윈도우는 다른 앱이 앞에 있으면 toFront만으로는 작업 표시줄만 깜빡인다. 잠깐 항상 위로 두었다 푼다.
                     window.isAlwaysOnTop = true
                     window.isAlwaysOnTop = false
-                    window.requestFocus()
+                    // 창 자체에 초점을 주면 화면이 자판을 못 받는다(종료 창의 Esc·Tab, 2026-12-25). 앞서 쓰던 자리에 돌려준다.
+                    (window.mostRecentFocusOwner ?: window).requestFocus()
                     runCatching {
                         if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.APP_REQUEST_FOREGROUND)) {
                             Desktop.getDesktop().requestForeground(true)

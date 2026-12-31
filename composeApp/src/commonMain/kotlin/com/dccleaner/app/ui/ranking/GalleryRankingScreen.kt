@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.ranking
 
+import com.dccleaner.app.ui.theme.ignoringEarlyPress
 import com.dccleaner.app.userposts.isPersonGalleryAddress
 import com.dccleaner.app.userposts.PERSON_GALLERY_MESSAGE
 import androidx.compose.ui.unit.Density
@@ -572,7 +573,7 @@ internal fun ProgressCard(uiColors: UiColors, state: GalleryRankingState.Running
             confirmButton = {
                 val skip = { confirmSkip = false; GalleryRankingRunner.skipComments() }
                 val stay = { confirmSkip = false }
-                if (soon) DialogButtons("계속 모으기", stay, "건너뛰기", skip) else DialogButtons("건너뛰기", skip, "계속 모으기", stay)
+                if (soon) DialogButtons("계속 모으기", stay, "건너뛰기", ignoringEarlyPress(skip)) else DialogButtons("건너뛰기", skip, "계속 모으기", stay)
             }
         )
         // 오래 걸린 수집을 실수로 날리지 않게 한 번 더 묻는다. 그사이 끝나면 이 카드와 함께 창도 닫힌다.

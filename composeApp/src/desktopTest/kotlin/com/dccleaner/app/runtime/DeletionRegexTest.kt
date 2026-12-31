@@ -66,7 +66,7 @@ class DeletionRegexSheetInputTest {
         kotlin.test.assertNull(err(AGE_DAYS, "0"))
         kotlin.test.assertEquals("1 이상으로 입력해 주세요", err(AGE_DAYS, "0", recentOnly = true))
         kotlin.test.assertEquals("아무 글자 없이도 맞아 모든 글에 걸려요", err(POST_TITLE_REGEX, "광고|"))
-        kotlin.test.assertEquals("정규식 문법이 맞지 않아요 (전후방 탐색·역참조는 쓸 수 없어요)", err(COMMENT_CONTENT_REGEX, "["))
+        kotlin.test.assertEquals("정규식 문법이 맞지 않아요\n글자 그대로 찾으려면 이렇게 써요: \\[", err(COMMENT_CONTENT_REGEX, "["))
         kotlin.test.assertEquals("정규식 문법이 맞지 않아요 (전후방 탐색·역참조는 쓸 수 없어요)", err(POST_TITLE_REGEX, "(?<=a)b"))
         // (?!…)로 "~가 없는 것"을 쓰려 하면 위의 "맞지 않는 것만"을 알려 준다.
         kotlin.test.assertEquals("(?!…)는 쓸 수 없어요. ‘~가 없는 글’은 그 말만 쓰고 위에서 ‘맞지 않는 글만’을 골라 주세요", err(POST_TITLE_REGEX, "^(?!.*중요)"))

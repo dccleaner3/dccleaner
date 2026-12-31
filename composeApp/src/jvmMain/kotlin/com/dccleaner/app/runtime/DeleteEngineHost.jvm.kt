@@ -13,6 +13,8 @@ private class JvmDeleteEngineHost : DeleteEngineHost {
     private val compiledRegexes = ConcurrentHashMap<String, Optional<Pattern>>()
 
     override suspend fun <T> duringGallogWork(block: suspend () -> T): T = GallogWork.during(block)
+    override val gallogSlowed: Boolean get() = GallogWork.slowed
+    override suspend fun awaitGallogTurn() = GallogWork.gate.awaitTurn()
     override fun gallogBlockedStopMessage(): String? = com.dccleaner.app.runtime.gallogBlockedStopMessage()
     // 플랫폼 구현이 없으면(안드로이드·테스트) 잡지 않는다. 공유 카운트를 늘려 다른 일의 hold를 가리지 않게.
     override fun holdAwake(): AutoCloseable? = if (KeepAwake.platform == null) null else KeepAwake.hold()

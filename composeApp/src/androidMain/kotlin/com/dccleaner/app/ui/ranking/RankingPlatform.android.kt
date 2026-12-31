@@ -89,7 +89,7 @@ private class AndroidRankingPlatform(private val context: Context) : JvmRankingP
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.MIME_TYPE, if (name.endsWith(".jpg")) "image/jpeg" else "image/png")
             put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM")
             put(MediaStore.Images.Media.IS_PENDING, 1)
             put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())

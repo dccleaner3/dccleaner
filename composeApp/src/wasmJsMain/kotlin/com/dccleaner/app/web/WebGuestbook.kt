@@ -13,7 +13,7 @@ import com.dccleaner.app.platform.currentTimeMillis
 import com.dccleaner.app.runtime.GuestbookExecutionRunner
 import com.dccleaner.app.runtime.StopTrace
 import com.dccleaner.app.runtime.StopTraceSink
-import com.dccleaner.app.runtime.clearsUsersAfterSend
+import com.dccleaner.app.runtime.usersAfterSend
 import com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult
 import com.dccleaner.app.ui.guestbook.filterUnsentUsers
 import kotlinx.coroutines.CancellationException
@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // 아이폰 사파리: 더보기 "방명록"(여러 사람에게 보내기). 앱 DesktopApp의 방명록 상태·보내기와 같은 순서·규칙.
-// 갤로그 문(WebGallogGate.post)이 한 번에 하나씩 보낸다. 간격은 막힌 적 있을 때만 둔다(앱 GallogWork와 같음).
+// 갤로그 문(WebGallogGate.post)은 막힌 적 있을 때만 한 번에 하나씩 보낸다. 평소 간격·동시 수는 GuestbookExecutionRunner가 정한다(앱과 같음).
 
 /**
  * 이 계정으로 방명록을 보내는 데 성공한 식별코드(앱 GuestbookSentUserCache). 디시 페이지가 못 읽는 Userscripts 저장소에 둔다.
@@ -116,6 +116,8 @@ internal class WebGuestbook(
                     message = message,
                     send = { id, text -> cleaner.writeGuestbook(id, text, secret) },
                     checkOpen = { WebGallogGate.checkOpen() },
+                    connected = { cleaner.fetchUserInfo() != null },
+                    loginAlive = cleaner::checkLoginSession,
                     onResult = { userId, success ->
                         // 디시가 성공이라고 답한 사람만 바로 적는다(탭이 닫혀도 남게).
                         if (success && senderId.isNotBlank()) { unsaved += userId; flush() }
@@ -133,7 +135,7 @@ internal class WebGuestbook(
                 }
                 traces?.save(null)
                 val sameAccount = currentId() == senderId
-                if (sameAccount && clearsUsersAfterSend(result)) userListText = ""
+                if (sameAccount) usersAfterSend(result)?.let { userListText = it }
                 if (sameAccount) showProgressDialog = true
             } finally {
                 flush()

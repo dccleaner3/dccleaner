@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import com.dccleaner.app.model.RestrictedGallery
 import kotlin.time.TimeSource
 import com.dccleaner.app.model.UiColors
+import com.dccleaner.app.ui.theme.EARLY_PRESS_MILLIS
 
 /**
  * 삭제 제한 말머리 글을 지울지 묻는다. 답할 때까지 닫히지 않는다.
@@ -67,7 +68,7 @@ fun RestrictedPostDialog(
     // 바뀐 직후의 누름은 버린다.
     val shownAt = remember(gallery.key) { TimeSource.Monotonic.markNow() }
     val answer = { delete: Boolean, all: Boolean ->
-        if (!answering && shownAt.elapsedNow().inWholeMilliseconds >= ANSWER_GUARD_MILLIS) onAnswer(delete, all)
+        if (!answering && shownAt.elapsedNow().inWholeMilliseconds >= EARLY_PRESS_MILLIS) onAnswer(delete, all)
     }
     var dontAskAgain by remember(gallery.key) { mutableStateOf(false) }
     // 클릭 뒤 포커스 표시가 체크 상태처럼 보이지 않게, 누르는 동안만 배경을 진하게 하고
@@ -157,8 +158,15 @@ fun RestrictedPostDialog(
     )
 }
 
-/** 질문이 바뀐 뒤 이 시간 안의 누름은 앞 질문을 두 번 누른 것으로 본다. */
-private const val ANSWER_GUARD_MILLIS = 700L
 
 /** 한국어 어절 중간에서 줄이 바뀌지 않게 글자 사이에 WORD JOINER를 넣는다(CSS keep-all과 같은 효과). */
-fun String.keepWords(): String = split(' ').joinToString(" ") { it.toList().joinToString("\u2060") }
+fun String.keepWords(): String = buildString {
+    val text = this@keepWords
+    text.forEachIndexed { i, c ->
+        val before = text.getOrNull(i - 1)
+        // 이모지 하나를 이루는 글자 사이에 넣으면 깨져 보인다.
+        if (before != null && before != ' ' && c != ' ' && !before.isHighSurrogate() && before != '\u200D' && c != '\u200D' && c != '\uFE0F' && c != '\u20E3' &&
+            !(before.isLowSurrogate() && c.isHighSurrogate())) append('\u2060')
+        append(c)
+    }
+}

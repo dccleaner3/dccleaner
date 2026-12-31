@@ -4,7 +4,6 @@ import com.dccleaner.app.model.*
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,9 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
@@ -38,8 +37,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -52,7 +49,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import com.dccleaner.app.ui.shared.PinnedBottomBar
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.TextField
@@ -62,7 +58,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.dccleaner.app.ui.cleaner.BusyPrimaryButton
 import com.dccleaner.app.ui.cleaner.filledFieldColors
 import com.dccleaner.app.ui.theme.AppCard
-import com.dccleaner.app.ui.theme.IconChip
 import com.dccleaner.app.ui.theme.PickMark
 import com.dccleaner.app.ui.theme.SectionTitle
 import com.dccleaner.app.ui.theme.BusyIndicator
@@ -101,6 +96,27 @@ fun LoginCard(
         }
     }
 
+    // 누르면 칸을 채우고 바로 로그인한다. 비밀번호가 저장돼 있지 않으면 칸만 채워 펼친다.
+    fun pick(account: SavedAccount) {
+        onSavedAccountClick(account)
+        if (account.password.isBlank()) showLoginForm = true
+        else {
+            tappedAccount = account.id
+            onLoginClick()
+        }
+    }
+    // 계정 목록에서 고르고 로그아웃했다. 저장된 계정은 화면보다 늦게 읽힐 수 있어 그 계정이 나올 때까지 둔다.
+    // 바꿀지 묻는 사이 로그인이 풀려 이 화면이 먼저 떴으면, 로그아웃이 만료 표시를 내릴 때 다시 본다.
+    LaunchedEffect(savedAccounts, sessionExpired) {
+        val next = AccountSwitch.peek() ?: return@LaunchedEffect
+        val account = savedAccounts.firstOrNull { it.id == next.id }
+        when {
+            sessionExpired -> AccountSwitch.set(null)
+            next.id == null -> { AccountSwitch.set(null); showLoginForm = true }
+            account != null -> { AccountSwitch.set(null); pick(account) }
+        }
+    }
+
     val formOpen = showLoginForm || savedAccounts.isEmpty() || sessionExpired
 
     Column(Modifier.fillMaxWidth()) {
@@ -125,43 +141,9 @@ fun LoginCard(
             AppCard(uiColors, padding = 0.dp) {
                 Spacer(Modifier.height(8.dp))
                 savedAccounts.forEach { account -> key(account.id) {
-                    val isSelected = showLoginForm && id == account.id && pw == account.password
                     val loggingInHere = isLoggingIn && tappedAccount == account.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp)
-                            .clip(MaterialTheme.shapes.small)
-                            // 누르면 칸을 채우고 바로 로그인한다. 비밀번호가 저장돼 있지 않으면 칸만 채워 펼친다.
-                            .clickable(enabled = !isLoggingIn, onClickLabel = "이 계정으로 로그인") {
-                                onSavedAccountClick(account)
-                                if (account.password.isBlank()) {
-                                    showLoginForm = true
-                                } else {
-                                    tappedAccount = account.id
-                                    onLoginClick()
-                                }
-                            }
-                            .semantics { selected = isSelected }
-                            .background(if (isSelected) uiColors.primary.copy(alpha = 0.08f) else Color.Transparent)
-                            .heightIn(min = 60.dp)
-                            .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val image = accountImage(account.id)
-                        if (image != null) ProfileImage(uiColors, image, 36.dp)
-                        else IconChip(Icons.Default.Person, if (isSelected || loggingInHere) uiColors.primary else Color.Unspecified, size = 36.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(account.id, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                            if (loggingInHere || account.nickname.isNotEmpty()) {
-                                Text(
-                                    if (loggingInHere) "로그인 중…" else account.nickname,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (loggingInHere) uiColors.primary else uiColors.textSecondary
-                                )
-                            }
-                        }
+                    AccountRow(uiColors, account.id, account.nickname, accountImage(account.id), picked = showLoginForm && id == account.id && pw == account.password,
+                        onClick = { pick(account) }, onClickLabel = "이 계정으로 로그인", enabled = !isLoggingIn, status = if (loggingInHere) "로그인 중…" else null) {
                         if (loggingInHere) BusyIndicator(
                             modifier = Modifier.padding(14.dp).size(20.dp),
                             color = uiColors.primary,
@@ -172,16 +154,7 @@ fun LoginCard(
                         }
                     }
                 } }
-                if (!formOpen) Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(MaterialTheme.shapes.small)
-                        .clickable(role = Role.Button) { showLoginForm = true }
-                        .heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconChip(Icons.Default.Add, uiColors.primary, size = 36.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text("다른 계정으로 로그인", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = uiColors.primary)
-                }
+                if (!formOpen) AccountActionRow(Icons.Default.Add, "다른 계정으로 로그인", uiColors.primary) { showLoginForm = true }
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -203,7 +176,7 @@ fun LoginCard(
             Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Lock, contentDescription = null, tint = uiColors.textSecondary, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("아이디·비밀번호는 디시인사이드로만 보내요".keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
+                Text("로그인할 때는 디시인사이드로만 보내요".keepWords(), style = MaterialTheme.typography.bodySmall, color = uiColors.textSecondary)
             }
             Spacer(Modifier.height(12.dp))
             TextField(

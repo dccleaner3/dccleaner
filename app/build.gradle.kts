@@ -24,7 +24,7 @@ android {
         applicationId = "com.dccleaner.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3200
+        versionCode = 3300
         versionName = dccleanerVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -89,6 +89,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.gson)
     implementation(libs.androidx.security.crypto)
+    // 디엠의 X25519(구형 안드로이드에는 없다). 위 라이브러리가 이미 데려오는 것과 같은 판.
+    implementation(libs.tink.android)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.junit)

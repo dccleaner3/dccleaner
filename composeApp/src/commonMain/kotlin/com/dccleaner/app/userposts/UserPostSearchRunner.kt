@@ -2,9 +2,11 @@ package com.dccleaner.app.userposts
 
 import com.dccleaner.app.platform.currentTimeMillis
 import com.dccleaner.app.util.isOutOfMemory
+import com.dccleaner.app.runtime.LIST_READ_RETRIES
 import com.dccleaner.app.runtime.ResultFiles
 import com.dccleaner.app.runtime.deleteEngineDispatcher
 import com.dccleaner.app.runtime.lockOn
+import com.dccleaner.app.runtime.outageDelayMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -72,6 +74,8 @@ object UserPostSearchRunner {
     private val fileLock = Any()
     @Volatile internal var restored = false
     @Volatile private var lastSavedAt = 0L
+    /** '처음 글까지'가 잇달아 못 받아 다시 한 횟수. */
+    @Volatile private var outageTries = 0
     private const val SAVE_GAP_MILLIS = 30_000L
     private val _state = MutableStateFlow<UserPostSearchState>(UserPostSearchState.Idle)
     val state: StateFlow<UserPostSearchState> = _state.asStateFlow()
@@ -139,6 +143,7 @@ object UserPostSearchRunner {
         val current = _state.value as? UserPostSearchState.Active ?: return
         val activeSession = session ?: return
         if (current.loading || current.exhausted) return
+        outageTries = 0
         _state.value = current.copy(loading = true, error = null, lastRoundEmpty = false, untilEnd = untilEnd)
         val awake = holdAwakeWhileSearching()
         job = scope.launch {
@@ -238,6 +243,7 @@ object UserPostSearchRunner {
                         progress = activeSession.progress)
                 }
             }
+            outageTries = 0
             val more = keepGoing && !activeSession.exhausted
             // 멈춘 뒤 끝난 요청이 찾는 중 표시를 다시 켜지 않게 한다.
             currentCoroutineContext().ensureActive()
@@ -253,6 +259,11 @@ object UserPostSearchRunner {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 오래 도는 '처음 글까지'는 잠깐 끊긴 인터넷에 멈추지 않는다: 찾는 중인 채로 쉬었다 같은 곳부터 다시 찾는다.
+            if (keepGoing && e is UserPostSearchException && !e.blocked && !activeSession.exhausted && outageTries < LIST_READ_RETRIES) {
+                delay(outageDelayMillis(outageTries++))
+                return true
+            }
             // '처음 글까지' 모드는 남겨 둬서, 돌아와 다시 시도할 때 이어서 끝까지 찾는다. 화면은 찾는 중일 때만 이 값을 본다.
             updateIfCurrent(activeSession) {
                 it.copy(loading = false, exhausted = activeSession.exhausted, progress = activeSession.progress,

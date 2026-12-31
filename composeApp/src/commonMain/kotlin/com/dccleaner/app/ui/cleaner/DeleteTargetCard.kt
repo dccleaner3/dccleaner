@@ -16,7 +16,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Snackbar
@@ -77,7 +76,9 @@ import com.dccleaner.app.ui.screen.SheetTopSpacer
 internal fun deleteTypeLabel(type: String) = if (type == "posting") "게시글" else "댓글"
 
 /** 지울 대상 한 줄의 요약: 고른 갤러리 수와 적용 조건. */
-data class DeleteTargetSummary(val selectedCount: Int, val totalCount: Int, val conditions: List<String>)
+data class DeleteTargetSummary(val selectedCount: Int, val totalCount: Int, val conditions: List<String>,
+    /** 갤러리를 하나만 골랐으면 그 이름. 잘 골랐는지 카드에서 바로 보인다. */
+    val onlyGallery: String? = null)
 
 /**
  * 무엇을 지울지: 게시글·댓글 두 타일. 타일을 누르면 켜고 끄고, 켠 타일의 [설정]을 누르면 그 종류의 갤러리·조건 시트가 열린다.
@@ -189,10 +190,12 @@ private fun TargetTile(
         Spacer(Modifier.height(8.dp))
         val countLoading = loading && itemCount?.first()?.isDigit() != true
         // 조건이 있으면 계정 전체 수를 크게 두지 않는다(그만큼 다 지우는 것으로 읽힌다). 작성순(최근부터)은 거르는 조건이 아니다.
-        val filtered = checked && !listFailed && !countLoading && itemCount?.first()?.isDigit() == true && summary.conditions.any { isFilter(it) }
+        val partial = summary.selectedCount in 1 until summary.totalCount
+        val filtered = checked && !listFailed && !countLoading && itemCount?.first()?.isDigit() == true && (partial || summary.conditions.any { isFilter(it) })
         (if (countLoading) "불러오는 중" else itemCount)?.let {
             if (filtered) Text("전체 ${it}개 중", style = MaterialTheme.typography.bodySmall.tabularNums, color = uiColors.textSecondary, maxLines = 1)
             BasicText(when {
+                    filtered && summary.conditions.none { c -> isFilter(c) } -> "고른 갤러리만"
                     filtered -> "조건에 맞는 ${if (type == "posting") "글" else "댓글"}만"
                     it.first().isDigit() -> "${it}개"
                     else -> it
@@ -219,6 +222,7 @@ private fun TargetTile(
         // 조건이 걸려 있으면 전체를 다 지우는 게 아니라는 것을 진하게 알린다.
         if (checked && !noGallery && !listFailed) Text(
             tileConditionText(summary),
+            Modifier.padding(top = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             fontWeight = if (summary.conditions.isEmpty()) null else FontWeight.SemiBold,
             color = if (summary.conditions.isEmpty()) uiColors.textSecondary else uiColors.primary,
@@ -247,7 +251,7 @@ private fun TargetTile(
 }
 
 /** 지울 범위를 좁히는 조건인지. 최근부터 지우기(순서)와 삭제 제한 말머리(범위를 넓힘)는 아니다. */
-private fun isFilter(line: String) = !line.endsWith("부터 지워요") && !line.startsWith("삭제 제한 말머리")
+internal fun isFilter(line: String) = !line.endsWith("부터 지워요") && !line.startsWith("삭제 제한 말머리")
 
 /** 타일 안 조건 줄. 조건이 여럿이면 종류 이름만. */
 internal fun tileConditionText(summary: DeleteTargetSummary): String = when (summary.conditions.size) {
@@ -263,6 +267,7 @@ internal fun tileConditionText(summary: DeleteTargetSummary): String = when (sum
 private fun galleriesText(summary: DeleteTargetSummary): String = when {
     summary.totalCount == 0 -> "갤러리 없음"
     summary.selectedCount == summary.totalCount -> "갤러리 전체 ${summary.totalCount}개"
+    summary.selectedCount == 1 && summary.onlyGallery != null -> summary.onlyGallery
     else -> "갤러리 ${summary.selectedCount}개"
 }
 
@@ -299,6 +304,8 @@ private fun conditionName(line: String): String = when {
     line.startsWith("댓글 ") && line.endsWith("미만인 글만 지워요") -> "댓글 수"
     line.startsWith("조회 ") -> "조회 수"
     line.startsWith("제목이 정규식") -> "제목 정규식"
+    line.startsWith("제목에 ") -> "제목"
+    line.startsWith("내용에 ") -> "내용"
     line.startsWith("내용이 정규식") -> "내용 정규식"
     line.startsWith("내 글에 단 댓글 또는 디시콘") -> "내 글·디시콘 댓글"
     line.startsWith("내 글에 단 댓글") -> "내 글 댓글"
@@ -322,7 +329,7 @@ fun DeleteTargetSheet(
     /** 조건을 모두 빼고 되돌리는 함수를 돌려준다. */
     onResetConditions: (() -> (() -> Unit))? = null
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden })
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // 흰 카드가 떠 보이게 시트 바탕은 화면 바탕색으로 둔다.
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, sheetGesturesEnabled = false, dragHandle = SheetTopSpacer, containerColor = uiColors.background) {
         DeleteTargetSheetContent(uiColors, type, onDismiss, galleries, conditions, onResetConditions)

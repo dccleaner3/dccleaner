@@ -1,10 +1,11 @@
 package com.dccleaner.app.ui.screen
 
+import com.dccleaner.app.runtime.LOGIN_LOST_STOP_MESSAGE
 import com.dccleaner.app.storage.deleteStopTraceStore
 import com.dccleaner.app.storage.guestbookStopTraceStore
 import com.dccleaner.app.runtime.GuestbookDrafts
 import com.dccleaner.app.runtime.KeepGuestbookDraft
-import com.dccleaner.app.runtime.clearsUsersAfterSend
+import com.dccleaner.app.runtime.usersAfterSend
 import com.dccleaner.app.runtime.stopTraceSupersededByFast
 import com.dccleaner.app.ui.cleaner.twoCaptchaKeyAfterCheck
 import com.dccleaner.app.ui.cleaner.twoCaptchaKeyForTask
@@ -23,6 +24,11 @@ import com.dccleaner.app.model.DeleteConditions
 import com.dccleaner.app.model.conditionLines
 import com.dccleaner.app.util.openLink
 import androidx.activity.compose.BackHandler
+import com.dccleaner.app.dm.DmCenter
+import com.dccleaner.app.dm.DmCheck
+import com.dccleaner.app.dm.DmPhoneAlerts
+import com.dccleaner.app.dm.LocalDm
+import com.dccleaner.app.ui.dm.DmNav
 import com.dccleaner.app.BuildConfig
 import com.dccleaner.app.model.*
 import com.dccleaner.app.model.dccleanerUiColors
@@ -127,6 +133,9 @@ fun DcinsideScreen(
     /** 방명록 결과 알림으로 들어오면 방명록 탭을 연다. */
     openGuestbook: Boolean = false,
     onOpenGuestbookConsumed: () -> Unit = {},
+    /** 새 디엠 알림으로 들어오면 디엠 화면을 연다. */
+    openDm: Boolean = false,
+    onOpenDmConsumed: () -> Unit = {},
     /** 초고속 삭제 결과 알림으로 들어오면(값: 작업 ID) 클리너 탭과 그 작업의 진행 창(결과)을 연다. 앱을 새로 켰으면 로그인해 작업을 읽은 뒤. */
     openFastResult: String? = null,
     onOpenFastResultConsumed: () -> Unit = {},
@@ -159,6 +168,9 @@ fun DcinsideScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val uiColors = remember(isDarkTheme) { dccleanerUiColors(isDarkTheme) }
 
+
+    remember(appContext) { DmCheck.configure(appContext) }
+    LaunchedEffect(session.loginInfo.value?.userId) { if (session.loginInfo.value != null) DmCenter.attach(cleaner) }
 
     var id by session.id
     var pw by session.password
@@ -397,6 +409,10 @@ fun DcinsideScreen(
     LaunchedEffect(isServiceConnected, isServiceDeleting) {
         if (isServiceConnected && !isServiceDeleting) withContext(Dispatchers.IO) { stopTraceStore.markStopped() }
     }
+    // 로그인이 풀려 멈췄으면 진행 창이 닫힌다. 다시 로그인한 뒤 클리너 탭 한 줄로 알리게 멈춤 표시를 다시 읽는다.
+    LaunchedEffect(sessionExpired, isServiceDeleting, stopReason) {
+        if (sessionExpired && !isServiceDeleting && stopReason == LOGIN_LOST_STOP_MESSAGE) stopTrace = stopTraceStore.load()
+    }
     // 같은 계정의 초고속 작업이 돌면 멈춘 일반 삭제를 이어받은 것이라 멈춤 표시를 지운다(넘기기 때와 같다).
     LaunchedEffect(proxyCleaner.hasActiveJob, loginInfo?.userId) {
         if (stopTraceSupersededByFast(stopTrace, loginInfo?.userId, proxyCleaner.hasActiveJob)) {
@@ -544,7 +560,8 @@ fun DcinsideScreen(
     }
 
     LaunchedEffect(userDataRefreshRequest) {
-        if (userDataRefreshRequest == 0) return@LaunchedEffect
+        // 로그아웃하는 중이면 이 화면에 로그인 칸이 떠 고른 계정을 먼저 써 버리지 않게 둔다.
+        if (userDataRefreshRequest == 0 || logoutStarted) return@LaunchedEffect
         lastUserDataRefreshAt = SystemClock.elapsedRealtime()
 
         val uiLoginId = cleaner.getUserId()
@@ -655,8 +672,8 @@ fun DcinsideScreen(
             showGuestbookProgressDialog = true
         }
         if (guestbookTaskWasRunning && !serviceGuestbookIsSending) {
-            // 끝까지 보냈으면 명단만 비운다(저장된 초안은 서비스가 비운다, GuestbookDrafts.afterSend).
-            if (clearsUsersAfterSend(serviceGuestbookProgress)) guestbookUserListText = ""
+            // 끝까지 보냈으면 명단에 실패한 사람만 남긴다(저장된 초안은 서비스가 고친다, GuestbookDrafts.afterSend).
+            usersAfterSend(serviceGuestbookProgress)?.let { guestbookUserListText = it }
             // 로그인이 풀려 멈췄으면 새로고침이 로그인 칸에 채워 둔 아이디를 지우므로 건너뛴다.
             // 일반 삭제 중에는 숫자를 흔들지 않는다(지운 만큼 두 번 빠진다). 삭제가 끝나면 다시 읽는다.
             if (cleaner.getUserId().isNotBlank() && !isServiceDeleting) requestUserDataRefresh()
@@ -811,6 +828,13 @@ fun DcinsideScreen(
             onOpenGuestbookConsumed()
         }
     }
+    LaunchedEffect(openDm) {
+        if (openDm) {
+            selectedTab = DM_TAB
+            onOpenDmConsumed()
+        }
+    }
+    LaunchedEffect(DmNav.invited) { if (DmNav.invited != null) selectedTab = DM_TAB }
     LaunchedEffect(openFastResult) {
         openFastResult?.let {
             selectedTab = 0
@@ -824,7 +848,7 @@ fun DcinsideScreen(
     val rankingRunning = com.dccleaner.app.ranking.GalleryRankingRunner.state.collectAsStateWithLifecycle().value is
         com.dccleaner.app.ranking.GalleryRankingState.Running
     val working = isServiceDeleting || serviceGuestbookIsSending || commentCleanerRunning ||
-        proxyCleaner.job?.isActive == true || rankingRunning
+        proxyCleaner.job?.isActive == true || rankingRunning || DmCenter.state.collectAsStateWithLifecycle().value.enabled
     LaunchedEffect(working) { if (working) onWorkStarted() }
 
     LaunchedEffect(stoppedLoginId) {
@@ -1083,13 +1107,15 @@ fun DcinsideScreen(
     // 그 화면을 열면 이미 와 있던 알림을 지운다(결과가 화면에 있다).
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    LaunchedEffect(resumed) { if (resumed) withContext(Dispatchers.IO) { DmCheck.resume(appContext) } }
     val loggedIn = loginInfo != null
-    LaunchedEffect(resumed, selectedTab, loggedIn) {
+    LaunchedEffect(resumed, selectedTab, loggedIn, DmNav.openPeer) {
         if (!resumed) return@LaunchedEffect
         when (selectedTab) {
             RANKING_TAB -> GalleryRankingService.cancelResultNotification(appContext)
             0 -> if (loggedIn) DcCleanerNotifier(appContext).cancelDeletionResultNotifications(serviceTaskLoginId.ifBlank { loginInfo?.userId })
             GUESTBOOK_TAB -> DcCleanerNotifier(appContext).cancelGuestbookNotification()
+            DM_TAB -> { DcCleanerNotifier(appContext).cancelDmNotification(); DmPhoneAlerts.of(appContext).refresh() }
             3 -> DcCleanerNotifier(appContext).cancelChargeNotification()
             COMMENT_CLEANER_TAB -> DcCleanerNotifier(appContext).cancelCommentCleanerFailingNotification()
         }
@@ -1103,7 +1129,7 @@ fun DcinsideScreen(
         (serviceTaskLoginId.isNotBlank() && !serviceTaskLoginId.equals(loginInfo?.userId, ignoreCase = true)))
     val backTarget = backTab(loginInfo != null, deleteBlocksScreen, selectedTab)
     BackHandler(enabled = backTarget != null) {
-        backTarget?.let { selectedTab = it }
+        backTarget?.let { if (!DmNav.closeChat(selectedTab)) selectedTab = it }
     }
 
     /** 삭제 시작 창을 연다(검사·세션 확인 포함). */
@@ -1166,7 +1192,7 @@ fun DcinsideScreen(
         commentCount = loginInfo?.comment_num?.filter(Char::isDigit)?.toIntOrNull() ?: 0,
         loading = galleryListLoading || isLoggingIn,
         reload = { requestUserDataRefresh() }
-    )) {
+    ), LocalDm provides DmCenter) {
     PublishShownDeleteProgress(screenState)
     DccleanerScreenContent(
         state = screenState,
@@ -1247,6 +1273,7 @@ fun DcinsideScreen(
                     try {
                         deletionSessionCheckJob?.cancelAndJoin()
                         serviceManager.stopForLogout()
+                        DmCenter.logout()
                         cleaner.clearSession()
                         suspendCancellableCoroutine<Unit> { continuation ->
                             CookieManager.getInstance().removeAllCookies { continuation.resume(Unit) }
@@ -1263,6 +1290,7 @@ fun DcinsideScreen(
                         throw error
                     } catch (error: Exception) {
                         logoutStarted = false
+                        com.dccleaner.app.ui.card.AccountSwitch.set(null)
                         errorMessage = error.message ?: "로그아웃하지 못했어요. 다시 시도해 주세요."
                         showErrorDialog = true
                     } finally {

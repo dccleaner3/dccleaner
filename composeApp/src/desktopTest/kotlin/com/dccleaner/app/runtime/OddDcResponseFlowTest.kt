@@ -241,11 +241,11 @@ class OddDcResponseFlowTest {
     }
 
     /**
-     * "내 글에 단 댓글만": 원글을 못 읽으면(5xx) 글 조건처럼 실패로 세어 3번 연속이면 멈춘다(예전엔 모두 남기고 "완료").
+     * "내 글에 단 댓글만": 원글을 못 읽으면(5xx) 글 조건처럼 실패로 세어 10번 연속이면 멈춘다(예전엔 모두 남기고 "완료").
      * 원글을 읽을 수 있게 된 뒤 같은 설정으로 다시 시작하면 남은 댓글을 다시 확인해 지운다.
      */
     @Test fun unreadableOriginalPostStopsInsteadOfKeepingEverything() = runBlocking {
-        for (newest in listOf(false, true)) Run { add("comment", "22", "프로그래밍", "programming", 5) }.use { run ->
+        for (newest in listOf(false, true)) Run { add("comment", "22", "프로그래밍", "programming", 12) }.use { run ->
             var postPage = FakeDc.Reply(500, "")
             run.dc.route = { run.gallog.route(it) ?: if (it.url.host == "gall.dcinside.com") postPage else FakeDc.Reply(404, "") }
             assertTrue(run.controller.startDeletion(listOf("22"), "comment", mapOf("22" to "갤러리22"), recordGuestbookLog = false,
@@ -260,14 +260,14 @@ class OddDcResponseFlowTest {
                 deleteNewestFirst = newest, myPostFilterEnabled = true))
             run.awaitStopped("newest=$newest 다시 시작")
             assertTrue(run.controller.isCompleted.value, run.log)
-            assertEquals(5, run.gallog.deleteCalls.size, "newest=$newest")
+            assertEquals(12, run.gallog.deleteCalls.size, "newest=$newest")
             assertEquals(0, run.gallog.live("comment").size, "newest=$newest")
         }
     }
 
     /**
      * "내 글에 단 댓글만"에서 띄엄띄엄 원글을 못 읽은 댓글은 "못 지움"으로 세고 원글 확인 필요 표시를 남긴다(예전엔 "남김").
-     * 못 지운 것 다시 시도는 그 댓글만 원글을 다시 읽는다: 또 못 읽으면 못 지움(3번 연속이면 멈춘다),
+     * 못 지운 것 다시 시도는 그 댓글만 원글을 다시 읽는다: 또 못 읽으면 못 지움(10번 연속이면 멈춘다),
      * 남의 글이면 남기고, 내 글이거나 원글이 지워졌으면(404) 지운다. 번호만 보고 남의 글에 단 댓글을 지우지 않는다.
      */
     @Test fun unreadableOriginalPostIsFailedAndRetryChecksItAgain() = runBlocking {
@@ -296,11 +296,11 @@ class OddDcResponseFlowTest {
             assertEquals(listOf("1", "3", "5"), first.failures.commentNumbers.sorted(), label)
             assertEquals(setOf("1", "3", "5"), first.failures.postChecks.keys, label)
 
-            // 다시 시도 1: 원글을 또 못 읽는다 → 지우지 않고 3번째에서 멈춘다.
+            // 다시 시도 1: 원글을 또 못 읽는다 → 지우지 않고 못 지움으로 남긴다.
             run.controller.startTask(first.retryTask("")!!)
             run.awaitStopped("$label 다시 시도 1")
-            assertFalse(run.controller.isCompleted.value, "$label ${run.log}")
-            assertEquals(FAILURE_STREAK_PAUSE_MESSAGE, run.controller.stopReason.value, label)
+            assertTrue(run.controller.isCompleted.value, "$label ${run.log}")
+            assertEquals(3, run.controller.runResult.value?.counts?.failed, label)
             assertEquals(listOf("2", "4"), run.gallog.deleteCalls.sorted(), "$label 못 읽었는데 지움")
 
             // 다시 시도 2: 하나는 남의 글, 하나는 내 글, 하나는 지워진 원글(404) → 남의 글에 단 댓글만 남기고 지운다.

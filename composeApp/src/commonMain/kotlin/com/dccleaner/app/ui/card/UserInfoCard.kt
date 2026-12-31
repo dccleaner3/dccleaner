@@ -6,6 +6,10 @@ import com.dccleaner.app.model.*
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,12 +40,16 @@ fun GallogBlockedLine(uiColors: UiColors, modifier: Modifier = Modifier) {
     }
 }
 
-/** 제목 줄 오른쪽의 계정. 글·댓글 수는 클리너 탭 "무엇을 지울까요" 줄에 있어 이름만 둔다. */
+/** 제목 줄 오른쪽의 계정. 누르면 계정 목록이 뜬다. 글·댓글 수는 클리너 탭 "무엇을 지울까요" 줄에 있어 이름만 둔다. */
 @Composable
-fun AccountChip(uiColors: UiColors, nickname: String, profileImage: ImageBitmap?, modifier: Modifier = Modifier) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-        Text(nickname, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        ProfileImage(uiColors, profileImage, 36.dp)
+fun AccountChip(uiColors: UiColors, nickname: String, profileImage: ImageBitmap?, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier, contentAlignment = Alignment.CenterEnd) {
+        Row(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button, onClickLabel = "계정 바꾸기", onClick = onClick).heightIn(min = 44.dp).padding(start = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(nickname, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = uiColors.textSecondary, modifier = Modifier.padding(start = 2.dp, end = 6.dp).size(18.dp))
+            ProfileImage(uiColors, profileImage, 36.dp)
+        }
     }
 }
 

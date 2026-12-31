@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.dialog
 
+import com.dccleaner.app.platform.FullScreenDialogWindow
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.TextAutoSize
@@ -40,6 +41,7 @@ fun CaptchaDialog(
     note: String? = null
 ) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        FullScreenDialogWindow()
         CaptchaDialogContent(uiColors, onOpenGallog, onClose, onStop, methodPicker, note)
     }
 }

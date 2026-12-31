@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.guestbook
 
+import com.dccleaner.app.ui.theme.ignoringEarlyPress
 import com.dccleaner.app.text.grouped
 import com.dccleaner.app.network.LIST_LINK_KEEP_MS
 import com.dccleaner.app.network.loadListLinks
@@ -131,7 +132,7 @@ fun GuestbookTabContent(
     // 막혀서 쉬는 중(최대 1분). 멈춘 것처럼 보이지 않게 알린다.
     var linkResting by remember { mutableStateOf(false) }
     val latestMessageText by rememberUpdatedState(messageText)
-    // 확인을 마친 보낼 명단. 칸의 글이 바뀌면(직접 고치든, 진행 창의 "실패한 N명 다시 보내기"·"보내지 않은 N명만 남기기"든) 버린다.
+    // 확인을 마친 보낼 명단. 칸의 글이 바뀌면(직접 고치든, 진행 창의 "다시 보낼 N명 받는 사람에 넣기"·"보내지 않은 N명만 남기기"든) 버린다.
     var resolvedUserIds by remember(userListText) { mutableStateOf<List<String>?>(null) }
     var cachedSkippedCount by remember(userListText) { mutableStateOf(0) }
     // 링크로 불러온 명단에서 식별코드 꼴이 아니라 건너뛴 줄 수.
@@ -297,6 +298,8 @@ fun GuestbookTabContent(
             val statusText = when {
                 linkResting -> "사이트가 요청을 막아 잠시 쉬었다 다시 읽어요"
                 isLoadingRawList -> "명단 불러오는 중"
+                // 바로 위 빨간 안내가 같은 말을 한다.
+                resolved?.isEmpty() == true && rawListError == allCachedMessage && linkSkippedLines == 0 -> null
                 resolved != null -> buildString {
                     append("${grouped((resolved.size).toLong())}명에게 보내요")
                     if (cachedSkippedCount > 0) append(" · 이미 보낸 ${grouped((cachedSkippedCount).toLong())}명은 빼요")
@@ -517,6 +520,7 @@ fun GuestbookTabContent(
             justSent = justSentIds?.let { sameRecipients(it, confirmIds) } == true,
             noSentRecord = !cacheEnabled,
             secret = secret,
+            recipients = confirmIds,
             onConfirm = {
                 // 창이 사라지기 전에 한 번 더 눌린 것은 버린다(첫 누름이 명단을 비웠다). 같은 사람에게 두 번 가지 않게.
                 if (resolvedUserIds == null) return@GuestbookConfirmDialog
@@ -610,7 +614,7 @@ fun GuestbookRecipientsInsertDialog(
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (links) DialogButtons("명단 바꾸기", onReplace, "취소", onDismiss)
                 else {
-                    DialogButtons("더하기", onAdd, "명단 바꾸기", onReplace)
+                    DialogButtons("더하기", onAdd, "명단 바꾸기", ignoringEarlyPress(onReplace))
                     TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("취소", color = uiColors.textSecondary) }
                 }
             }

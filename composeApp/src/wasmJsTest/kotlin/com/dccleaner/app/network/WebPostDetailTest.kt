@@ -170,7 +170,7 @@ class WebPostDetailTest {
         runUntilStopped(controller)
         assertEquals(setOf("1", "4"), fake.deleteForms.map { it["no"] }.toSet())
         assertEquals(listOf("2", "3", "5", "6"), fake.posts.getValue("posting").map { it.no })
-        assertEquals(6, board.gets.size)
+        assertEquals(7, board.gets.size, "못 읽은 5번만 한 번 더 연다")
         board.gets.zipWithNext().forEach { (a, b) -> assertTrue(b.first - a.first >= POST_REQUEST_DELAY_MILLIS, "글 열기 간격 ${b.first - a.first}") }
     }
 

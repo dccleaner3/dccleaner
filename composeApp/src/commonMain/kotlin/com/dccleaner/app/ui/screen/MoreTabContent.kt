@@ -1,5 +1,8 @@
 package com.dccleaner.app.ui.screen
 
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.runtime.collectAsState
+import com.dccleaner.app.dm.LocalDm
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -86,10 +89,13 @@ internal fun MoreTabContent(
     onContact: () -> Unit,
     onAppInfo: () -> Unit,
     onOpenPrivacy: () -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    onOpenDm: () -> Unit = {}
 ) {
     val features = LocalScreenFeatures.current
     val all = features.moreTools
+    val dm = LocalDm.current
+    val dmUnread = dm?.state?.collectAsState()?.value?.let { it.unread + it.requests.size } ?: 0
     // 아이폰 사파리판은 댓글 자동 정리가 없고 갤창랭킹은 Userscripts 권한이 있을 때만(features).
     val tools = listOfNotNull(
         if (features.commentCleaner) Tool("댓글 자동 정리", "새로 쓴 내 글에 달린 차단할 댓글을 지워요", commentCleanerStatus,
@@ -97,6 +103,8 @@ internal fun MoreTabContent(
             Icons.Outlined.AutoDelete, onOpenCommentCleaner) else null,
         if (features.galleryRanking) Tool("갤창랭킹", "갤러리 활동 순위를 만들어요", rankingStatus, uiColors.primary,
             Icons.Outlined.Leaderboard, onOpenRanking) else null,
+        if (dm != null) Tool("디엠", "디시 이용자와 1:1로 대화해요", if (dmUnread > 0) "새 글 $dmUnread" else null, uiColors.primary,
+            Icons.AutoMirrored.Outlined.Send, onOpenDm) else null,
         if (all) Tool("방명록", "여러 사람의 방명록에 한 번에 글을 남겨요", guestbookStatus, uiColors.primary,
             Icons.Outlined.Forum, onOpenGuestbook) else null,
         if (all) Tool("반고닉 글 찾기", "한 사람이 갤러리에 쓴 글을 모아요", userPostsStatus, uiColors.primary,
@@ -129,7 +137,7 @@ internal fun MoreTabContent(
             if (features.guestbookLog) AppRow(uiColors, "내 방명록에 기록 남기기",
                 Modifier.toggleable(value = recordGuestbookLog, enabled = !deleting, role = Role.Switch, onValueChange = onRecordGuestbookLogChange),
                 icon = Icons.Outlined.EditNote,
-                description = if (deleting) "지금 삭제가 끝나면 바꿀 수 있어요" else "일반 삭제 뒤 지운 개수를 적어요") {
+                description = if (deleting) "지금 삭제가 끝나면 바꿀 수 있어요" else "일반 삭제 뒤 지운 개수를 적어요. 남도\u00A0볼\u00A0수\u00A0있어요") {
                 Switch(checked = recordGuestbookLog, onCheckedChange = null, enabled = !deleting, colors = dccleanerSwitchColors(uiColors))
             }
             AppRow(uiColors, "도움말", icon = Icons.AutoMirrored.Outlined.HelpOutline, onClick = onOpenManual)

@@ -156,7 +156,7 @@ internal fun postDeleteConditionSummary(options: List<DeleteFilterOption>): Stri
     val age = options.firstOrNull { it.type == DeleteFilterType.AGE_DAYS }
     val regex = options.firstOrNull { it.type == DeleteFilterType.POST_TITLE_REGEX }
     val firstStage = listOfNotNull(age?.let { agePhrase(it, joined = regex != null) },
-        regex?.let { "제목이 ‘${it.value}’ 정규식과 ${if (it.negate) "맞지\u00A0않는" else "맞는"}" })
+        regex?.let { com.dccleaner.app.model.regexPhrase("제목", it.value, it.negate) })
     val secondStage = options.mapNotNull {
         when (it.type) {
             DeleteFilterType.RECOMMEND -> "추천 ${it.value}개 미만"

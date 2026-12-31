@@ -69,7 +69,7 @@ class UiRefreshTest {
         compose.setContent {
             DccleanerTheme(darkTheme = false) {
                 com.dccleaner.app.ui.card.AccountChip(dccleanerUiColors(false), "테스트 계정",
-                    com.dccleaner.app.ui.screen.rememberUserProfileImage(""))
+                    com.dccleaner.app.ui.screen.rememberUserProfileImage(""), onClick = {})
             }
         }
         compose.onNodeWithText("테스트 계정").assertIsDisplayed()

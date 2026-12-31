@@ -53,11 +53,16 @@ data class DeleteFailures(
 data class DeleteRunResult(
     val loginId: String, val counts: DeleteItemCounts, val failures: DeleteFailures,
     /** 목록 줄을 읽지 못해 건너뛴 갤러리 수(끝 요약·알림에 알린다). */
-    val unreadGalleries: Int = 0
+    val unreadGalleries: Int = 0,
+    /** 추천·댓글·조회 수를 볼 수 없어(폐쇄된 갤러리 등) 남긴 글 수. */
+    val uncheckedKept: Int = 0
 )
 
 /** 건너뛴 갤러리 안내(끝 요약 줄·완료 알림 공통). */
 fun unreadGalleriesNote(count: Int): String = "갤러리 ${count}개는 목록을 읽지 못해 건너뜀"
+
+/** 조건을 확인할 수 없어 남긴 글 안내(완료 알림). */
+fun uncheckedKeptNote(count: Int): String = "확인 못 한 글 ${count}개는 남김"
 
 /** 일반 삭제가 멈춘 까닭([com.dccleaner.app.runtime.DccleanerExecutionEngine.stopReason])에서 사용자가 중단한 경우. */
 const val USER_STOPPED_REASON = "user_stopped"

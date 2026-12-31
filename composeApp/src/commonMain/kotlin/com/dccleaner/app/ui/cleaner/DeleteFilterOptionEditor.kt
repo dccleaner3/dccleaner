@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -91,8 +92,8 @@ internal enum class DeleteFilterType(val label: String, val maxDigits: Int = 0) 
     RECOMMEND("추천 수", 6),
     COMMENT_COUNT("댓글 수", 6),
     VIEW_COUNT("조회 수", 6),
-    POST_TITLE_REGEX("제목 정규식"),
-    COMMENT_CONTENT_REGEX("댓글 정규식"),
+    POST_TITLE_REGEX("제목"),
+    COMMENT_CONTENT_REGEX("댓글 내용"),
     AGE_DAYS("작성일", 4);
 
     val numeric: Boolean get() = maxDigits > 0
@@ -141,7 +142,8 @@ private fun DeleteFilterOption.regexError(label: String): String? = when (deleti
     "matches_empty" -> runCatching { value.validateDeletionRegex(enabled = true, label = label) }.exceptionOrNull()?.message
     // "~가 없는 것"을 (?!…)로 쓰려던 사람에게는 바로 위의 "맞지 않는 것만"을 알려 준다.
     else -> if ("(?!" in value || "(?<!" in value) "(?!…)는 쓸 수 없어요. ‘~가 없는 ${if (label.startsWith("댓글")) "댓글" else "글"}’은 그 말만 쓰고 위에서 ‘맞지 않는 ${if (label.startsWith("댓글")) "댓글" else "글"}만’을 골라 주세요"
-        else "정규식 문법이 맞지 않아요 (전후방 탐색·역참조는 쓸 수 없어요)"
+        else com.dccleaner.app.model.literalRegex(value)?.let { "정규식 문법이 맞지 않아요\n글자 그대로 찾으려면 이렇게 써요: $it" }
+            ?: "정규식 문법이 맞지 않아요 (전후방 탐색·역참조는 쓸 수 없어요)"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -321,11 +323,15 @@ internal fun DeleteFilterSheetContent(
     onClose: () -> Unit,
     onDone: () -> Unit
 ) {
-    Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding()) {
+    BoxWithConstraints(Modifier.fillMaxWidth().imePadding().navigationBarsPadding()) {
+    // 폰을 눕히고 자판을 올리면 제목·완료만 남아 입력 칸이 사라진다. 낮으면 제목·완료도 같이 스크롤해, 누른 칸이 보이는 자리로 온다.
+    val low = maxHeight < 260.dp
+    val scroll = rememberScrollState()
+    Column(if (low) Modifier.verticalScroll(scroll) else Modifier) {
         Box(Modifier.padding(horizontal = 20.dp)) {
             SheetHeader(type.label, subtitle = if (editingExisting) "조건 수정" else "조건 추가", onClose = onClose)
         }
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Column((if (low) Modifier else Modifier.weight(1f, fill = false).verticalScroll(scroll)).padding(horizontal = 20.dp, vertical = 8.dp)) {
             if (type == DeleteFilterType.AGE_DAYS) {
                 SegmentedPick(uiColors, listOf(false to "지난 ${item}만", true to "최근에 쓴 ${item}만"), draftRecent, onRecentChange)
                 Spacer(Modifier.height(8.dp))
@@ -371,6 +377,10 @@ internal fun DeleteFilterSheetContent(
                     Box(Modifier.heightIn(min = 44.dp).padding(top = 4.dp)) {
                         // 정규식은 쓰는 법(못 쓰는 문법·AI에게 물을 글) 링크를 안내 끝에, 오류면 오류 아래 따로 둔다.
                         if (type.isRegex && (error != null || result != null)) Column {
+                            // 큰 글씨에서도 완료 버튼에 안 가리게 결과보다 먼저 둔다.
+                            if (error == null) com.dccleaner.app.model.regexInputNote(draftValue, draftNegate)?.let {
+                                Text(it.keepWords(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = uiColors.warningText)
+                            }
                             if (error != null) Text(error.keepWords(), style = MaterialTheme.typography.bodyMedium)
                             else Text(result!!.keepWords(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                             if (error == null && option.leavesLongComments())
@@ -392,6 +402,7 @@ internal fun DeleteFilterSheetContent(
             )
         }
         SheetDoneBar(uiColors, onDone = onDone)
+    }
     }
 }
 
@@ -432,8 +443,8 @@ private val REGEX_HELP_URL = helpPage("help") + "#regex"
 private const val REGEX_HELP_LABEL = "정규식 도움말 ›"
 
 private fun regexHint(type: DeleteFilterType, negate: Boolean): String {
-    val (field, item) = if (type == DeleteFilterType.POST_TITLE_REGEX) "제목" to "글" else "내용" to "댓글"
-    val base = "${field}이 정규식과 ${if (negate) "맞지 않는" else "맞는"} ${item}만 지워요"
+    val item = if (type == DeleteFilterType.POST_TITLE_REGEX) "글" else "댓글"
+    val base = "이 말이 ${if (negate) "안\u00A0들어간" else "들어간"} ${item}만 지워요"
     // 둘째 줄로 내려 링크가 문장 중간에서 끊기지 않게.
     return if (negate && type == DeleteFilterType.COMMENT_CONTENT_REGEX) "$base\n$LONG_COMMENT_NOTE" else base
 }
@@ -461,8 +472,11 @@ internal fun DeleteFilterOption.valueText(item: String): String = when (type) {
     DeleteFilterType.COMMENT_COUNT -> "댓글 ${value}개 미만인 글"
     DeleteFilterType.VIEW_COUNT -> "조회 ${value}회 미만인 글"
     // 방향을 앞에 두고 정규식을 다음 줄에 둔다. 식이 길어도 "맞지 않는"이 먼저 보이게.
-    DeleteFilterType.POST_TITLE_REGEX, DeleteFilterType.COMMENT_CONTENT_REGEX ->
-        "${if (type == DeleteFilterType.POST_TITLE_REGEX) "제목" else "내용"}이 정규식과 ${if (negate) "맞지 않는" else "맞는"} $item\n$value"
+    DeleteFilterType.POST_TITLE_REGEX, DeleteFilterType.COMMENT_CONTENT_REGEX -> {
+        val field = if (type == DeleteFilterType.POST_TITLE_REGEX) "제목" else "내용"
+        if (com.dccleaner.app.model.isPlainWord(value)) "${com.dccleaner.app.model.regexPhrase(field, value, negate)} $item"
+        else "${field}이 정규식과 ${if (negate) "맞지 않는" else "맞는"} $item\n$value"
+    }
     DeleteFilterType.AGE_DAYS -> "${agePhrase(this, joined = false)}\u00A0$item"
 }
 
@@ -492,7 +506,7 @@ private fun DeleteFilterType.inputLabel(): String = when (this) {
     DeleteFilterType.RECOMMEND -> "추천 수"
     DeleteFilterType.COMMENT_COUNT -> "댓글 수"
     DeleteFilterType.VIEW_COUNT -> "조회 수"
-    DeleteFilterType.POST_TITLE_REGEX, DeleteFilterType.COMMENT_CONTENT_REGEX -> "정규식"
+    DeleteFilterType.POST_TITLE_REGEX, DeleteFilterType.COMMENT_CONTENT_REGEX -> "찾을 말 (정규식도 돼요)"
     DeleteFilterType.AGE_DAYS -> "일수"
 }
 
@@ -508,6 +522,6 @@ private fun DeleteFilterType.placeholder(): String = when (this) {
     DeleteFilterType.RECOMMEND, DeleteFilterType.COMMENT_COUNT -> "예: 2"
     DeleteFilterType.VIEW_COUNT -> "예: 100"
     // 빈 글자에도 맞는 정규식(예: ^.{0,2}$)은 모든 글에 맞아 막히므로 예시도 그렇지 않은 것으로 든다.
-    DeleteFilterType.POST_TITLE_REGEX, DeleteFilterType.COMMENT_CONTENT_REGEX -> "예: /광고|홍보/i"
+    DeleteFilterType.POST_TITLE_REGEX, DeleteFilterType.COMMENT_CONTENT_REGEX -> "예: 광고 또는 광고|홍보"
     DeleteFilterType.AGE_DAYS -> "예: 30"
 }

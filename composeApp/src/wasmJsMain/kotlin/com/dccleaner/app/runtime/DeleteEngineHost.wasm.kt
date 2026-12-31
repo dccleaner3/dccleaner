@@ -25,6 +25,8 @@ private class WebDeleteEngineHost : DeleteEngineHost {
         webDeleteRunning.update { it + 1 }
         try { return block() } finally { webDeleteRunning.update { it - 1 } }
     }
+    override val gallogSlowed: Boolean get() = WebGallogGate.slowed
+    override suspend fun awaitGallogTurn() = WebGallogGate.awaitTurn()
     override fun gallogBlockedStopMessage(): String? =
         WebGallogGate.blockedLeftMillis()?.let { "디시가 갤로그를 잠시 막았어요 · 약 ${((it + 59_999) / 60_000).coerceAtLeast(1)}분 뒤 다시 시작해 주세요" }
     // 화면 켜 두기는 웹 화면이 삭제 중에 잡는다(WebCleanerApp).

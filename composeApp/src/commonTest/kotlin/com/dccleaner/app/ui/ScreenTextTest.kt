@@ -18,6 +18,9 @@ import com.dccleaner.app.ui.cleaner.conditionNames
 import com.dccleaner.app.ui.cleaner.summaryText
 import com.dccleaner.app.ui.cleaner.tileConditionText
 import com.dccleaner.app.ui.dialog.directEstimateText
+import com.dccleaner.app.ui.dialog.DeleteScope
+import com.dccleaner.app.ui.dialog.deleteScopeTitle
+import com.dccleaner.app.ui.dialog.recipientsLine
 import com.dccleaner.app.ui.dialog.formatQuoteDuration
 import com.dccleaner.app.ui.dialog.keepWords
 import com.dccleaner.app.ui.dialog.newestFirstSlowNotice
@@ -92,6 +95,18 @@ class ScreenTextTest {
         assertEquals((2..21).map { "j$it" }, addSeenJobId(full, "j21"))
     }
 
+    @Test fun keepWordsJoinsLettersButNotInsideEmoji() {
+        assertEquals("가\u2060나 다", "가나 다".keepWords())
+        assertEquals("[\u2060😀\u2060]", "[😀]".keepWords())
+        for (emoji in listOf("👍🏽", "🇰🇷", "1️⃣")) assertEquals(emoji, emoji.keepWords())
+        assertEquals("", "".keepWords())
+    }
+
+    @Test fun recipientsShowThreeThenCount() {
+        assertEquals("a, b, c", recipientsLine(listOf("a", "b", "c")))
+        assertEquals("a, b, c 외\u00A01명", recipientsLine(listOf("a", "b", "c", "d")))
+    }
+
     @Test fun targetRowNamesConditionKinds() {
         val two = DeleteConditions(recommendFilterEnabled = true, dateFilterEnabled = true).conditionLines("posting", false)
         assertEquals("갤러리 3개 · 조건 2개 · 추천\u00A0수·작성일".keepWords(), summaryText(DeleteTargetSummary(3, 5, two)))
@@ -99,15 +114,16 @@ class ScreenTextTest {
             postContentFilterEnabled = true, postContentRegex = "광고").conditionLines("posting", true)
         assertEquals("추천\u00A0수·댓글\u00A0수…", conditionNames(many))
         assertEquals("추천\u00A0수·작성일 조건".keepWords(), tileConditionText(DeleteTargetSummary(3, 5, two)))
+        assertEquals("야구 갤러리 · 조건 없음".keepWords(), summaryText(DeleteTargetSummary(1, 5, emptyList(), "야구 갤러리")))
         assertEquals("추천\u00A0수·댓글\u00A0수 외\u00A03개".keepWords(), tileConditionText(DeleteTargetSummary(3, 5, many)))
         // 이름 안에 "·"가 있어도 하나로 센다.
         val either = listOf("내 글에 단 댓글 또는 디시콘 댓글만 지워요", "최근 7일 안에 쓴 댓글만 지워요")
         assertEquals("내\u00A0글·디시콘\u00A0댓글 외\u00A01개".keepWords(), tileConditionText(DeleteTargetSummary(3, 5, either)))
         val comments = DeleteConditions(myPostFilterEnabled = true, commentContentFilterEnabled = true, commentContentRegex = "x",
             editedType = "comment", deleteNewestFirst = true).conditionLines("comment", false)
-        assertEquals("내\u00A0글\u00A0댓글…", conditionNames(comments))
+        assertEquals("내\u00A0글\u00A0댓글·내용…", conditionNames(comments))
         // 지울 글을 거르지 않는 "최근부터"는 개수에 넣지 않는다(설정 시트의 "조건 N개"와 같게).
-        assertEquals("갤러리 3개 · 조건 2개 · 내\u00A0글\u00A0댓글…".keepWords(), summaryText(DeleteTargetSummary(3, 5, comments)))
+        assertEquals("갤러리 3개 · 조건 2개 · 내\u00A0글\u00A0댓글·내용…".keepWords(), summaryText(DeleteTargetSummary(3, 5, comments)))
         assertEquals("최근부터", conditionNames(listOf("최근 댓글부터 지워요")))
         assertEquals("작성일", conditionNames(listOf("최근 7일 안에 쓴 댓글만 지워요")))
     }
@@ -131,6 +147,20 @@ class ScreenTextTest {
         // 조건 카드가 "조건 때문에 절반"이라 한 대상은 시간당 900개로 센다: 1,800개 중 900개가 절반 속도면 30분 + 1시간.
         assertEquals("삭제 대상 1,800개".keepWords() + "\n" + "예상\u00A0약\u00A01시간\u00A030분".keepWords(),
             directEstimateText(1_800 to false, twoCaptchaConfigured = true, halvedCount = 900))
+        // 갤러리를 일부만 고르면 계정 전체 수를 지울 개수처럼 보이지 않는다.
+        assertEquals("삭제 대상 고른 갤러리 글만".keepWords() + "\n" + "예상\u00A0최대\u00A0약\u00A030분".keepWords(),
+            directEstimateText(900 to true, twoCaptchaConfigured = true, subset = deleteScopeTitle(DeleteScope(someGalleries = true, filtered = false), null)))
+        // 한쪽이 전체면 줄여 말하지 않는다.
+        val all = DeleteScope(someGalleries = false, filtered = false)
+        val some = DeleteScope(someGalleries = true, filtered = true)
+        val matching = DeleteScope(someGalleries = false, filtered = true)
+        assertEquals("고른 갤러리 글·댓글만", deleteScopeTitle(some, some))
+        assertEquals("글 일부·댓글 전체", deleteScopeTitle(some, all))
+        assertEquals("글 전체·댓글 일부", deleteScopeTitle(all, matching))
+        assertEquals("글·댓글 일부", deleteScopeTitle(matching, some))
+        assertEquals("조건에 맞는 댓글만", deleteScopeTitle(null, matching))
+        assertNull(deleteScopeTitle(all, all))
+        assertNull(deleteScopeTitle(all, null))
         assertNull(directEstimateText(0 to false, false))
         assertNull(directEstimateText(null, false))
     }

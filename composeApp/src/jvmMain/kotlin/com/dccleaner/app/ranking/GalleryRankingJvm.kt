@@ -32,7 +32,7 @@ internal actual fun defaultRankingHttp(): RankingHttp = OkHttpRankingHttp(defaul
 internal fun GalleryRankingCrawler(
     client: OkHttpClient = defaultClient,
     ownPace: CommentListPace? = null,
-    listGiveUpMillis: Long = 3 * 60_000L,
+    listGiveUpMillis: Long = GalleryRankingCrawler.MAX_BLOCK_MILLIS,
     ownPages: CommentListPace? = null,
     commentOutageGiveUpMillis: Long = GalleryRankingCrawler.MAX_BLOCK_MILLIS
 ) = GalleryRankingCrawler(OkHttpRankingHttp(client), ownPace, listGiveUpMillis, ownPages,
@@ -54,8 +54,8 @@ internal class OkHttpRankingHttp(private val client: OkHttpClient) : RankingHttp
             if (response.isSuccessful) response.body.bytes() else null
         }
 
-    // 실패 응답은 본문을 읽지 않는다(예전처럼 응답 코드만 본다).
-    private fun Response.reply() = RankingHttp.Reply(code, if (isSuccessful) body.string() else "", request.url.toString())
+    // 실패 응답은 본문을 읽지 않는다. 403만 방어망에 막힌 것인지 보려고 읽는다([CommentListPace.walled]).
+    private fun Response.reply() = RankingHttp.Reply(code, if (isSuccessful || code == 403) body.string() else "", request.url.toString())
 
     /**
      * 요청을 보내 [read]로 읽는다. 실패하면 null. OkHttp execute()는 코루틴 취소로 멈추지 않아, 취소되면 요청을 끊고(call.cancel)

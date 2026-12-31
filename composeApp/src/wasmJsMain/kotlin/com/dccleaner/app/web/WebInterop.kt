@@ -17,12 +17,12 @@ internal class WebReply(val status: Int, val text: String, val url: String, val 
 
 /** 이미지를 크게 띄워 길게 눌러 저장하게 하는 화면(PC 브라우저는 내려받기 단추도). */
 private const val SHOW_IMAGE_JS = """
-  var url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+  var url = URL.createObjectURL(new Blob([bytes], { type: /\.jpg$/.test(name) ? 'image/jpeg' : 'image/png' }));
   var box = document.createElement('div');
   box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.96);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px;box-sizing:border-box';
   var img = document.createElement('img');
   img.src = url; img.alt = name;
-  img.style.cssText = 'max-width:100%;max-height:72vh;border-radius:12px;-webkit-touch-callout:default';
+  img.style.cssText = 'max-width:100%;max-height:72vh;border-radius:12px;-webkit-touch-callout:default;-webkit-user-select:none;user-select:none';
   var tip = document.createElement('div');
   tip.textContent = '이미지를 길게 눌러 사진에 저장해 주세요';
   tip.style.cssText = 'color:#fff;font:600 16px -apple-system,sans-serif';
@@ -112,6 +112,24 @@ internal fun webApplyTheme(dark: Boolean) = jsApplyTheme(dark)
 @JsFun("(url) => { location.href = url }")
 private external fun jsGo(url: String)
 internal fun webGo(url: String) = jsGo(url)
+
+/**
+ * Compose가 만드는 숨은 입력 칸은 아이폰이 모르는 inputmode("number"·"password")를 써서 숫자 칸·비밀번호 칸에 한글 자판이 뜨고,
+ * 자동 고침이 늘 켜져 있어 친 비밀번호가 자판 위 추천 줄에 보였다. 초점을 받기 직전에 아이폰이 아는 값으로 바꾼다.
+ */
+@JsFun("""() => {
+  const focus = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (...args) {
+    if (this.classList && this.classList.contains('compose-backing-field')) {
+      const mode = this.getAttribute('inputmode');
+      if (mode === 'number') this.setAttribute('inputmode', 'numeric');
+      if (mode === 'password') { this.setAttribute('inputmode', 'email'); this.setAttribute('autocorrect', 'off'); }
+    }
+    return focus.apply(this, args);
+  };
+}""")
+private external fun jsFixKeyboards()
+internal fun webFixKeyboards() = jsFixKeyboards()
 
 /** 첫 화면이 떴다고 로더에 알린다(못 뜨면 로더가 덮개를 걷고 실패를 보인다). 로더가 이미 실패를 보였으면 false(그 뒤엔 아무것도 하지 않는다). */
 @JsFun("() => { if (window.__dccFailed) return false; window.__dccReady = true; if (window.__dccOnReady) window.__dccOnReady(); return true }")
@@ -234,6 +252,46 @@ private external fun jsGmRequest(method: String, url: String, headers: String, b
   try { req = gm.xmlHttpRequest(opts); } catch (e) { end([0, null]); }
 })""")
 private external fun jsGmBytes(url: String, headers: String, max: Int): Promise<JsAny>
+
+// 글자 칸 여럿과 PNG 하나를 올린다.
+@JsFun("""(url, headers, fields, name, png) => new Promise(res => { const method = 'POST', body = new FormData();
+  for (const [k, v] of Object.entries(JSON.parse(fields))) body.append(k, v);
+  body.append(name, new File([png], 'image.png', { type: 'image/png' }));""" + GM_REQUEST_JS + """
+  opts.onload = x => end([x.status | 0, String(x.response == null ? '' : x.response), String(x.responseURL || url)]);
+  try { req = gm.xmlHttpRequest(opts); } catch (e) { end([0, String(e && e.message || e), '']); }
+})""")
+private external fun jsGmUpload(url: String, headers: String, fields: String, name: String, png: Int8Array): Promise<JsAny>
+internal suspend fun webCrossUpload(url: String, headers: Map<String, String>, fields: Map<String, String>, name: String, png: ByteArray): WebReply {
+    val r = jsGmUpload(url, headers.toJsonText(), fields.toJsonText(), name, png.toInt8Array()).await<JsAny>()
+    return WebReply((jsAt(r, 0) as JsNumber).toInt(), (jsAt(r, 1) as JsString).toString(), (jsAt(r, 2) as JsString).toString())
+}
+
+/** 사용자가 고른 사진. 사파리가 풀어서(HEIC·방향 포함) 다시 그린다. */
+internal external interface WebPicture : JsAny { val w: Int; val h: Int; fun draw(w: Int, h: Int, quality: Double): Int8Array }
+
+// 고르지 않고 닫으면 null, 못 여는 파일이면 w가 0. 사진 고르기는 누른 바로 그때 열어야 사파리가 막지 않는다.
+@JsFun("""() => new Promise(res => {
+  const input = document.createElement('input'); input.type = 'file'; input.accept = 'image/*'; input.style.display = 'none';
+  const end = v => { input.remove(); res(v); };
+  input.addEventListener('cancel', () => end(null));
+  input.addEventListener('change', async () => {
+    const file = input.files[0]; if (!file) return end(null);
+    const src = URL.createObjectURL(file), img = new Image();
+    try {
+      img.src = src; await img.decode();
+      end({ w: img.naturalWidth, h: img.naturalHeight, draw: (w, h, q) => {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, w, h);
+        const t = atob(c.toDataURL('image/jpeg', q).split(',')[1]); c.width = c.height = 0;
+        return Int8Array.from(t, x => x.charCodeAt(0));
+      } });
+    } catch (e) { end({ w: 0, h: 0 }); } finally { URL.revokeObjectURL(src); }
+  });
+  document.body.appendChild(input); input.click();
+})""")
+private external fun jsPickPicture(): Promise<WebPicture?>
+internal fun webPickPicture(): Promise<WebPicture?> = jsPickPicture()
+internal fun WebPicture.jpeg(width: Int, height: Int, quality: Int): ByteArray = draw(width, height, quality / 100.0).toBytes()
 
 /** Userscripts로 쓸 수 있는지(권한 모드로 돌고 있는지). */
 @JsFun("() => !!(window.__dccGM && window.__dccGM.xmlHttpRequest)") private external fun jsHasGm(): Boolean

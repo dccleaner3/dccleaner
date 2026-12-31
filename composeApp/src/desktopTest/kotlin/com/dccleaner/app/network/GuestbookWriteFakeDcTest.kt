@@ -11,8 +11,9 @@ import java.util.Collections
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
-/** 디시 방명록 서버만 가짜로 두고 실제 쓰기 요청·판정·연속 실패 멈춤을 돌린다. 진짜 디시에는 보내지 않는다. */
+/** 디시 방명록 서버만 가짜로 두고 실제 쓰기 요청·판정·로그인 풀림 멈춤을 돌린다. 진짜 디시에는 보내지 않는다. */
 class GuestbookWriteFakeDcTest {
     private fun withFakeGallog(answer: (userId: String) -> Pair<Int, String>, block: suspend (Cleaner, List<String>) -> Unit) = runBlocking {
         val hits = Collections.synchronizedList(mutableListOf<String>())
@@ -88,15 +89,51 @@ class GuestbookWriteFakeDcTest {
         } finally { server.stop(0) }
     }
 
-    @Test fun loggedOutAnswersStopAfterTenInARow() = withFakeGallog({ id ->
+    @Test fun withdrawnRecipientsDoNotStopSending() = withFakeGallog({ id ->
+        if (id == "last") 200 to """{"result":"success"}"""
+        else 500 to "<h1>An Error Was Encountered</h1><p>You have specified an invalid database connection group (gallog) in your config/database.php file.</p>"
+    }) { cleaner, _ ->
+        val result = GuestbookExecutionRunner.run((1..15).map { "gone$it" } + "last", "안녕", cleaner::writeGuestbook, sendGapMillis = 1)
+        assertNull(result.autoStopReason)
+        assertEquals(1, result.successCount)
+        assertEquals(emptyList(), result.failedIds)
+        assertEquals(mapOf(GuestbookSendResult.RECIPIENT_GONE_REASON to 15), result.failReasons)
+    }
+
+    @Test fun slowAnswersOverlapUpToFive() {
+        val open = java.util.concurrent.atomic.AtomicInteger()
+        val most = java.util.concurrent.atomic.AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val pool = java.util.concurrent.Executors.newCachedThreadPool()
+        server.executor = pool
+        server.createContext("/") { exchange ->
+            most.accumulateAndGet(open.incrementAndGet(), ::maxOf)
+            Thread.sleep(600)
+            open.decrementAndGet()
+            val reply = """{"result":"success"}""".toByteArray()
+            exchange.sendResponseHeaders(200, reply.size.toLong())
+            exchange.responseBody.use { it.write(reply) }
+        }
+        server.start()
+        try {
+            val cleaner = Cleaner().apply { guestbookBaseUrl = "http://127.0.0.1:${server.address.port}" }
+            val ids = (1..12).map { "u$it" }
+            // 실제 디시 주소가 아니면 갤로그 문을 지나지 않아 문은 GallogGateTest에서 따로 본다.
+            val result = runBlocking { GuestbookExecutionRunner.run(ids, "안녕", cleaner::writeGuestbook) }
+            assertEquals(12, result.successCount)
+            assertEquals(5, most.get())
+        } finally { server.stop(0); pool.shutdownNow() }
+    }
+
+    @Test fun loggedOutAnswersStopSoon() = withFakeGallog({ id ->
         if (id == "first") 200 to """{"result":"success"}"""
         else 200 to """{"result":"fail","msg":"로그인 후 이용해 주세요."}"""
     }) { cleaner, hits ->
         val ids = listOf("first") + (1..50).map { "u$it" }
-        val result = GuestbookExecutionRunner.run(userIds = ids, message = "안녕", send = cleaner::writeGuestbook)
-        assertEquals(11, hits.size) // 성공 1 + 실패 10에서 멈춰 나머지 40명에게는 요청이 안 나감
-        assertEquals("로그인 후 이용해 주세요.", result.autoStopReason)
-        assertEquals(11, result.done)
+        val result = GuestbookExecutionRunner.run(userIds = ids, message = "안녕", send = cleaner::writeGuestbook, loginAlive = { false })
+        assertTrue(hits.size <= 1 + 3 + 5, "${hits.size}")
+        assertEquals(GuestbookExecutionRunner.LOGIN_LOST_REASON, result.autoStopReason)
+        assertEquals(hits.size, result.done)
         assertEquals(1, result.successCount)
     }
 }

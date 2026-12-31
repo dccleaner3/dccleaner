@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.screen
 
+import com.dccleaner.app.ui.theme.ignoringEarlyPress
 import com.dccleaner.app.ui.shared.AnimatedPicture
 import com.dccleaner.app.ui.shared.AnimatedPictureImage
 import com.dccleaner.app.ui.shared.StillPicture
@@ -36,7 +37,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -102,7 +102,10 @@ class DcconSource internal constructor(
     private val decode: (ByteArray) -> ImageBitmap?,
     private val fetchImage: suspend (String) -> ByteArray? = { CommentDccons.cleaner?.dcconImage(it) }
 ) {
-    private val images = HashMap<String, AnimatedPicture?>()
+    // 고르기 판을 끝까지 넘겨도 메모리가 계속 늘지 않게 오래 안 본 것부터 버린다. 못 받은 것은 기억하지 않아 다음에 다시 받는다.
+    private val images = object : LinkedHashMap<String, AnimatedPicture>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, AnimatedPicture>) = size > 300
+    }
     private val lock = Mutex()
     private val downloads = Semaphore(3)
 
@@ -141,7 +144,7 @@ class DcconSource internal constructor(
 
     /** 콘 그림(움직이는 콘은 장면들). 못 풀면 한 장으로 다시 푼다. */
     suspend fun image(path: String): AnimatedPicture? {
-        lock.withLock { if (path in images) return images[path] }
+        lock.withLock { images[path]?.let { return it } }
         val bitmap = downloads.withPermit {
             fetchImage(path)?.let { bytes ->
                 withContext(Dispatchers.Default) {
@@ -149,7 +152,7 @@ class DcconSource internal constructor(
                 }
             }
         }
-        lock.withLock { images[path] = bitmap }
+        if (bitmap != null) lock.withLock { images[path] = bitmap }
         return bitmap
     }
 }
@@ -177,7 +180,7 @@ internal sealed interface PickerLoad {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DcconPickerSheet(source: DcconSource, state: CommentMonitorState, uiColors: UiColors, onDismiss: () -> Unit) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden })
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var reload by remember { mutableIntStateOf(0) }
     var load by remember { mutableStateOf<PickerLoad>(PickerLoad.Loading(0, 0)) }
     LaunchedEffect(reload) {
@@ -332,10 +335,10 @@ internal fun DcconBlockChoice(source: DcconSource, dccon: ReceivedDccon, pack: D
         if (found == null) {
             Text(dccon.alt.ifBlank { "디시콘" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            PrimaryButton("이 디시콘만 차단", onBlockOne, Modifier.fillMaxWidth().padding(top = 20.dp))
+            PrimaryButton("이 디시콘만 차단", ignoringEarlyPress(onBlockOne), Modifier.fillMaxWidth().padding(top = 20.dp))
             // 받는 동안에도 버튼 모양은 그대로 두고 두 번 눌림만 막는다([onAskPack]).
             Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterStart) {
-                SoftButton(if (loadingPack) "팩 정보 불러오는 중" else "이 콘이 든 팩 전체 차단", onAskPack, Modifier.fillMaxWidth())
+                SoftButton(if (loadingPack) "팩 정보 불러오는 중" else "이 콘이 든 팩 전체 차단", ignoringEarlyPress(onAskPack), Modifier.fillMaxWidth())
                 if (loadingPack) BusyIndicator(color = uiColors.primary, modifier = Modifier.padding(start = 16.dp).size(18.dp), strokeWidth = 2.dp)
             }
             if (packFailed) Text("팩 정보를 못 불러왔어요. 다시 눌러 주세요".keepWords(), style = MaterialTheme.typography.bodySmall,

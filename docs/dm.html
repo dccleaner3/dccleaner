@@ -1,0 +1,143 @@
+---
+sitemap: false
+---
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>디엠 초대 | 디시클리너</title>
+<meta name="description" content="디시클리너로 1:1 디엠을 시작해요.">
+<meta property="og:title" content="디시클리너 디엠 초대">
+<meta property="og:description" content="누르면 앱에서 대화가 열려요.">
+<meta property="og:image" content="https://dccleaner3.github.io/dccleaner/assets/og-image.png">
+<meta property="og:locale" content="ko_KR">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0969da">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<style>
+:root {
+  --bg: #f2f4f6; --card: #ffffff; --text: #191f28; --sub: #6b7684; --faint: #8b95a1;
+  --line: #e5e8eb; --chip: #f2f4f6; --blue: #1b64da; --blue-weak: #e8f3ff; --blue-text: #1b64da;
+  --green: #12805c; --orange: #b25e00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17171c; --card: #212127; --text: #f2f4f6; --sub: #a3a9b1; --faint: #7e858e;
+    --line: #34343c; --chip: #2c2c35; --blue: #4c95ff; --blue-weak: #1f2b40; --blue-text: #8fbcff;
+    --green: #4cc38a; --orange: #ffb44c;
+    --blue: #2a6fdb;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
+  word-break: keep-all; overflow-wrap: break-word; -webkit-font-smoothing: antialiased;
+}
+main { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
+a { color: var(--blue-text); }
+.brand { display: inline-block; font-size: 15px; font-weight: 700; color: var(--sub); text-decoration: none; padding: 8px 0; }
+h1 { font-size: 26px; line-height: 1.35; margin: 12px 0 8px; letter-spacing: -0.02em; }
+.lead { margin: 0 0 8px; color: var(--sub); font-size: 15px; line-height: 1.6; }
+.meta { margin: 0 0 24px; color: var(--faint); font-size: 13px; font-variant-numeric: tabular-nums; }
+.card { background: var(--card); border-radius: 20px; padding: 20px; margin-bottom: 12px; }
+.card h2 { font-size: 18px; margin: 0 0 4px; letter-spacing: -0.01em; }
+.card .desc { margin: 0 0 16px; color: var(--sub); font-size: 14px; line-height: 1.6; }
+ol.steps { margin: 0 0 16px; padding: 0; list-style: none; counter-reset: step; }
+ol.steps li { counter-increment: step; position: relative; padding: 0 0 12px 34px; font-size: 15px; line-height: 1.55; }
+ol.steps, ol.steps li:last-child { margin-bottom: 0; padding-bottom: 0; }
+ol.steps li::before {
+  content: counter(step); position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 12px;
+  background: var(--blue-weak); color: var(--blue-text); font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+}
+ol.steps b { font-weight: 700; }
+ol.steps small { color: var(--sub); font-size: 13px; }
+.btn {
+  display: flex; align-items: center; justify-content: center; width: 100%; min-height: 54px; border: 0; cursor: pointer;
+  border-radius: 14px; background: var(--blue); color: #fff; font: inherit; font-size: 16px; font-weight: 700; text-decoration: none;
+}
+.btn.sub { background: var(--chip); color: var(--text); min-height: 48px; font-size: 15px; }
+.btn[hidden] { display: none; }
+.note { margin: 10px 2px 0; font-size: 13px; color: var(--sub); line-height: 1.6; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #191f28; color: #fff; padding: 12px 18px; border-radius: 12px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.toast.show { opacity: 1; }
+@media (prefers-color-scheme: dark) { .toast { background: #e5e5ea; color: #191f28; } }
+.foot { margin: 20px 4px 0; font-size: 13px; color: var(--sub); line-height: 1.7; }
+.btn + .btn { margin-top: 8px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <a class="brand" href="./">디시클리너</a>
+  <h1 id="title">디엠 초대</h1>
+  <p class="lead" id="lead">링크에 식별코드가 없어요. 초대한 사람에게 링크를 다시 받아 주세요.</p>
+
+  <section class="card" id="open-card" hidden>
+    <a class="btn" id="open" href="#">앱에서 대화 열기</a>
+    <button type="button" class="btn sub" id="copy">식별코드 복사</button>
+    <p class="note">버튼을 눌러도 안 열리면 앱의 <b>더보기 → 디엠 → 새 디엠</b>에 식별코드를 붙여 넣으세요.</p>
+  </section>
+
+  <section class="card" id="get-card" hidden>
+    <h2>앱이 없다면</h2>
+    <ol class="steps">
+      <li>디시클리너를 받아 디시 계정으로 로그인해요.<br><small>무료예요. Android·Windows·macOS에서 돼요.</small>
+        <a class="btn sub" style="margin-top:8px" href="https://github.com/dccleaner3/dccleaner/releases">앱 받기</a></li>
+      <li><b>더보기 → 디엠</b>을 켜요.</li>
+      <li>이 페이지로 돌아와 <b>앱에서 대화 열기</b>를 눌러요.</li>
+    </ol>
+  </section>
+
+  <section class="card" id="ios-card" hidden>
+    <a class="btn" id="ios-open" href="#">대화 열기</a>
+    <p class="note">사파리에서 갤로그가 열리고 디시클리너가 떠요.</p>
+  </section>
+
+  <section class="card" id="ios-get-card" hidden>
+    <h2>처음이라면</h2>
+    <ol class="steps">
+      <li>사파리에 디시클리너를 넣어요.<br><small>무료예요. iOS 18.2 이상에서 돼요.</small>
+        <a class="btn sub" style="margin-top:8px" href="iphone.html">설치 방법</a></li>
+      <li>이 페이지로 돌아와 <b>대화 열기</b>를 누르고 디시에 로그인해요.</li>
+      <li><b>디엠</b>을 켜요.</li>
+    </ol>
+  </section>
+
+  <div class="foot"><p>글은 방명록에 비밀글로 오가요. <a href="features.html#dm">디엠 알아보기</a></p></div>
+</main>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  function show() {
+    // 식별코드는 # 뒤에 있어 서버로 가지 않는다. 앱이 받는 글자만 통과시킨다.
+    var id = location.hash.slice(1).toLowerCase();
+    var ok = /^[a-z0-9_-]{2,40}$/.test(id);
+    var ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    $("open-card").hidden = $("get-card").hidden = !ok || ios;
+    $("ios-card").hidden = $("ios-get-card").hidden = !ok || !ios;
+    if (!ok) return;
+    $("title").textContent = id + "님의 디엠 초대";
+    $("lead").textContent = "디시클리너 앱에서 대화를 시작해요.";
+    if (ios) $("lead").textContent = "디시클리너에서 대화를 시작해요.";
+    $("open").href = "dccleaner://dm/" + id;
+    $("ios-open").href = "https://gallog.dcinside.com/" + id + "#dcc-dm";
+    $("copy").onclick = function () {
+      (navigator.clipboard ? navigator.clipboard.writeText(id) : Promise.reject()).then(function () { toast("복사했어요"); }, function () { toast("식별코드: " + id); });
+    };
+  }
+  function toast(text) {
+    var t = $("toast"); t.textContent = text; t.classList.add("show");
+    clearTimeout(toast.timer); toast.timer = setTimeout(function () { t.classList.remove("show"); }, 2500);
+  }
+  window.addEventListener("hashchange", function () { location.reload(); });
+  show();
+})();
+</script>
+</body>
+</html>

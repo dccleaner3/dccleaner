@@ -58,7 +58,7 @@ fun WorkLossDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 // 한 줄뿐이면 목록 점 없이 문장으로 둔다.
-                lines.forEach { Text(if (lines.size == 1) it else "· $it") }
+                lines.forEach { Text((if (lines.size == 1) it else "· $it").keepWords()) }
                 // 멈추는 일 목록의 한 줄로 읽히지 않게 띄운다.
                 note?.let { Text(it, color = uiColors.textSecondary, modifier = Modifier.padding(top = 8.dp)) }
             }

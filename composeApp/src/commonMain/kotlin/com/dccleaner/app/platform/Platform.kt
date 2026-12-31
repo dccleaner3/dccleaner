@@ -1,5 +1,6 @@
 package com.dccleaner.app.platform
 
+import androidx.compose.runtime.Composable
 import com.dccleaner.app.model.RESTRICTED_ALL_GALLERIES
 import com.dccleaner.app.model.CreditLedgerEntry
 import com.dccleaner.app.model.CreditPurchase
@@ -141,6 +142,10 @@ expect val currentPlatform: RuntimePlatform
 expect fun generateDeleteTaskId(): String
 
 expect fun currentTimeMillis(): Long
+
+/** 화면을 꽉 채운 창 안에서 부른다. 안드로이드는 창 밖(상태 표시줄·아래 막대)을 어둡게 덮어 회색 띠가 남으므로 없앤다. */
+@Composable
+expect fun FullScreenDialogWindow()
 
 /** 띄울 공지. 공지가 없으면 null, 받지 못했으면 던진다. */
 expect suspend fun fetchRemoteBannerConfig(localJson: String?): RemoteBannerConfig?

@@ -192,6 +192,10 @@ internal class CommentListPace(
             else -> code == 200 && body.isNullOrBlank()
         }
 
+        /** 디시 방어망(Cloudflare)이 이 접속을 막은 403인지(2026-12-30 확인). 기다려 풀리는 [blankPage]와 다르고, 디시가 스스로 주는 403(폐쇄 갤러리 등)은 아니다. */
+        fun walled(code: Int, body: String?): Boolean = code == 403 && body != null &&
+            ("cf_chl_opt" in body || "cf-error-details" in body || body.startsWith("error code: 1")) // 확인 화면·차단 화면·글자만 온 차단. "/cdn-cgi/"는 보통 화면에도 끼어든다.
+
         /** 글 목록·글쓴이 검색·글 보기가 함께 쓰는 문. 댓글 목록과 한도가 달라 따로 둔다. 1초 6쪽에서 시작해 막히면 3 → 1.5 → 0.75쪽.
          * 실측(2026-12-22 저녁, 집 IP, 한 쪽 100줄): 8쪽 10분 버팀(4,799쪽), 10쪽 5분·12쪽 25초·30쪽 12초에 막힘 → 버틴 값의 80%.
          * 동시에 나가는 쪽이 몇 개뿐이라 10쪽만 받아도 풀린 것으로 본다. */
@@ -201,6 +205,9 @@ internal class CommentListPace(
         @Volatile internal var shared = CommentListPace(file = FILE)
     }
 }
+
+/** [CommentListPace.walled]일 때 갤창랭킹·글 찾기가 멈추며 보이는 말. */
+internal const val DC_WALL_MESSAGE = "디시인사이드가 이 접속을 막았어요. 인터넷 문제가 아니니 나중에 다시 시도해 주세요"
 
 /** 게시판이 막혀 [CommentListPace.whenOpen]이 기다리다 포기했다. 글 하나를 못 읽은 것(null)과 다르게 다룬다. */
 class BoardBlockedException : Exception("board blocked")

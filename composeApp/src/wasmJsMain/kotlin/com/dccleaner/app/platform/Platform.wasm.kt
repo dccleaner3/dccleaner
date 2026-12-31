@@ -1,5 +1,6 @@
 package com.dccleaner.app.platform
 
+import androidx.compose.runtime.Composable
 import com.dccleaner.app.model.ProxyCleanerException
 import com.dccleaner.app.model.ProxyCleanerPricing
 import com.dccleaner.app.proxy.webProxyFetch
@@ -47,3 +48,6 @@ actual suspend fun fetchProxyCleanerPricing(): ProxyCleanerPricing? = try {
 
 private fun nowMillis(): Double = js("Date.now()")
 private fun randomUuid(): String = js("crypto.randomUUID()")
+
+@Composable
+actual fun FullScreenDialogWindow() = Unit

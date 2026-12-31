@@ -249,4 +249,15 @@ class CommentCleanerActivityTest {
     @Test fun failsWhenEveryCommentFetchOfListedPostsFails() {
         assertEquals(4, runChecks(5, ::listing, { null }, { true }).failStreak)
     }
+
+    @Test fun lastCheckCountsOnlyWhatWasRead() {
+        // 지켜볼 글이 없거나 지켜보던 글을 내가 지웠으면(세지 않음) 목록을 읽은 것으로 확인이다.
+        assertTrue(CheckTally().reallyChecked(listed = true, commentsPaused = false))
+        // 디시가 댓글을 막은 동안·목록도 댓글도 못 읽은 때는 아니다.
+        assertFalse(CheckTally().reallyChecked(listed = true, commentsPaused = true))
+        assertFalse(CheckTally().reallyChecked(listed = false, commentsPaused = false))
+        assertFalse(CheckTally().apply { fetches++ }.reallyChecked(listed = true, commentsPaused = false))
+        // 갤로그만 막혔으면 댓글을 읽은 것으로 확인이다.
+        assertTrue(CheckTally().apply { fetches++; fetchesOk++ }.reallyChecked(listed = false, commentsPaused = false))
+    }
 }

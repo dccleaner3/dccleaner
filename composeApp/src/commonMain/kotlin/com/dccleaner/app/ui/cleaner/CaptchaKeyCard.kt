@@ -1,5 +1,7 @@
 package com.dccleaner.app.ui.cleaner
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import com.dccleaner.app.model.*
 
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +30,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -96,7 +97,7 @@ fun TwoCaptchaSetupDialog(
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden }),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetGesturesEnabled = false, dragHandle = SheetTopSpacer, containerColor = uiColors.background
     ) {
         TwoCaptchaSetupContent(
@@ -166,6 +167,8 @@ internal fun TwoCaptchaSetupContent(
                 shape = MaterialTheme.shapes.small,
                 colors = filledFieldColors(uiColors, uiColors.card),
                 singleLine = true,
+                // 키는 영문·숫자다. 추천 단어·자동 고침이 끼지 않게 한다(글자는 그대로 보인다).
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 enabled = !checking
             )
             if (error) {

@@ -7,6 +7,7 @@ import com.dccleaner.app.ui.proxy.ULTRA_STRONG
 import com.dccleaner.app.ui.theme.tabularNums
 import com.dccleaner.app.ui.theme.SoftButton
 import com.dccleaner.app.ui.theme.PrimaryButton
+import com.dccleaner.app.ui.theme.ignoringEarlyPress
 import com.dccleaner.app.ui.theme.IconChip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
@@ -104,9 +105,9 @@ data class DeleteDialogPhase(val label: String, val galleryNames: List<String>, 
 
 /** 이 창의 주인공: 몇 개를 지우나(크게), 얼마나 걸리나(그 아래). [text]는 [directEstimateText] 모양. */
 @Composable
-private fun EstimateHero(text: String, uiColors: UiColors, showTime: Boolean) {
+private fun EstimateHero(text: String, uiColors: UiColors, showTime: Boolean, total: Int? = null) {
     Column(Modifier.fillMaxWidth()) {
-        Text("삭제 대상", style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
+        Text(if (total != null) "전체 ${formatNumber(total.toLong())}개 중" else "삭제 대상", style = MaterialTheme.typography.bodyMedium, color = uiColors.textSecondary)
         BasicText(text.substringBefore('\n').replace("\u2060", "").removePrefix("삭제 대상 "),
             style = MaterialTheme.typography.headlineMedium.tabularNums.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface),
             maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = if (LocalDensity.current.fontScale >= 1.2f) 24.sp else 32.sp))
@@ -194,6 +195,8 @@ fun StartDeletionDialog(
     twoCaptchaConfigured: Boolean = false,
     /** [directEstimate] 중 조건 때문에 절반 속도로 지우는 개수. */
     directHalvedCount: Int = 0,
+    /** 일부만 지울 때 개수 대신 크게 보일 말([deleteScopeTitle]), 전부면 null. */
+    directSubset: String? = null,
     /** 끝나면 방명록에 가동 기록을 남기는지(더보기 설정). 초고속은 남기지 않아 알리지 않는다. */
     recordGuestbookLog: Boolean = false,
     /** 남은 삭제 개수를 못 읽었을 때 "다시 확인". null이면 버튼이 없다. */
@@ -212,7 +215,6 @@ fun StartDeletionDialog(
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
-            dismissOnBackPress = false,
             dismissOnClickOutside = false,
             usePlatformDefaultWidth = false
         )
@@ -237,7 +239,7 @@ fun StartDeletionDialog(
                 ) {
                     // 몇 개를 지우고 얼마나 걸리는지는 시작 전에 가장 먼저 볼 것이라 제목 바로 아래에 크게 둔다(초고속은 개수만).
                     val estimate = if (proxy != null && useProxy) "삭제 대상 ${if (proxy.estimateIsUpperBound) "최대 " else ""}${formatNumber(proxy.estimatedCount.toLong())}개"
-                        else directEstimateText(directEstimate, twoCaptchaConfigured, directHalvedCount)
+                        else directEstimateText(directEstimate, twoCaptchaConfigured, directHalvedCount, directSubset)
                     item {
                         // 좁은 창에서 "삭제할까/요?"로 끊기지 않게 어구 사이에서 줄을 바꾼다.
                         // 초고속은 "동시에"를 제목에 둔다(사용자 2026-12-03, 아래 회색 줄을 옮김).
@@ -248,7 +250,7 @@ fun StartDeletionDialog(
                             else -> "${phases.joinToString("과 ") { it.label }}을\n차례로 삭제할까요?".keepWords()
                         }.let { if (short) it.replace('\n', ' ') else it }, style = if (tight) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
-                    estimate?.let { item { EstimateHero(it, uiColors, showTime = !timeLast) } }
+                    estimate?.let { item { EstimateHero(it, uiColors, showTime = !timeLast, total = directEstimate?.first?.takeIf { directSubset != null && !(proxy != null && useProxy) }) } }
                     // 삭제 제한 말머리 글 안내는 게시글에만 해당하므로 그 조건 목록에 붙인다.
                     if (phases.isEmpty()) item {
                         PhaseSummary(null, DeleteDialogPhase(targetLabel, selectedGalleryNames, activeFilters), uiColors, questionPostsMayBeExcluded, selectedGalleryCount)
@@ -362,6 +364,8 @@ fun StartDeletionDialog(
                     // 누르기 바로 전에 읽게 버튼 위에 고정한다(목록이 길어도 늘 보인다).
                     Text("지운 글·댓글은 되돌릴 수 없어요", Modifier.fillMaxWidth().padding(bottom = 12.dp), color = uiColors.danger,
                         style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                    val confirm = ignoringEarlyPress(onConfirm)
+                    val charge = ignoringEarlyPress(onCharge)
                     val start: @Composable (Modifier, Boolean) -> Unit = { modifier, brief ->
                         if (activeProxy != null && !needsCharge) UltraButton(
                             text = when {
@@ -369,7 +373,7 @@ fun StartDeletionDialog(
                                 activeProxy.activeJob -> activeJobLabel(activeProxy)
                                 else -> "초고속 삭제 시작"
                             },
-                            onClick = onConfirm,
+                            onClick = confirm,
                             enabled = !checkingSession && !proxyBlocked,
                             modifier = modifier
                         ) else PrimaryButton(
@@ -378,7 +382,7 @@ fun StartDeletionDialog(
                                 checkingSession -> if (brief) "확인 중…" else "로그인 상태 확인 중…"
                                 else -> "삭제 시작"
                             },
-                            onClick = if (needsCharge) onCharge else onConfirm,
+                            onClick = if (needsCharge) charge else confirm,
                             enabled = needsCharge || (!checkingSession && !proxyBlocked),
                             danger = !needsCharge, tight = true, modifier = modifier
                         )
@@ -429,15 +433,35 @@ private fun AddCommentsAdvice(uiColors: UiColors, onAddComments: () -> Unit) {
  * 그중 [halvedCount]개는 조건 카드의 "조건 때문에 절반"과 같은 속도로 센다.
  * 키가 없으면 캡챠를 직접 풀어야 해 더 걸린다고 덧붙인다. 개수를 모르면 null.
  */
-internal fun directEstimateText(estimate: Pair<Int, Boolean>?, twoCaptchaConfigured: Boolean, halvedCount: Int = 0): String? {
+internal fun directEstimateText(estimate: Pair<Int, Boolean>?, twoCaptchaConfigured: Boolean, halvedCount: Int = 0, subset: String? = null): String? {
     val (count, upperBound) = estimate?.takeIf { it.first > 0 } ?: return null
     val halved = halvedCount.coerceIn(0, count).toLong()
     val seconds = kotlin.math.ceil((count - halved) * 3_600.0 / directDeletionsPerHour(false) +
         halved * 3_600.0 / directDeletionsPerHour(true)).toLong()
     // "예상 약 3시간 30분"은 한 덩어리로 줄을 바꾼다.
-    val duration = "예상 약 ${formatQuoteDuration(seconds).removePrefix("약 ")}".replace(' ', '\u00A0')
-    val line = "삭제 대상 ${if (upperBound) "최대 " else ""}${formatNumber(count.toLong())}개".keepWords() + "\n" + duration.keepWords()
-    return line + if (twoCaptchaConfigured) "" else "\n" + "(캡챠를 직접 풀면 더 걸려요)".keepWords()
+    val duration = "예상 ${if (subset != null) "최대 " else ""}약 ${formatQuoteDuration(seconds).removePrefix("약 ")}".replace(' ', '\u00A0')
+    val line = (if (subset != null) "삭제 대상 $subset" else "삭제 대상 ${if (upperBound) "최대 " else ""}${formatNumber(count.toLong())}개").keepWords() + "\n" + duration.keepWords()
+    return line + if (twoCaptchaConfigured) "" else "\n" + (if (subset != null) "(캡챠 푸는 시간은 뺐어요)" else "(캡챠를 직접 풀면 더 걸려요)").keepWords()
+}
+
+/** 한 종류를 얼마나 지우는지: 갤러리를 일부만 골랐는지, 거르는 조건이 있는지. 둘 다 아니면 전체. */
+internal data class DeleteScope(val someGalleries: Boolean, val filtered: Boolean) { val all get() = !someGalleries && !filtered }
+
+/**
+ * 갤러리를 일부만 고르거나 조건을 걸었을 때 시작 창에 개수 대신 크게 보일 말. 몇 개가 맞을지 몰라 계정 전체 수를 크게 보이면 다 지우는 줄 안다.
+ * 안 지우는 종류는 null. 한쪽이 전체면 줄여 말하지 않는다. 모두 전체면 null(개수를 보인다).
+ */
+internal fun deleteScopeTitle(posts: DeleteScope?, comments: DeleteScope?): String? {
+    val scopes = listOfNotNull(posts, comments)
+    val kinds = listOfNotNull(posts?.let { "글" }, comments?.let { "댓글" }).joinToString("·")
+    return when {
+        scopes.all { it.all } -> null
+        posts?.all == true -> "글 전체·댓글 일부"
+        comments?.all == true -> "글 일부·댓글 전체"
+        scopes.all { it.someGalleries } -> "고른 갤러리 ${kinds}만"
+        scopes.none { it.someGalleries } -> "조건에 맞는 ${kinds}만"
+        else -> "$kinds 일부"
+    }
 }
 
 /** 초고속 작업이 돌거나 마무리 중이라 시작할 수 없을 때 꺼진 초고속 시작 버튼 글자. 왜 못 누르는지 버튼에서 바로 보이게 한다. */

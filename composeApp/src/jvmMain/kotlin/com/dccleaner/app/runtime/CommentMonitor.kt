@@ -69,7 +69,9 @@ data class CommentCleanerActivity(
     val recent: List<DeletedCommentNote> = emptyList(),
     val failStreak: Int = 0,
     val stopReason: String? = null,
-    val hasRules: Boolean = false
+    val hasRules: Boolean = false,
+    /** 마지막으로 제대로 확인한 시각([CheckTally.reallyChecked]). 지운 게 없어도 돌고 있는지 알게 보인다. */
+    val lastCheckedAt: Long? = null
 ) {
     fun deleted(content: String, match: CommentMatch, now: Long, zone: ZoneId = ZoneId.systemDefault()): CommentCleanerActivity {
         val today = dayOf(now, zone)
@@ -81,7 +83,7 @@ data class CommentCleanerActivity(
     /** 확인 한 번이 끝났다. 목록·댓글·삭제 요청 중 하나라도 실패했으면 [ok]가 false. */
     fun checked(ok: Boolean) = copy(failStreak = if (ok) 0 else failStreak + 1)
 
-    fun started() = copy(failStreak = 0, stopReason = null, hasRules = true)
+    fun started() = copy(failStreak = 0, stopReason = null, hasRules = true, lastCheckedAt = null)
 
     fun stopped(reason: String) = copy(stopReason = reason)
 
@@ -197,6 +199,9 @@ private class WatchedPost(
  * "지우지 못하고 있어요"가 뜨지만, 실제로 못 지우고 있는 것이라 맞는 안내다.
  */
 internal class CheckTally {
+    /** 화면에 "마지막 확인"으로 보일 만한 확인인지. 디시가 막은 동안은 실패로 세지 않지만 확인한 것도 아니다. */
+    fun reallyChecked(listed: Boolean, commentsPaused: Boolean) = fetchesOk > 0 || listed && fetches == 0 && !commentsPaused
+
     var fetches = 0
     var fetchesOk = 0
     var deletes = 0
@@ -417,6 +422,8 @@ private suspend fun watchComments(
                     }
                 }
         }
+        if (tally.reallyChecked(listed = firstPage != null, commentsPaused = watchedPosts.isNotEmpty() && CommentListPace.shared.paused()))
+            CommentCleanerLog.state.update { it.copy(lastCheckedAt = System.currentTimeMillis()) }
         if (tally.deletesOk > 0) deleteRefused = false else if (tally.deletes > 0) deleteRefused = true
         // 갤로그가 막힌 확인은 지우기를 해 봤을 때만 센다(안 했으면 로그인이 살아 있는지 모른다).
         if (firstPage != null || tally.deletes > 0) {

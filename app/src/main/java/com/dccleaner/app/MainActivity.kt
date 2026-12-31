@@ -15,6 +15,8 @@ import android.provider.Settings
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import com.dccleaner.app.dm.DmChatRef
+import com.dccleaner.app.ui.dm.DmNav
 import com.dccleaner.app.util.InAppUriHandler
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.CompositionLocalProvider
@@ -50,6 +52,7 @@ class MainActivity : ComponentActivity() {
     private var openCaptcha by mutableStateOf(false)
     private var openCommentCleaner by mutableStateOf(false)
     private var openGuestbook by mutableStateOf(false)
+    private var openDm by mutableStateOf(false)
     /** 초고속 삭제 결과 알림으로 들어왔으면 그 작업 ID(진행 창을 연다). */
     private var openFastResult by mutableStateOf<String?>(null)
     /** 갤창랭킹 알림으로 들어왔으면 갤창랭킹 화면을 연다. */
@@ -95,6 +98,8 @@ class MainActivity : ComponentActivity() {
             openCharge = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CHARGE, false)
             openCaptcha = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CAPTCHA, false)
             openGuestbook = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_GUESTBOOK, false)
+            openDm = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_DM, false)
+            if (openDm) DmNav.noticed = DmChatRef.of(intent.getStringExtra(DcCleanerNotifier.EXTRA_DM_CHAT))
             openFastResult = intent.getStringExtra(DcCleanerNotifier.EXTRA_OPEN_FAST_RESULT)
             openUserPosts = intent.getBooleanExtra(EXTRA_OPEN_USER_POSTS, false)
             resumeLatest = intent.getBooleanExtra(EXTRA_SHORTCUT_RESUME_DELETE, false)
@@ -108,13 +113,16 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val systemDarkTheme = isSystemInDarkTheme()
-            var darkTheme by remember {
+            // 앱에서 고른 적이 없으면 켜 둔 동안에도 폰 설정을 따라 바뀐다.
+            var darkTheme by remember(systemDarkTheme) {
                 mutableStateOf(getSavedDarkTheme(this, systemDarkTheme))
             }
 
+            // 여기서 읽어 둬야 앱에서 다크 모드를 바꿀 때 아래 SideEffect가 다시 돈다(안에서만 읽으면 시계가 옛 색으로 남는다).
+            val dark = darkTheme
             SideEffect {
-                if (appDarkTheme != darkTheme) {
-                    appDarkTheme = darkTheme
+                if (appDarkTheme != dark) {
+                    appDarkTheme = dark
                     applySystemBars()
                 }
             }
@@ -158,6 +166,11 @@ class MainActivity : ComponentActivity() {
                             openGuestbook = false
                             intent.removeExtra(DcCleanerNotifier.EXTRA_OPEN_GUESTBOOK)
                         },
+                        openDm = openDm,
+                        onOpenDmConsumed = {
+                            openDm = false
+                            intent.removeExtra(DcCleanerNotifier.EXTRA_OPEN_DM)
+                        },
                         openFastResult = openFastResult,
                         onOpenFastResultConsumed = {
                             openFastResult = null
@@ -195,6 +208,8 @@ class MainActivity : ComponentActivity() {
         openCharge = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CHARGE, false)
         openCaptcha = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_CAPTCHA, false)
         openGuestbook = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_GUESTBOOK, false)
+        openDm = intent.getBooleanExtra(DcCleanerNotifier.EXTRA_OPEN_DM, false)
+        if (openDm) DmNav.noticed = DmChatRef.of(intent.getStringExtra(DcCleanerNotifier.EXTRA_DM_CHAT))
         openFastResult = intent.getStringExtra(DcCleanerNotifier.EXTRA_OPEN_FAST_RESULT)
         openUserPosts = intent.getBooleanExtra(EXTRA_OPEN_USER_POSTS, false)
         resumeLatest = intent.getBooleanExtra(EXTRA_SHORTCUT_RESUME_DELETE, false)

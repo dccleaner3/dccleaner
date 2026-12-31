@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets
 private const val SERVICE = "com.dccleaner.app.desktop"
 private const val ACCOUNTS = "saved-accounts"
 private const val CAPTCHA_KEY = "2captcha-key"
+private const val DM_FILE_KEY = "dm-file-key"
 private const val PROXY_REFRESH_TOKEN = "proxy-refresh-token"
 /** 없앤 디시콘 자동 답글(015f3283)이 쓰던 키. 지우기만 한다. */
 private const val OLD_OPENAI_KEY = "openai-api-key"
@@ -52,6 +53,11 @@ internal class DesktopCredentialStore(private val backend: CredentialBackend = p
 
     fun getProxyRefreshToken(): String? = backend.read(PROXY_REFRESH_TOKEN)
     fun saveProxyRefreshToken(token: String) = backend.write(PROXY_REFRESH_TOKEN, token)
+
+    /** 디엠 대화 파일을 잠그는 키. 없으면 만든다. 읽기가 실패하면 던진다(새 키로 바꾸면 옛 대화를 못 연다). */
+    @Synchronized
+    fun dmFileKey(): ByteArray = java.util.Base64.getDecoder().decode(backend.read(DM_FILE_KEY) ?: ByteArray(32)
+        .also { java.security.SecureRandom().nextBytes(it) }.let { java.util.Base64.getEncoder().encodeToString(it) }.also { backend.write(DM_FILE_KEY, it) })
 
     fun deleteOldOpenAiKey() = backend.delete(OLD_OPENAI_KEY)
 }

@@ -55,6 +55,20 @@ class ListLinkLoaderTest {
     }
 
     @Test
+    fun allBrokenLinksAreReportedTogetherAndTheRestIsKept() {
+        val loaded = mutableMapOf<String, String>()
+        val e = assertFailsWith<IllegalStateException> { load(listOf("a", "b", "c", "d"), loaded) { if (it == "b" || it == "d") error("404") else it } }
+        assertEquals("2, 4번째 링크를 불러오지 못했어요: 404", e.message)
+        assertEquals(setOf("a", "c"), loaded.keys)
+    }
+
+    @Test
+    fun offlineIsReportedAfterAFewLinks() {
+        assertFailsWith<IllegalStateException> { load((1..30).map { "l$it" }) { error("연결 안 됨") } }
+        assertEquals(3, asked.size)
+    }
+
+    @Test
     fun fetcherReportsBusySites() {
         val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
             createContext("/") { x ->

@@ -2,6 +2,7 @@ package com.dccleaner.app.userposts
 
 import com.dccleaner.app.network.jsoupText
 import com.dccleaner.app.network.CommentListPace
+import com.dccleaner.app.network.DC_WALL_MESSAGE
 import com.dccleaner.app.ranking.GalleryKind
 import com.dccleaner.app.ranking.RankingGallery
 import com.dccleaner.app.network.WebGallogGate
@@ -182,7 +183,7 @@ internal class WebUserPostSearchSource(
     /** 막혔으면 풀릴 때까지 기다렸다 다시 받는다(앱과 같음). */
     private suspend fun boardPage(url: String): WebReply =
         CommentListPace.boardPages.whenOpen(blank = { CommentListPace.blankPage(it.status, it.text) }) { board(url) }
-            ?: throw UserPostSearchException("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요", blocked = true)
+            ?: throw UserPostSearchException("디시인사이드가 응답하지 않아요. 인터넷 연결을 확인하고 잠시 후 다시 시도해 주세요", blocked = true)
 
     override suspend fun resolveGallery(input: String): RankingGallery {
         val (id, kind) = parseGalleryInput(input) ?: throw UserPostSearchException("갤러리 주소나 ID를 확인해 주세요")
@@ -206,7 +207,7 @@ internal class WebUserPostSearchSource(
 
     override suspend fun gallogNickname(uid: String): String {
         val reply = try {
-            retrying { gallog("/$uid").takeIf { it.status in 200..299 || it.status == 404 } }
+            retrying({ it.status in 200..299 || it.status == 404 }) { gallog("/$uid") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: UserPostSearchException) {
@@ -222,7 +223,7 @@ internal class WebUserPostSearchSource(
 
     override suspend fun searchPage(gallery: RankingGallery, nickname: String, window: String, page: Int): SearchPage {
         val url = mobileSearchUrl(gallery, nickname, window, page)
-        val reply = retrying { boardPage(url).takeIf { it.status in 200..299 && isListPage(it.text) } }
+        val reply = retrying({ it.status in 200..299 && isListPage(it.text) }) { boardPage(url) }
         val parsed = parseMobileSearchPage(reply.text, window, today())
         // 마지막 쪽 너머라 다른 쪽으로 돌려보내졌으면 이 범위는 끝난 것이다(앱과 같음). 다음 범위 링크는 그대로 쓴다.
         val landed = query(reply.url, "page")?.toIntOrNull() ?: page
@@ -230,27 +231,28 @@ internal class WebUserPostSearchSource(
     }
 
     override suspend fun hidesWriters(gallery: RankingGallery): Boolean {
-        val reply = retrying { boardPage(mobileListUrl(gallery.id, gallery.kind)).takeIf { it.status in 200..299 && isListPage(it.text) } }
+        val reply = retrying({ it.status in 200..299 && isListPage(it.text) }) { boardPage(mobileListUrl(gallery.id, gallery.kind)) }
         val posts = parseMobileSearchPage(reply.text, "", today()).posts
         return posts.isNotEmpty() && posts.none { it.uid.isNotEmpty() || it.ip.isNotEmpty() }
     }
 
     /** 앱 requireFetched와 같다: 세 번까지(1.5초·3초 쉬고) 다시 받고, 그래도 안 되면 멈춘다. */
-    private suspend fun retrying(fetch: suspend () -> WebReply?): WebReply {
+    private suspend fun retrying(isComplete: (WebReply) -> Boolean, fetch: suspend () -> WebReply): WebReply {
+        var walls = 0
         repeat(RETRIES) { attempt ->
             val reply = try { fetch() } catch (e: CancellationException) { throw e } catch (e: UserPostSearchException) { throw e } catch (_: Exception) { null }
-            if (reply != null) return reply
+            if (reply != null && isComplete(reply)) return reply
+            if (reply != null && CommentListPace.walled(reply.status, reply.text)) walls++
             if (attempt < RETRIES - 1) delay(retryDelayMillis * (attempt + 1))
         }
-        throw UserPostSearchException("디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요")
+        throw UserPostSearchException(if (walls == RETRIES) DC_WALL_MESSAGE else "디시인사이드가 응답하지 않아요. 인터넷 연결을 확인하고 잠시 후 다시 시도해 주세요", blocked = walls == RETRIES)
     }
 
     private suspend fun fetchOrNull(url: String, isComplete: (String) -> Boolean): WebReply? {
         var answered = false
         return try {
-            retrying {
-                boardPage(url).also { if (it.status in 200..499 && it.status != 429) answered = true }
-                    .takeIf { it.status in 200..299 && isComplete(it.text) }
+            retrying({ it.status in 200..299 && isComplete(it.text) }) {
+                boardPage(url).also { if (it.status in 200..499 && it.status != 429 && !CommentListPace.walled(it.status, it.text)) answered = true }
             }
         } catch (e: CancellationException) {
             throw e

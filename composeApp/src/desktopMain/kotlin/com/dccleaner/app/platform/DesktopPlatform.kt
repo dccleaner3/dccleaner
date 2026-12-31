@@ -1,5 +1,6 @@
 package com.dccleaner.app.platform
 
+import androidx.compose.runtime.Composable
 import com.dccleaner.app.model.RemoteBannerConfig
 import com.dccleaner.app.model.ProxyCleanerPricing
 import com.dccleaner.app.remote.RemoteBannerFetcher
@@ -39,3 +40,6 @@ object DesktopExternalNavigator {
         true
     }.getOrDefault(false)
 }
+
+@Composable
+actual fun FullScreenDialogWindow() = Unit

@@ -6,6 +6,7 @@ import com.dccleaner.app.ranking.GalleryRankingCrawler
 import com.dccleaner.app.runtime.GallogBlockedException
 import com.dccleaner.app.runtime.GallogWork
 import com.dccleaner.app.network.CommentListPace
+import com.dccleaner.app.network.DC_WALL_MESSAGE
 import com.dccleaner.app.runtime.gallogBlockedRetryMessage
 import com.dccleaner.app.ranking.RankingGallery
 import kotlinx.coroutines.delay
@@ -67,24 +68,26 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
         requireFetched(url, notFound, isComplete).body.orEmpty()
 
     private suspend fun requireFetched(url: String, notFound: String? = null, isComplete: (String) -> Boolean = { true }): Fetched {
+        var walls = 0
         repeat(RETRIES) { attempt ->
             val result = fetch(url)
+            if (result.walled) walls++
             if (result.code == 404 && notFound != null) throw UserPostSearchException(notFound)
             if (result.body != null && isComplete(result.body)) return result
             // 마지막 시도 뒤에는 기다리지 않고 바로 알린다.
             if (attempt < RETRIES - 1) delay(1_500L * (attempt + 1))
         }
-        throw UserPostSearchException(NO_ANSWER_MESSAGE)
+        throw UserPostSearchException(if (walls == RETRIES) DC_WALL_MESSAGE else NO_ANSWER_MESSAGE, blocked = walls == RETRIES)
     }
 
-    private class Fetched(val code: Int, val body: String?, val redirected: Boolean = false)
+    private class Fetched(val code: Int, val body: String?, val redirected: Boolean = false, val walled: Boolean = false)
 
     /** 갤러리 쪽이 막혔으면 풀릴 때까지 기다렸다 다시 받는다([CommentListPace.boardPages]). 갤로그 주소면 앱의 다른 갤로그 요청과 한 줄로 서고, 막혔으면 보내지 않고 그렇게 알린다([GallogWork.send]). */
     private suspend fun fetch(url: String): Fetched {
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
         if (!GallogWork.isGallog(request.url.host))
             return CommentListPace.boardPages.whenOpen(blank = { CommentListPace.blankPage(it.code, it.body) }) { send(request) }
-                ?: throw UserPostSearchException(NO_ANSWER_MESSAGE)
+                ?: throw UserPostSearchException(NO_ANSWER_MESSAGE, blocked = true)
         return try {
             GallogWork.send<Fetched>(get = true, blank = { if (it.code == 200) it.body.isNullOrBlank() else null },
                 confirm = {
@@ -112,7 +115,7 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
                 val result = runCatching {
                     response.use {
                         when {
-                            !it.isSuccessful -> Fetched(it.code, null)
+                            !it.isSuccessful -> Fetched(it.code, null, walled = it.code == 403 && CommentListPace.walled(it.code, it.body.string()))
                             // 마지막 페이지 너머를 달라면 다른 페이지로 돌려보낸다.
                             else -> Fetched(it.code, it.body.string(),
                                 redirected = it.request.url.queryParameter("page") != request.url.queryParameter("page"))
@@ -126,7 +129,7 @@ internal class UserPostSearchCrawler(private val client: OkHttpClient = defaultC
 
     companion object {
         private const val RETRIES = 3
-        private const val NO_ANSWER_MESSAGE = "디시인사이드가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요"
+        private const val NO_ANSWER_MESSAGE = "디시인사이드가 응답하지 않아요. 인터넷 연결을 확인하고 잠시 후 다시 시도해 주세요"
         private const val USER_AGENT =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
         private val defaultClient = OkHttpClient.Builder()

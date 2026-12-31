@@ -1,5 +1,6 @@
 package com.dccleaner.app.ui.screen
 
+import com.dccleaner.app.runtime.LOGIN_LOST_STOP_MESSAGE
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,6 +23,7 @@ import com.dccleaner.app.platform.ProxyCleanerStorage
 import com.dccleaner.app.ui.guestbook.GuestbookCacheFilterResult
 import com.dccleaner.app.ui.proxy.ProxyCleanerController
 import com.dccleaner.app.ui.theme.DccleanerTheme
+import com.dccleaner.app.ui.theme.EARLY_PRESS_MILLIS
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -75,6 +77,7 @@ class ProxyStartFlowTest {
         fun click(text: String) {
             val node = nodes().last { text in it.text() && SemanticsActions.OnClick in it.config }
             assertFalse(SemanticsProperties.Disabled in node.config, "$text 꺼짐")
+            Thread.sleep(EARLY_PRESS_MILLIS) // 창이 뜬 직후의 누름은 버려진다
             node.config[SemanticsActions.OnClick].action!!.invoke()
             settle()
         }
@@ -123,6 +126,25 @@ class ProxyStartFlowTest {
             screen.typePassword()
             screen.click("초고속 삭제 시작")
             screen.check()
+        }
+    }
+
+    /** 삭제 중 로그인이 풀리면 진행 창이 닫힌다. 다시 로그인하면 멈췄다고 알린다(그냥 멈췄을 때는 결과 화면이 알려 안 보인다). */
+    @Test
+    fun aDeletionStoppedByALostLoginIsAnnouncedAfterSigningInAgain() {
+        val screen = Screen(startState(galls to listOf("a"), none, UserInfo("닉", "12", "0")))
+        screen.scene.use {
+            val signedIn = screen.state.copy(showDeleteConfirmDialog = false, stopTraceLoginId = "user")
+            screen.state = signedIn.copy(deleteUiActive = true); screen.settle()
+            screen.state = signedIn; screen.settle()
+            assertFalse(screen.shows("지난 삭제가 멈췄어요"))
+            // 다른 까닭으로 멈춘 것은 결과 화면이 이미 알렸다: 나중에 로그인이 풀려도 다시 꺼내지 않는다.
+            screen.state = signedIn.copy(loginInfo = null, sessionExpired = true, stopReason = "연결 끊김"); screen.settle()
+            screen.state = signedIn; screen.settle()
+            assertFalse(screen.shows("지난 삭제가 멈췄어요"))
+            screen.state = signedIn.copy(loginInfo = null, sessionExpired = true, stopReason = LOGIN_LOST_STOP_MESSAGE); screen.settle()
+            screen.state = signedIn.copy(stopReason = LOGIN_LOST_STOP_MESSAGE); screen.settle()
+            assertTrue(screen.shows("지난 삭제가 멈췄어요"))
         }
     }
 
